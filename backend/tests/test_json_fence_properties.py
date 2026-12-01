@@ -37,3 +37,13 @@ def test_next_opener_never_completes_an_unclosed_value():
     for content in unfinished_blocks():
         with pytest.raises(json.JSONDecodeError):
             _loads_json_content(content)
+
+
+def test_fence_diagnostics_keep_the_location_shown_on_failed_repair():
+    for newline, tag in product(["\n", "\r", "\r\n"], ["text", " text", "c#"]):
+        unclosed = newline.join(["```json", '{"a":}'])
+        other_block = newline.join(["```json", '{"a":1}', "```" + tag, "ignored", "```"])
+        for content, expected in [(unclosed, ("Expecting value", 1, 1)), (other_block, ("Extra data", 2, 1))]:
+            with pytest.raises(json.JSONDecodeError) as exc:
+                _loads_json_content(content)
+            assert (exc.value.msg, exc.value.lineno, exc.value.colno) == expected

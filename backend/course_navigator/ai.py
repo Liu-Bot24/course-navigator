@@ -3125,22 +3125,29 @@ def _loads_json_content(content: str) -> object:
     try:
         return json.loads(stripped)
     except json.JSONDecodeError:
+        # Fenced output: the payload runs from the first fence to the last one,
+        # since string values (notes on code) may hold fences of their own.
         text = stripped.replace("\r\n", "\n").replace("\r", "\n")
         opening = re.search(r"```(?:json)?[ \t]*\n?", text)
-        if not opening:
-            raise
-        # The decoder consumes exactly one value, including backticks inside
-        # its strings. Only the first token after that value can close it.
-        body = text[opening.end():].lstrip()
-        value, end = json.JSONDecoder().raw_decode(body)
         # A fence with a language tag right after it ("```text", "```c#",
         # "```python title=...") or alone on its line after a space ("``` text")
         # opens another block; any other fence can close the JSON one, even
         # with a note after it ("``` Done.").
         closing_fence = r"```(?![\w+#-]|[ \t]*[\w+#-]+[ \t]*(?:\n|$))"
-        if not re.match(closing_fence, body[end:].lstrip()):
+        closings = list(re.finditer(closing_fence, text))
+        closing = closings[-1].start() if closings else -1
+        if not opening or closing < opening.end():
             raise
-        return value
+        try:
+            return json.loads(text[opening.end():closing].strip())
+        except json.JSONDecodeError:
+            # A complete JSON block followed by a separate fenced block.
+            value, end = json.JSONDecoder().raw_decode(text[opening.end():].lstrip())
+            rest = text[opening.end():].lstrip()[end:].lstrip()
+            # Only a closing fence may follow, not the opener of another block.
+            if not re.match(closing_fence, rest):
+                raise
+            return value
 
 
 def _repair_json_content(
