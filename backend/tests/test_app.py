@@ -2466,14 +2466,20 @@ def test_saving_an_unchanged_transcript_keeps_the_translation(tmp_path):
     assert payload["study"]["context_summary"] == "Context"
 
 
-def test_an_unchanged_save_keeps_stored_times_so_verified_material_stays_valid(tmp_path):
+@pytest.mark.parametrize(("start", "end", "shown_start", "shown_end"), [
+    (1.1234, 2.5678, 1.123, 2.568),
+    (0.0005, 1.0005, 0.001, 1.001),
+    (59.9996, 60.0004, 60.0, 60.0),
+    (3599.9996, 3600.0006, 3600.0, 3600.001),
+])
+def test_an_unchanged_save_keeps_stored_times_so_verified_material_stays_valid(tmp_path, start, end, shown_start, shown_end):
     from course_navigator.ai import stamp_study_cache, study_cache_matches
 
     client = make_client(tmp_path)
     client.post("/api/extract", json={"url": "https://www.youtube.com/watch?v=abc123"})
     library = CourseLibrary(tmp_path)
     item = library.get("abc123")
-    item.transcript = [TranscriptSegment(start=1.1234, end=2.5678, text="Same language line that is long")]
+    item.transcript = [TranscriptSegment(start=start, end=end, text="Same language line that is long")]
     item.transcript_language = "en"
     # A same-language course: the verified "translation" repeats the source.
     item.study = stamp_study_cache(
@@ -2485,16 +2491,20 @@ def test_an_unchanged_save_keeps_stored_times_so_verified_material_stays_valid(t
 
     payload = client.put(
         "/api/items/abc123/transcript",
-        json={"transcript": [{"start": 1.123, "end": 2.568, "text": "Same language line that is long"}],
+        json={"transcript": [{"start": shown_start, "end": shown_end, "text": " Same language line that is long "}],
               "language": None},
     ).json()
 
-    assert payload["transcript"][0]["start"] == 1.1234
+    assert (payload["transcript"][0]["start"], payload["transcript"][0]["end"]) == (start, end)
     assert payload["transcript_language"] == "en"
     assert len(payload["study"]["translated_transcript"]) == 1
     saved = library.get("abc123")
     assert study_cache_matches(saved.study, saved.title, saved.transcript, "en", saved.transcript_language,
                                saved.metadata)
+    changed = client.put("/api/items/abc123/transcript", json={"transcript": [
+        {"start": shown_start, "end": shown_end, "text": "A different sentence"}
+    ]}).json()
+    assert changed["study"]["translated_transcript"] == []
 
 
 def test_study_generation_uses_saved_corrected_transcript(tmp_path, monkeypatch):
