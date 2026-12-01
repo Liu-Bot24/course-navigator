@@ -1,6 +1,36 @@
 from course_navigator.subtitles import parse_subtitle_text
 
 
+def _vtt_cues(cues):
+    def timestamp(ms):
+        return f"00:{ms // 1000:02}.{ms % 1000:03}"
+
+    return "WEBVTT\n\n" + "\n\n".join(
+        f"{timestamp(start)} --> {timestamp(end)}\n \n{text}" for start, end, text in cues
+    )
+
+
+def test_growing_rollups_keep_the_first_time_and_all_words_once():
+    for step in [50, 125, 150]:
+        for length in range(2, 9):
+            words = [f"word{i}" for i in range(length)]
+            cues = [(i * step, (i + 1) * step, " ".join(words[:i + 1])) for i in range(length)]
+            parsed = parse_subtitle_text(_vtt_cues(cues), "vtt")
+            assert [(s.start, s.end, s.text) for s in parsed] == [(0, length * step / 1000, " ".join(words))]
+
+
+def test_fully_repeated_cues_bridge_overlap_but_a_real_gap_preserves_new_speech():
+    for words in ["one two three", "课程 需要 复习 今天"]:
+        for repeats in range(1, 6):
+            for gap in [0, 5, 50]:
+                cues = [(i * 1000, (i + 1) * 1000, words) for i in range(repeats + 1)]
+                start = (repeats + 1) * 1000 + gap
+                cues.append((start, start + 500, words + " next"))
+                parsed = parse_subtitle_text(_vtt_cues(cues), "vtt")
+                expected = [words, words + " next" if gap else "next"]
+                assert [s.text for s in parsed] == expected, cues
+
+
 def test_parse_webvtt_segments_with_cue_text():
     raw = """WEBVTT
 

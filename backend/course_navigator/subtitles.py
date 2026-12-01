@@ -111,11 +111,12 @@ def _dedupe_rollup_segments(segments: list[TranscriptSegment]) -> list[Transcrip
         # speech and stays.
         adjacent = previous_end is not None and segment.start <= previous_end
         text = _remove_previous_overlap(recent_words, segment.text) if adjacent else segment.text
+        # Even a wholly repeated cue extends the continuous caption interval.
+        previous_end = max(segment.end, previous_end or segment.end)
         if not text:
             continue
         incremental.append(TranscriptSegment(start=segment.start, end=segment.end, text=text))
         recent_words = [*recent_words, *text.split()][-ROLLUP_OVERLAP_WORDS:] if adjacent else text.split()[-ROLLUP_OVERLAP_WORDS:]
-        previous_end = max(segment.end, previous_end or segment.end)
 
     return incremental
 
