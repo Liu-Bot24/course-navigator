@@ -26,6 +26,16 @@ It is built for learners, researchers, and course-heavy teams who need to unders
 - Search validation: optionally validate ASR correction candidates with Tavily, hosted Firecrawl, or self-hosted Firecrawl.
 - Model profiles: share one model profile library across translation, study generation, and ASR correction, with OpenAI-compatible and Anthropic formats.
 
+## What's New in 0.1.9
+
+These are the main improvements in 0.1.9 over 0.1.8.
+
+- ASR correction: correction text containing `$` sequences such as `$&` or `$$` is written into the subtitles as typed, instead of being replaced with other text or silently ignored.
+- Rolling captions: when the same caption repeats several times in a row, the following text is no longer repeated in full.
+- Course list order: when numbered and unnumbered courses are mixed, numbered courses come first and the rest follow newest first, matching the service's order instead of depending on the order courses were loaded.
+- Whole-course study material: when the transcript is longer than the model's context window and its lines differ a lot in length, the excerpt sent to the model no longer exceeds the context window; a single line that is too long on its own is cut and marked as cut.
+- Video sources: other sites whose domain merely contains bilibili.com are no longer mistaken for Bilibili, so playback and export keep their video address.
+
 ## What's New in 0.1.8
 
 These are the main improvements in 0.1.8 over 0.1.7.
