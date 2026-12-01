@@ -7981,7 +7981,7 @@ function groupCourseItems(
       if (rightIndex === undefined) return -1;
       return leftIndex - rightIndex;
     }
-    return left.title.localeCompare(right.title, undefined, { sensitivity: "base", numeric: true });
+    return libraryCollator.compare(left.title, right.title);
   });
 }
 
@@ -8038,7 +8038,7 @@ function groupLibraryCollections(
       if (rightIndex === undefined) return -1;
       return leftIndex - rightIndex;
     }
-    return left.title.localeCompare(right.title, undefined, { sensitivity: "base", numeric: true });
+    return libraryCollator.compare(left.title, right.title);
   });
   return [...categoryEntries, ...uncategorizedEntries];
 }
@@ -8297,20 +8297,16 @@ function collectionGroupTitleForCollectionKey(
   return groups.find((group) => group.key === collectionKey)?.groupTitle || assignments[collectionKey] || "";
 }
 
+const libraryCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
 function sortCourseItems(items: CourseItem[]): CourseItem[] {
   return [...items].sort(compareCourseItems);
 }
 
 function compareCourseItems(left: CourseItem, right: CourseItem): number {
-  const collectionGroupCompare = (left.collection_group_title ?? "").localeCompare(right.collection_group_title ?? "", undefined, {
-    sensitivity: "base",
-    numeric: true,
-  });
+  const collectionGroupCompare = libraryCollator.compare(left.collection_group_title ?? "", right.collection_group_title ?? "");
   if (collectionGroupCompare !== 0) return collectionGroupCompare;
-  const collectionCompare = (left.collection_title ?? "").localeCompare(right.collection_title ?? "", undefined, {
-    sensitivity: "base",
-    numeric: true,
-  });
+  const collectionCompare = libraryCollator.compare(left.collection_title ?? "", right.collection_title ?? "");
   if (collectionCompare !== 0) return collectionCompare;
   const leftHasIndex = left.course_index !== null && left.course_index !== undefined;
   const rightHasIndex = right.course_index !== null && right.course_index !== undefined;
@@ -8322,7 +8318,7 @@ function compareCourseItems(left: CourseItem, right: CourseItem): number {
   }
   const dateCompare = Date.parse(right.created_at) - Date.parse(left.created_at);
   if (Number.isFinite(dateCompare) && dateCompare !== 0) return dateCompare;
-  return left.title.localeCompare(right.title, undefined, { sensitivity: "base", numeric: true });
+  return libraryCollator.compare(left.title, right.title);
 }
 
 function courseGroupForItem(items: CourseItem[], item: CourseItem): CourseItem[] {
