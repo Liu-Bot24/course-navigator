@@ -2598,9 +2598,15 @@ mod tests {
     fn stop_child_terminates_windows_child_processes() {
         let root = temp_project_dir("stop-windows-tree");
         let pid_file = root.join("child.pid");
+        let pending_pid = powershell_single_quoted_path(&root.join("child.pending"));
         let script = format!(
-            "$child = Start-Process -FilePath powershell -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -PassThru; Set-Content -Path {} -Value $child.Id; Start-Sleep -Seconds 60",
-            powershell_single_quoted_path(&pid_file)
+            concat!(
+                "$child = Start-Process -WindowStyle Hidden -FilePath powershell ",
+                "-ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -PassThru; ",
+                "Set-Content -LiteralPath {0} -Value $child.Id; ",
+                "Move-Item -LiteralPath {0} -Destination {1}; Start-Sleep -Seconds 60"
+            ),
+            pending_pid, powershell_single_quoted_path(&pid_file)
         );
         let parent = hidden_command("powershell")
             .args(["-NoProfile", "-Command", &script])
