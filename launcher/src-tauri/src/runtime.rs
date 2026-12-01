@@ -1942,15 +1942,24 @@ mod tests {
     }
 
     #[test]
-    fn only_one_start_or_stop_runs_at_a_time() {
-        let state = ServiceState::new();
-        let guard = state.begin_operation("starting", "正在检查运行依赖...");
-        assert!(guard.is_some());
-        assert!(state.begin_operation("stopping", "正在停止").is_none());
-        assert_eq!(state.current_operation().map(|op| op.state), Some("starting"));
-        drop(guard);
-        assert!(state.current_operation().is_none());
-        assert!(state.begin_operation("stopping", "正在停止").is_some());
+    fn only_one_operation_owns_the_slot_and_only_start_can_be_cancelled() {
+        let operations = ["starting", "stopping", "migrating"];
+        for first in operations {
+            for next in operations {
+                let state = ServiceState::new();
+                let guard = state.begin_operation(first, first).expect("first operation");
+                assert!(state.begin_operation(next, next).is_none());
+                assert_eq!(state.current_operation().map(|op| op.state), Some(first));
+                assert_eq!(state.request_start_cancel(), first == "starting");
+                assert_eq!(state.start_cancelled(), first == "starting");
+                drop(guard);
+                assert!(state.current_operation().is_none());
+                let _guard = state.begin_operation(next, next).expect("slot released");
+                if next == "starting" {
+                    assert!(!state.start_cancelled());
+                }
+            }
+        }
     }
 
     #[test]
