@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { buildWebVttTrack, canonicalSourceKey, formatTime, getBilibiliVideoId, getYouTubeVideoId } from "./utils";
+import { alignTranscriptTranslations, buildWebVttTrack, canonicalSourceKey, formatTime, getBilibiliVideoId, getYouTubeVideoId } from "./utils";
+
+it("partial and unordered tracks preserve index priority, first match, and the strict 0.4s boundary", () => {
+  const starts = [0, 0.39999999999999997, 0.4, 0.4000000000000001, 1];
+  const tracks: number[][] = [[]];
+  for (const a of starts) {
+    tracks.push([a]);
+    for (const b of starts) tracks.push([a, b]);
+  }
+  const lines = (times: number[]) => times.map((start, i) => ({ start, end: start + 1, text: String(i) }));
+  for (const a of starts) for (const b of starts) for (const c of starts) {
+    const source = lines([a, b, c]);
+    for (const times of [...tracks, [c, b, a], [a, b, c, a]]) {
+      const translated = lines(times);
+      const expected = source.map((s, i) => translated[i] ?? translated.find((t) => Math.abs(t.start - s.start) < 0.4));
+      expect(alignTranscriptTranslations(source, translated)).toEqual(expected);
+    }
+  }
+});
 
 describe("canonicalSourceKey", () => {
   it("keeps query parameters that select a different video", () => {

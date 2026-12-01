@@ -130,7 +130,7 @@ import type {
   VideoMetadata,
   VideoSourceBindingInput,
 } from "./types";
-import { buildWebVttTrack, canonicalSourceKey, formatTime, getBilibiliVideoId, getYouTubeVideoId } from "./utils";
+import { alignTranscriptTranslations, buildWebVttTrack, canonicalSourceKey, formatTime, getBilibiliVideoId, getYouTubeVideoId } from "./utils";
 
 type AiTab = "guide" | "outline" | "detailed" | "high";
 type SourceMode = "embed" | "local";
@@ -6786,9 +6786,10 @@ function Player({
   }, [allowBilibiliEmbed, bilibiliId, seekTime]);
   const nativeCaptionSegments = useMemo(() => {
     if (!item || !nativeVideoSrc || textDisplayMode === "hidden") return [];
+    const translations = alignTranscriptTranslations(item.transcript, translatedTranscript);
     return item.transcript
       .map((segment, index) => {
-        const translated = translatedTranscript[index] ?? findSegmentByTime(translatedTranscript, segment.start);
+        const translated = translations[index];
         return {
           start: segment.start,
           end: segment.end,
@@ -7222,7 +7223,7 @@ function Transcript({
   }, []);
   const segments = item?.transcript;
   const translations = useMemo(
-    () => segments?.map((segment, index) => translatedTranscript[index] ?? findSegmentByTime(translatedTranscript, segment.start)) ?? [],
+    () => segments ? alignTranscriptTranslations(segments, translatedTranscript) : [],
     [segments, translatedTranscript],
   );
 
@@ -8440,10 +8441,6 @@ function findActiveSegmentIndex(segments: TranscriptSegment[], currentTime: numb
   return segments.findIndex(
     (segment) => currentTime >= segment.start && currentTime < Math.max(segment.end, segment.start + 0.8),
   );
-}
-
-function findSegmentByTime(segments: TranscriptSegment[], start: number): TranscriptSegment | undefined {
-  return segments.find((segment) => Math.abs(segment.start - start) < 0.4);
 }
 
 function isTimeRangeActive(range: StudyMaterial["time_map"][number], currentTime: number): boolean {

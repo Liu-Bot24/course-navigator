@@ -1,3 +1,19 @@
+import type { TranscriptSegment } from "./types";
+
+/** Prefer the translation at the same index. Older partial tracks can also match by start time. */
+export function alignTranscriptTranslations(
+  source: TranscriptSegment[],
+  translated: TranscriptSegment[],
+): Array<TranscriptSegment | undefined> {
+  if (translated.length >= source.length) return translated.slice(0, source.length);
+  const latestStart = translated.reduce((latest, line) => Math.max(latest, line.start), -Infinity);
+  return source.map((line, index) => translated[index] ?? (
+    line.start - latestStart >= 0.4
+      ? undefined
+      : translated.find((candidate) => Math.abs(candidate.start - line.start) < 0.4)
+  ));
+}
+
 export function formatTime(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   const sec = total % 60;
