@@ -8311,14 +8311,23 @@ function compareCourseItems(left: CourseItem, right: CourseItem): number {
   const leftHasIndex = left.course_index !== null && left.course_index !== undefined;
   const rightHasIndex = right.course_index !== null && right.course_index !== undefined;
   if (leftHasIndex !== rightHasIndex) return leftHasIndex ? -1 : 1;
+  // Same rule as the service's library order: numbered courses before
+  // unnumbered ones, then newest first. Comparing a numbered course with an
+  // unnumbered one by date made the order depend on the input order.
   const leftOrder = left.course_index ?? left.sort_order;
   const rightOrder = right.course_index ?? right.sort_order;
-  if (leftOrder !== null && leftOrder !== undefined && rightOrder !== null && rightOrder !== undefined && leftOrder !== rightOrder) {
-    return leftOrder - rightOrder;
-  }
-  const dateCompare = Date.parse(right.created_at) - Date.parse(left.created_at);
-  if (Number.isFinite(dateCompare) && dateCompare !== 0) return dateCompare;
+  const leftHasOrder = leftOrder !== null && leftOrder !== undefined;
+  const rightHasOrder = rightOrder !== null && rightOrder !== undefined;
+  if (leftHasOrder !== rightHasOrder) return leftHasOrder ? -1 : 1;
+  if (leftHasOrder && rightHasOrder && leftOrder !== rightOrder) return leftOrder - rightOrder;
+  const dateCompare = createdAtTime(right.created_at) - createdAtTime(left.created_at);
+  if (dateCompare !== 0) return dateCompare;
   return libraryCollator.compare(left.title, right.title);
+}
+
+function createdAtTime(value: string): number {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : 0;
 }
 
 function courseGroupForItem(items: CourseItem[], item: CourseItem): CourseItem[] {
