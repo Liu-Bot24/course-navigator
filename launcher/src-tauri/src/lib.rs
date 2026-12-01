@@ -4,6 +4,7 @@ mod config;
 mod job;
 mod model_config;
 mod models;
+mod project_env;
 mod runtime;
 mod workspace;
 

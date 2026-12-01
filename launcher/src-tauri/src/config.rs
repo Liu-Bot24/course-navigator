@@ -1,3 +1,4 @@
+use crate::project_env::quote_env_value;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -170,17 +171,6 @@ fn managed_env_values(config: &LauncherConfig) -> BTreeMap<&'static str, String>
             quote_env_value(&config.workspace_dir),
         ),
     ])
-}
-
-fn quote_env_value(value: &str) -> String {
-    if value
-        .chars()
-        .any(|char| char.is_whitespace() || char == '"' || char == '#')
-    {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.to_string()
-    }
 }
 
 fn default_project_root() -> PathBuf {
