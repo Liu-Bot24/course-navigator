@@ -13,6 +13,7 @@ from course_navigator.online_asr import (
     _audio_chunks,
     _audio_duration,
     _compress_audio,
+    _extract_audio,
     _segments_from_payload,
     _transcribe_chunk,
     extract_online_asr_transcript,
@@ -148,7 +149,10 @@ def test_default_ytdlp_runner_uses_current_python_module(monkeypatch):
     assert calls[0][:3] == [sys.executable, "-m", "yt_dlp"]
 
 
-def test_downloader_commands_end_options_before_the_source(monkeypatch, tmp_path):
+@pytest.mark.parametrize("source", [
+    "https://www.youtube.com/watch?v=-abc", "https://media.example/课程?v=1&part=2", "lesson-42",
+])
+def test_downloader_commands_end_options_before_the_source(monkeypatch, tmp_path, source):
     calls = []
 
     class Result:
@@ -161,14 +165,32 @@ def test_downloader_commands_end_options_before_the_source(monkeypatch, tmp_path
         return Result()
 
     monkeypatch.setattr("subprocess.run", fake_run)
-    source = "https://www.youtube.com/watch?v=-abc"
     request = ExtractRequest(url=source)
 
     YtDlpRunner().fetch_metadata(request)
     with pytest.raises(YtDlpError):
         YtDlpRunner().extract_subtitles(request, tmp_path / "subs")
+    with pytest.raises(YtDlpError, match="audio file"):
+        YtDlpRunner().extract_asr(request, tmp_path / "audio", "lesson")
+    with pytest.raises(YtDlpError, match="audio file"):
+        _extract_audio(request, tmp_path, "lesson", None)
 
-    assert len(calls) == 2
+    class FinishedDownload:
+        stdout = ()
+
+        def wait(self):
+            return 0
+
+    def fake_download(cmd, **_kwargs):
+        calls.append(cmd)
+        return FinishedDownload()
+
+    monkeypatch.setattr(ytdlp_module, "popen_hidden", fake_download)
+    # The process exits without creating a video, just as the audio stubs do.
+    with pytest.raises(YtDlpError, match="video"):
+        YtDlpRunner().download_video(DownloadRequest(url=source), tmp_path / "video", "lesson")
+
+    assert len(calls) == 5
     assert all(cmd[-2:] == ["--", source] and cmd.count("--") == 1 for cmd in calls)
 
 
