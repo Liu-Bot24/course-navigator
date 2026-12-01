@@ -2057,6 +2057,10 @@ describe("App language defaults", () => {
     const bilibili = await exportOnly(bilibiliShort);
     expect(JSON.stringify(bilibili)).not.toContain("203.0.113.9");
 
+    const mirrorStream = "https://archive.example/course.m3u8";
+    const mirror = await exportOnly(course("archive-lesson", "https://bilibili.com.example/video/BV1example", mirrorStream));
+    expect(mirror.items[0].metadata.stream_url).toBe(mirrorStream);
+
     const hls = await exportOnly(course("hls-course", "https://learn.deeplearning.ai/courses/example",
       "https://video.deeplearning.ai/example/master.m3u8"));
     expect(hls.items[0].metadata.stream_url).toBe("https://video.deeplearning.ai/example/master.m3u8");

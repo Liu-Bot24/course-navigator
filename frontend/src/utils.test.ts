@@ -73,6 +73,24 @@ describe("getYouTubeVideoId", () => {
 });
 
 describe("getBilibiliVideoId", () => {
+  it("recognizes the provider DNS label in every supported link shape", () => {
+    for (const prefix of ["", "www.", "media.cdn."]) {
+      for (const suffix of ["", "/", "?share_source=copy", "#section"]) {
+        for (const [domain, parse, path, id] of [
+          ["bilibili.com", getBilibiliVideoId, "/video/BV1example", "BV1example"],
+          ["youtube.com", getYouTubeVideoId, "/shorts/example", "example"],
+          ["youtube.com", getYouTubeVideoId, "/embed/example", "example"],
+          ["youtube.com", getYouTubeVideoId, "/live/example", "example"],
+        ] as const) {
+          expect(parse(`https://${prefix}${domain}${path}${suffix}`)).toBe(id);
+          for (const host of [`${domain}.example`, `mirror-${domain}`]) {
+            expect(parse(`https://${prefix}${host}${path}${suffix}`)).toBeNull();
+          }
+        }
+      }
+    }
+  });
+
   it("extracts bvid from a Bilibili video url", () => {
     expect(
       getBilibiliVideoId(

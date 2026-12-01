@@ -85,7 +85,7 @@ export function canonicalSourceKey(sourceUrl: string): string {
 export function getBilibiliVideoId(url: string): string | null {
   try {
     const parsed = new URL(url);
-    if (!parsed.hostname.includes("bilibili.com")) {
+    if (parsed.hostname !== "bilibili.com" && !parsed.hostname.endsWith(".bilibili.com")) {
       return null;
     }
     const match = parsed.pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/);
