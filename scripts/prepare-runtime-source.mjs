@@ -1,3 +1,4 @@
+import { isExcluded, isLocalPackagingJunk, normalize, webBuildDir } from "./runtime-source-files.mjs";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { createRequire } from "node:module";
@@ -13,98 +14,6 @@ const manifestPath = path.join(resourceDir, ".course-navigator-runtime.json");
 const execFileAsync = promisify(execFile);
 const DEFAULT_NODE_VERSION = "v24.16.0";
 const DEFAULT_UV_VERSION = "0.11.19";
-// The launcher serves this build from the Python service; Node.js is only
-// needed here, at packaging time.
-const webBuildDir = "frontend/dist";
-
-const excludedDirs = new Set([
-  ".git",
-  ".internal-docs",
-  ".venv",
-  "node_modules",
-  "dist",
-  "Casks",
-  "backend/tests",
-  "launcher",
-  ".worktrees",
-  ".course-navigator",
-  "course-navigator-workspace",
-  "data",
-  "downloads",
-  "output",
-  ".pytest_cache",
-  ".ruff_cache",
-  ".mypy_cache",
-  "docs/superpowers",
-]);
-
-const excludedFiles = new Set([
-  ".course-navigator-deps.json",
-  ".gitignore",
-  ".DS_Store",
-  "DEVELOPMENT_LOG.md",
-  "scripts/build-mac-dmg.sh",
-  "scripts/prepare-runtime-source.mjs",
-]);
-
-function normalize(relativePath) {
-  return relativePath.split(path.sep).join("/");
-}
-
-function isExcluded(relativePath, isDirectory) {
-  const rel = normalize(relativePath);
-  const name = path.posix.basename(rel);
-  if (!rel) {
-    return false;
-  }
-  if (isLocalPackagingJunk(name)) {
-    return true;
-  }
-  if (rel === webBuildDir || rel.startsWith(`${webBuildDir}/`)) {
-    return false;
-  }
-  if (name === ".env.example") {
-    return false;
-  }
-  if (name === ".env" || name.startsWith(".env.")) {
-    return true;
-  }
-  if (name.startsWith("._")) {
-    return true;
-  }
-  if (name === "__pycache__") {
-    return true;
-  }
-  if (name.endsWith(".tsbuildinfo")) {
-    return true;
-  }
-  if (rel.startsWith("frontend/src/") && name.includes(".test.")) {
-    return true;
-  }
-  if (excludedFiles.has(rel)) {
-    return true;
-  }
-  if (isDirectory && (excludedDirs.has(rel) || excludedDirs.has(name))) {
-    return true;
-  }
-  for (const dir of excludedDirs) {
-    if (rel.startsWith(`${dir}/`)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isLocalPackagingJunk(name) {
-  return (
-    name === ".DS_Store" ||
-    name.startsWith("._") ||
-    name.endsWith("~") ||
-    name.endsWith(".swp") ||
-    name.endsWith(".swo") ||
-    name.endsWith(".swx")
-  );
-}
 
 async function purgeLocalPackagingJunk(dir) {
   let entries;

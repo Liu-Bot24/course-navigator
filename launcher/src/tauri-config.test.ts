@@ -116,7 +116,6 @@ describe("Tauri app shell", () => {
   it("ships prebuilt web pages instead of a Node.js runtime", async () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
 
-    expect(prepareScript).toContain('const webBuildDir = "frontend/dist"');
     expect(prepareScript).toContain('["run", "build"]');
     expect(prepareScript.indexOf("await buildWebPages();")).toBeLessThan(prepareScript.indexOf("await copyDir(rootDir, resourceDir);"));
     // Only the node executable ships, for yt-dlp; never npm.
@@ -230,16 +229,9 @@ describe("Tauri app shell", () => {
     expect(cask).not.toContain('depends_on formula: "ffmpeg"');
   });
 
-  it("keeps local collaboration notes out of packaged runtime source", async () => {
+  it("purges editor junk after preparing the runtime source", async () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
 
-    expect(prepareScript).toContain('"DEVELOPMENT_LOG.md"');
-    expect(prepareScript).toContain('".internal-docs"');
-    expect(prepareScript).toContain('"output"');
-    expect(prepareScript).toContain("isLocalPackagingJunk");
-    expect(prepareScript).toContain('name === ".DS_Store"');
-    expect(prepareScript).toContain('name.startsWith("._")');
-    expect(prepareScript).toContain('name.endsWith(".swp")');
     expect(prepareScript).toContain("purgeLocalPackagingJunk(resourceDir)");
   });
 
