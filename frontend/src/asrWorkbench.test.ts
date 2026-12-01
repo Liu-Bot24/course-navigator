@@ -21,6 +21,16 @@ const transcript: TranscriptSegment[] = [
 ];
 
 describe("ASR workbench transcript editor helpers", () => {
+  test("accepted corrections insert literal text, including replacement tokens in code lessons", () => {
+    for (const corrected_text of ["$&", "$$", "$'", "$`", "字$&"]) {
+      for (const prefix of ["", "before "]) for (const suffix of ["", " term after"]) {
+        const line = { start: 0, end: 1, text: prefix + "term" + suffix };
+        const edit = { segment_index: 0, original_text: "term", corrected_text };
+        expect(applyAsrSuggestions([line], [edit])[0].text).toBe(prefix + corrected_text + suffix);
+      }
+    }
+  });
+
   test("a batch agrees with ordered single-line edits and never changes its input", () => {
     const source = Object.freeze([
       Object.freeze({ start: 0, end: 1, text: "a a" }),

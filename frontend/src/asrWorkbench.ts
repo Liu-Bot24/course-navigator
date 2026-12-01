@@ -58,7 +58,7 @@ export function applyAsrSuggestions(
     if (!Number.isInteger(index) || !segment) continue;
     result[index] = {
       ...segment,
-      text: segment.text.replace(suggestion.original_text, suggestion.corrected_text),
+      text: segment.text.replace(suggestion.original_text, () => suggestion.corrected_text),
     };
   }
   return result;
