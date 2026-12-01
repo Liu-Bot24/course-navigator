@@ -1930,10 +1930,32 @@ def _whole_course_transcript_for_prompt(
         return f"Full transcript:\n{full}"
     step = math.ceil(tokens / budget)
     excerpt = "\n".join(lines[::step])
+    # Every Nth line fits only when lines are of similar length; sample more
+    # sparsely while the excerpt is still over the budget.
+    while step < len(lines) and (excerpt_tokens := _estimate_text_tokens(excerpt)) > budget:
+        step = max(step + 1, math.ceil(step * excerpt_tokens / budget))
+        excerpt = "\n".join(lines[::step])
+    note = ""
+    if _estimate_text_tokens(excerpt) > budget:
+        # A single line longer than the whole budget: keep its beginning.
+        excerpt = _clip_to_estimated_tokens(excerpt, budget)
+        note = "; the remaining line is cut to fit"
     return (
-        f"Transcript excerpt (1 line in every {step}; the full transcript is longer than the model's context window):\n"
+        f"Transcript excerpt (1 line in every {step}{note}; the full transcript is longer than the model's context window):\n"
         f"{excerpt}"
     )
+
+
+def _clip_to_estimated_tokens(text: str, budget: int) -> str:
+    """The longest prefix of text whose estimate is within budget."""
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _estimate_text_tokens(text[:middle]) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
 
 
 def _estimate_text_tokens(text: str) -> int:

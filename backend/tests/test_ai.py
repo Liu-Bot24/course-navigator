@@ -1700,6 +1700,25 @@ def test_whole_course_prompts_send_an_excerpt_only_beyond_the_context_window():
     assert "600. [" in full
 
 
+def test_whole_course_excerpt_stays_within_budget_when_line_lengths_differ():
+    window = 8000
+    budget = int(window * 0.72) - ai._estimate_text_tokens("title") - 2400
+    provider = LlmProvider(base_url="https://example.test/v1", api_key="sk-test", model="small", context_window=window)
+    uneven = [
+        TranscriptSegment(start=index, end=index + 1, text=("课" * 900) if index % 4 == 0 else "short line")
+        for index in range(400)
+    ]
+    single = [TranscriptSegment(start=0, end=2, text="课" * 20000)]
+    for transcript in (uneven, single):
+        excerpt = ai._whole_course_transcript_for_prompt(transcript, provider, "title")
+        body = excerpt.split("\n", 1)[1]
+        assert excerpt.startswith("Transcript excerpt")
+        assert body.startswith("1. [00:00-")
+        assert ai._estimate_text_tokens(body) <= budget
+    assert "cut to fit" in ai._whole_course_transcript_for_prompt(single, provider, "title")
+    assert "cut to fit" not in ai._whole_course_transcript_for_prompt(uneven, provider, "title")
+
+
 @pytest.mark.parametrize(
     "text,output_language,expected",
     [
