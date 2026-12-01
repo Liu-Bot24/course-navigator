@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   applyAsrSuggestion,
+  applyAsrSuggestions,
   asrEditorHighlightRanges,
   asrSuggestionContext,
   editorTextToTranscript,
@@ -20,6 +21,29 @@ const transcript: TranscriptSegment[] = [
 ];
 
 describe("ASR workbench transcript editor helpers", () => {
+  test("a batch agrees with ordered single-line edits and never changes its input", () => {
+    const source = Object.freeze([
+      Object.freeze({ start: 0, end: 1, text: "a a" }),
+      Object.freeze({ start: 1, end: 2, text: "b a" }),
+    ]);
+    const edits = [-1, 0, 1, 2].flatMap((segment_index) =>
+      [["a", "b"], ["b", "a"], ["a", "字"]].map(([original_text, corrected_text]) => ({
+        segment_index, original_text, corrected_text,
+      })),
+    );
+    // A later edit can consume the output of an earlier edit on the same line.
+    for (const first of edits) for (const second of edits) for (const third of edits) {
+      const batch = [first, second, third];
+      const expected = source.map((line, index) =>
+        batch.reduce<string>((text, edit) => index === edit.segment_index
+          ? text.replace(edit.original_text, edit.corrected_text) : text, line.text),
+      );
+      const result = applyAsrSuggestions([...source], batch);
+      expect(result.map((line) => line.text)).toEqual(expected);
+      expect(result.map(({ start, end }) => [start, end])).toEqual([[0, 1], [1, 2]]);
+    }
+  });
+
   test("serializes and parses editable timestamped transcript lines", () => {
     const text = transcriptToEditorText(transcript);
 

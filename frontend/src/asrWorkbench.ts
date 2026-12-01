@@ -43,13 +43,25 @@ export function applyAsrSuggestion(
   transcript: TranscriptSegment[],
   suggestion: AsrCorrectionSuggestion,
 ): TranscriptSegment[] {
-  return transcript.map((segment, index) => {
-    if (index !== suggestion.segment_index) return segment;
-    return {
+  return applyAsrSuggestions(transcript, [suggestion]);
+}
+
+export function applyAsrSuggestions(
+  transcript: TranscriptSegment[],
+  suggestions: ReadonlyArray<Pick<AsrCorrectionSuggestion, "segment_index" | "original_text" | "corrected_text">>,
+): TranscriptSegment[] {
+  if (!suggestions.length) return transcript;
+  const result = [...transcript];
+  for (const suggestion of suggestions) {
+    const index = suggestion.segment_index;
+    const segment = result[index];
+    if (!Number.isInteger(index) || !segment) continue;
+    result[index] = {
       ...segment,
       text: segment.text.replace(suggestion.original_text, suggestion.corrected_text),
     };
-  });
+  }
+  return result;
 }
 
 export type AsrSuggestionContext = {

@@ -82,6 +82,7 @@ import {
 } from "./api";
 import {
   applyAsrSuggestion,
+  applyAsrSuggestions,
   asrEditorHighlightRanges,
   asrSuggestionContext,
   type AsrEditorHighlightRange,
@@ -4966,14 +4967,12 @@ function AsrWorkbench({
   );
   const previewText = useMemo(() => {
     try {
-      const transcript = suggestions
-        .filter((suggestion) => suggestion.status === "pending")
-        .reduce((current, suggestion) => applyAsrSuggestion(current, suggestion), editorTextToTranscript(editorText));
+      const transcript = applyAsrSuggestions(editorTextToTranscript(editorText), pendingSuggestions);
       return transcriptToEditorText(transcript);
     } catch {
       return editorText;
     }
-  }, [editorText, suggestions]);
+  }, [editorText, pendingSuggestions]);
   const previewHighlights = useMemo(
     () => asrEditorHighlightRanges(previewText, suggestions, "corrected"),
     [previewText, suggestions],
@@ -5227,10 +5226,7 @@ function AsrWorkbench({
     if (!targetSuggestions.length || suggestionsFrozenByDraft()) return;
     try {
       const acceptedIds = new Set(targetSuggestions.map((suggestion) => suggestion.id));
-      const transcript = targetSuggestions.reduce(
-        (current, suggestion) => applyAsrSuggestion(current, suggestion),
-        editorTextToTranscript(editorText),
-      );
+      const transcript = applyAsrSuggestions(editorTextToTranscript(editorText), targetSuggestions);
       const nextEditorText = transcriptToEditorText(transcript);
       setEditorText(nextEditorText);
       setSuggestions((current) =>
