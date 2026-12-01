@@ -1193,7 +1193,8 @@ describe("App language defaults", () => {
     expect(screen.getByText("1/1")).toBeTruthy();
   });
 
-  it("never writes an unreadable after-preview edit into the source and asks before leaving", async () => {
+  it.each(["empty text", "missing timestamp", "reversed time"])(
+    "an unreadable preview (%s) preserves source, pending suggestions and jobs until discarded", async (invalid) => {
     const item: CourseItem = {
       id: "asr-preview-lesson",
       source_url: "https://example.com/asr-preview-lesson",
@@ -1248,8 +1249,9 @@ describe("App language defaults", () => {
     const source = () => document.querySelector(".asr-transcript-pane.source textarea") as HTMLTextAreaElement;
     const preview = document.querySelector(".asr-transcript-pane.preview textarea") as HTMLTextAreaElement;
     const sourceBefore = source().value;
-    // Emptying a line's text leaves a line the editor cannot read.
-    const brokenPreview = preview.value.replace("我是林亦", "");
+    const brokenPreview = invalid === "empty text" ? preview.value.replace("我是林亦", "")
+      : invalid === "missing timestamp" ? "no timestamp\n" + preview.value
+      : "[00:02.000-00:01.000] reversed\n" + preview.value;
     expect(brokenPreview).not.toBe(preview.value);
     fireEvent.change(preview, { target: { value: brokenPreview } });
 
@@ -1571,7 +1573,8 @@ describe("App language defaults", () => {
     await waitFor(() => expect(listItems).toHaveBeenCalledTimes(2));
   });
 
-  it("keeps a course locked while its deletion runs, even after another deletion finishes", async () => {
+  it.each([[0, 0], [0, 1], [1, 0], [1, 1]])(
+    "locks the remaining course with selection %i and first completion %i", async (selectedIndex, firstDone) => {
     const lesson = (id: string): CourseItem => ({
       id,
       source_url: `https://example.com/${id}`,
@@ -1596,7 +1599,7 @@ describe("App language defaults", () => {
 
     render(<App />);
     await waitFor(() => expect(screen.getAllByText("second-course").length).toBeGreaterThan(0));
-    fireEvent.click(screen.getAllByText("first-course")[0]);
+    fireEvent.click(screen.getAllByText([first, second][selectedIndex].id)[0]);
     await waitFor(() => expect(asrDisabled()).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "删除课程 first-course" }));
     await waitFor(() => expect(deleteCourse).toHaveBeenCalledWith("first-course"));
@@ -1604,15 +1607,18 @@ describe("App language defaults", () => {
     await waitFor(() => expect(deleteCourse).toHaveBeenCalledWith("second-course"));
     expect(asrDisabled()).toBe(true);
 
-    // The second deletion ends first; the open course is still being deleted.
-    vi.mocked(listItems).mockResolvedValueOnce([first]);
-    finishSecond();
+    const remaining = [first, second][1 - firstDone];
+    const finish = [finishFirst, finishSecond];
+    vi.mocked(listItems).mockResolvedValueOnce([remaining]);
+    finish[firstDone]();
     await waitFor(() => expect(listItems).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.querySelector(".library-entry.active .library-title-line > span")?.textContent).toBe(remaining.id));
     expect(asrDisabled()).toBe(true);
 
     vi.mocked(listItems).mockResolvedValueOnce([]);
-    finishFirst();
+    finish[1 - firstDone]();
     await waitFor(() => expect(listItems).toHaveBeenCalledTimes(3));
+    expect(deleteCourse).toHaveBeenCalledTimes(2);
     confirmSpy.mockRestore();
   });
 
@@ -1663,7 +1669,7 @@ describe("App language defaults", () => {
     confirmSpy.mockRestore();
   });
 
-  it("drops a deleted course even when the list refresh fails or a stale list arrives late", async () => {
+  it.each(["success", "failure"])("a stale list cannot undo either deletion after refresh %s", async (refresh) => {
     const lesson = (id: string): CourseItem => ({
       id,
       source_url: `https://example.com/${id}`,
@@ -1702,8 +1708,8 @@ describe("App language defaults", () => {
     await waitFor(() => expect(listItems).toHaveBeenCalledTimes(2));
     expect(listed()).toEqual(["early-course", "kept-course"]);
 
-    // The early course's deletion succeeds but its own refresh fails.
-    vi.mocked(listItems).mockRejectedValueOnce(new Error("network down"));
+    if (refresh === "failure") vi.mocked(listItems).mockRejectedValueOnce(new Error("network down"));
+    else vi.mocked(listItems).mockResolvedValueOnce([kept]);
     finishEarly();
     await waitFor(() => expect(listItems).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(listed()).toEqual(["kept-course"]));
@@ -1904,7 +1910,7 @@ describe("App language defaults", () => {
     });
   });
 
-  it("jumps back each time the same timestamp is clicked", async () => {
+  it("emits one native seek per click, including the first timestamp and repeated timestamps", async () => {
     vi.mocked(listItems).mockResolvedValueOnce([
       {
         id: "cached-seek",
@@ -1933,13 +1939,17 @@ describe("App language defaults", () => {
     });
     vi.spyOn(video, "play").mockResolvedValue(undefined);
 
-    const row = (await screen.findAllByText("Second line"))
-      .map((element) => element.closest("button.transcript-row"))
-      .find(Boolean) as HTMLButtonElement;
-    fireEvent.click(row);
-    fireEvent.click(row);
-
-    await waitFor(() => expect(seeks.filter((time) => time === 30)).toHaveLength(2));
+    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>("button.transcript-row"));
+    expect(rows).toHaveLength(2);
+    const start = seeks.length;
+    const expected: number[] = [];
+    for (const first of [0, 1]) for (const second of [0, 1]) for (const third of [0, 1]) {
+      for (const index of [first, second, third]) {
+        fireEvent.click(rows[index]);
+        expected.push(index === 0 ? 0 : 30);
+      }
+    }
+    await waitFor(() => expect(seeks.slice(start)).toEqual(expected));
   });
 
   it("exports course packages without local workspace video paths", async () => {
@@ -2352,7 +2362,8 @@ describe("App language defaults", () => {
     expect(listItems).toHaveBeenCalledTimes(1);
   });
 
-  it("does not bring back a course deleted while its translation progress was being fetched", async () => {
+  it.each(["before deletion", "after deletion"])(
+    "a single-course progress response arriving %s leaves the final list deleted", async (arrival) => {
     const lesson = (id: string): CourseItem => ({
       id, source_url: `https://example.com/${id}`, title: id, duration: 2,
       created_at: new Date().toISOString(), transcript: [{ start: 0, end: 2, text: "Source" }],
@@ -2383,14 +2394,12 @@ describe("App language defaults", () => {
     fireEvent.click(await screen.findByRole("button", { name: "翻译字幕" }));
     await waitFor(() => expect(apiMocks.getItem).toHaveBeenCalledTimes(1), { timeout: 4000 });
 
+    const deliver = async () => act(async () => { sendStaleCourse(doomed); });
+    if (arrival === "before deletion") await deliver();
     vi.mocked(listItems).mockResolvedValueOnce([kept]);
     fireEvent.click(screen.getByRole("button", { name: "删除课程 translating-course" }));
     await waitFor(() => expect(listed()).toEqual(["kept-course"]));
-
-    await act(async () => {
-      sendStaleCourse(doomed);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    if (arrival === "after deletion") await deliver();
     expect(listed()).toEqual(["kept-course"]);
     confirmSpy.mockRestore();
   });
@@ -2687,7 +2696,8 @@ describe("App language defaults", () => {
     expect(baseUrl.placeholder).toBe("https://api.anthropic.com/v1");
   });
 
-  it("saves the first profile on a fresh install even after adding it as a new profile", async () => {
+  it.each([null, /^字幕模型/, /^详解模型/, /^结构模型/])(
+    "saves every role with the first profile, including a draft choice for %s", async (label) => {
     vi.mocked(getModelSettings).mockResolvedValueOnce({
       profiles: [],
       translation_model_id: "",
@@ -2717,59 +2727,24 @@ describe("App language defaults", () => {
     fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://api.first.example/v1" } });
     fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-test" } });
     fireEvent.change(screen.getByLabelText("模型"), { target: { value: "provider/first-chat" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存档案" }));
-
-    await waitFor(() => expect(saveModelSettings).toHaveBeenCalledTimes(1));
-    const payload = vi.mocked(saveModelSettings).mock.calls[0][0];
-    expect(payload.profiles).toHaveLength(1);
-    const savedId = payload.profiles[0].id;
-    expect([payload.translation_model_id, payload.learning_model_id, payload.global_model_id, payload.asr_model_id])
-      .toEqual([savedId, savedId, savedId, savedId]);
-  });
-
-  it("keeps a role picked for the first, unsaved profile and saves it with that profile", async () => {
-    vi.mocked(getModelSettings).mockResolvedValueOnce({
-      profiles: [],
-      translation_model_id: "",
-      learning_model_id: "",
-      global_model_id: "",
-      asr_model_id: "",
-      study_detail_level: "standard",
-      task_parameters: {},
-    });
-    vi.mocked(saveModelSettings).mockImplementationOnce(async (input) => ({
-      profiles: input.profiles.map((profile) => ({
-        id: profile.id, name: profile.name, provider_type: profile.provider_type, base_url: profile.base_url,
-        model: profile.model, context_window: null, max_tokens: null, has_api_key: true, api_key_preview: "sk...test",
-      })),
-      translation_model_id: input.translation_model_id,
-      learning_model_id: input.learning_model_id,
-      global_model_id: input.global_model_id,
-      asr_model_id: input.asr_model_id,
-      study_detail_level: input.study_detail_level,
-      task_parameters: input.task_parameters,
-    }));
-
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "模型设置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "新增档案" }));
-    fireEvent.change(screen.getByLabelText("档案名称"), { target: { value: "First model" } });
-    fireEvent.change(screen.getByLabelText("接口地址"), { target: { value: "https://api.first.example/v1" } });
-    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-test" } });
-    fireEvent.change(screen.getByLabelText("模型"), { target: { value: "provider/first-chat" } });
-    // The label also holds the field's help text.
-    const learningRole = screen.getByLabelText(/^详解模型/) as HTMLSelectElement;
-    const firstModel = [...learningRole.options].find((option) => option.textContent?.includes("First model"));
-    expect(firstModel).toBeDefined();
-    fireEvent.change(learningRole, { target: { value: firstModel!.value } });
+    let chosenId: string | undefined;
+    if (label) {
+      const select = screen.getByLabelText(label) as HTMLSelectElement;
+      chosenId = [...select.options].find((option) => option.textContent?.includes("First model"))?.value;
+      expect(chosenId).toBeTruthy();
+      fireEvent.change(select, { target: { value: chosenId } });
+    }
 
     expect(saveModelSettings).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "保存档案" }));
 
     await waitFor(() => expect(saveModelSettings).toHaveBeenCalledTimes(1));
     const payload = vi.mocked(saveModelSettings).mock.calls[0][0];
-    expect(payload.profiles.map((profile) => profile.id)).toEqual([firstModel!.value]);
-    expect(payload.learning_model_id).toBe(firstModel!.value);
+    expect(payload.profiles).toHaveLength(1);
+    const savedId = payload.profiles[0].id;
+    if (label) expect(savedId).toBe(chosenId);
+    expect([payload.translation_model_id, payload.learning_model_id, payload.global_model_id, payload.asr_model_id])
+      .toEqual([savedId, savedId, savedId, savedId]);
   });
 
   it("ignores untouched blank model profile drafts when saving settings", async () => {
