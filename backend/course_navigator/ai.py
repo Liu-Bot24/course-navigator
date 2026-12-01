@@ -442,8 +442,8 @@ def _regenerate_study_section_impl(
         return next_study
 
     _report(progress, section, 20, f"正在重新生成{_section_label(section)}")
-    if section == "detailed" and next_study.time_map:
-        learning_blocks = _generate_interpretation_blocks_for_existing_ranges_with_provider(
+    if next_study.time_map and (section == "detailed" or (section == "high" and next_study.detailed_notes.strip())):
+        learning_blocks = _generate_existing_range_blocks_with_provider(
             title=title,
             source_transcript=transcript,
             translated_transcript=next_study.translated_transcript,
@@ -454,25 +454,13 @@ def _regenerate_study_section_impl(
             output_language=output_language,
             detail_level=detail_level,
             progress=progress,
+            section=section,
         )
-        next_study.detailed_notes = _detailed_notes_from_blocks(learning_blocks)
-        _report(progress, "complete", 95, "解读已重新生成")
-        return next_study
-    if section == "high" and next_study.time_map and next_study.detailed_notes.strip():
-        learning_blocks = _generate_high_fidelity_blocks_for_existing_ranges_with_provider(
-            title=title,
-            source_transcript=transcript,
-            translated_transcript=next_study.translated_transcript,
-            ranges=next_study.time_map,
-            existing_study=next_study,
-            context_summary=prompt_context_summary,
-            provider=learning_provider,
-            output_language=output_language,
-            detail_level=detail_level,
-            progress=progress,
-        )
-        next_study.high_fidelity_text = _high_fidelity_text_from_blocks(learning_blocks)
-        _report(progress, "complete", 95, "详解已重新生成")
+        if section == "detailed":
+            next_study.detailed_notes = _detailed_notes_from_blocks(learning_blocks)
+        else:
+            next_study.high_fidelity_text = _high_fidelity_text_from_blocks(learning_blocks)
+        _report(progress, "complete", 95, f"{_section_label(section)}已重新生成")
         return next_study
 
     learning_blocks = _generate_learning_blocks_for_ranges_with_provider(
@@ -887,38 +875,6 @@ def _align_translated_chunk(
 
 
 def _generate_with_provider(
-    title: str,
-    transcript: list[TranscriptSegment],
-    provider_set: LlmProviderSet,
-    output_language: OutputLanguage,
-    detail_level: StudyDetailLevel,
-    progress: ProgressCallback | None = None,
-    partial_translation: TranslationProgressCallback | None = None,
-    partial_study: PartialStudyCallback | None = None,
-    existing_translation: list[TranscriptSegment] | None = None,
-    existing_context_summary: str | None = None,
-    existing_translated_title: str | None = None,
-    source_language: str | None = None,
-    metadata: VideoMetadata | None = None,
-) -> StudyMaterial:
-    return _generate_long_translated_with_provider(
-        title,
-        transcript,
-        provider_set,
-        output_language,
-        detail_level,
-        progress,
-        partial_translation,
-        partial_study,
-        existing_translation,
-        existing_context_summary,
-        existing_translated_title,
-        source_language,
-        metadata,
-    )
-
-
-def _generate_long_translated_with_provider(
     title: str,
     transcript: list[TranscriptSegment],
     provider_set: LlmProviderSet,
@@ -2152,60 +2108,6 @@ def _generate_learning_blocks_for_ranges_with_provider(
         blocks_by_index.get(index) or _block_from_time_range(index, time_range)
         for index, time_range in enumerate(ranges)
     ]
-
-
-def _generate_interpretation_blocks_for_existing_ranges_with_provider(
-    title: str,
-    source_transcript: list[TranscriptSegment],
-    translated_transcript: list[TranscriptSegment],
-    ranges: list[TimeRange],
-    existing_study: StudyMaterial,
-    context_summary: str,
-    provider: LlmProvider,
-    output_language: OutputLanguage,
-    detail_level: StudyDetailLevel = "standard",
-    progress: ProgressCallback | None = None,
-) -> list[dict]:
-    return _generate_existing_range_blocks_with_provider(
-        title=title,
-        source_transcript=source_transcript,
-        translated_transcript=translated_transcript,
-        ranges=ranges,
-        existing_study=existing_study,
-        context_summary=context_summary,
-        provider=provider,
-        output_language=output_language,
-        detail_level=detail_level,
-        progress=progress,
-        section="detailed",
-    )
-
-
-def _generate_high_fidelity_blocks_for_existing_ranges_with_provider(
-    title: str,
-    source_transcript: list[TranscriptSegment],
-    translated_transcript: list[TranscriptSegment],
-    ranges: list[TimeRange],
-    existing_study: StudyMaterial,
-    context_summary: str,
-    provider: LlmProvider,
-    output_language: OutputLanguage,
-    detail_level: StudyDetailLevel = "standard",
-    progress: ProgressCallback | None = None,
-) -> list[dict]:
-    return _generate_existing_range_blocks_with_provider(
-        title=title,
-        source_transcript=source_transcript,
-        translated_transcript=translated_transcript,
-        ranges=ranges,
-        existing_study=existing_study,
-        context_summary=context_summary,
-        provider=provider,
-        output_language=output_language,
-        detail_level=detail_level,
-        progress=progress,
-        section="high",
-    )
 
 
 def _generate_existing_range_blocks_with_provider(
