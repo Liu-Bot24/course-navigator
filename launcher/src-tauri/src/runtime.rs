@@ -178,6 +178,20 @@ impl ServiceState {
             .ok()
             .is_some_and(|mut child| child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))))
     }
+
+    pub fn config_for_start(
+        &self,
+        saved: LauncherConfig,
+        resolve_and_save: impl FnOnce() -> (LauncherConfig, Vec<String>),
+    ) -> (LauncherConfig, Vec<String>) {
+        // A slow owned child still uses its saved port. Even probing and
+        // persisting a replacement here would point the launcher elsewhere.
+        if self.has_live_service() {
+            (saved, Vec::new())
+        } else {
+            resolve_and_save()
+        }
+    }
 }
 
 /// For destructive work (moving the Workspace, deleting cache files): a
@@ -1960,6 +1974,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn restarting_with_an_owned_child_never_resolves_or_saves_a_different_port() {
+        let state = ServiceState::new();
+        let child = long_running_command().spawn().expect("fixture child");
+        *state.service.lock().unwrap() = Some(child);
+        for port in [1, 1023, 1024, 8100, 15173, u16::MAX] {
+            let mut saved = config();
+            saved.web_port = port;
+            let chosen = state.config_for_start(saved.clone(), || panic!("resolved ports of a live child"));
+            assert_eq!(chosen, (saved, Vec::new()));
+        }
+        let mut child = state.service.lock().unwrap().take().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut alternative = config();
+        alternative.web_port = 12345;
+        let chosen = state.config_for_start(config(), || (alternative.clone(), vec!["resolved".into()]));
+        assert_eq!(chosen, (alternative, vec!["resolved".into()]));
     }
 
     #[test]
