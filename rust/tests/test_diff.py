@@ -242,15 +242,12 @@ def test_routes(tmp_path, rust_client):
     for route in routes:
         path = re.sub(r"{[^}]+}", "unknown", route["path"])
         response = client.request(route["methods"][0], path)
-        if path.startswith(("/api/settings/", "/api/jobs/", "/api/library-")) or path in {
-            "/api/health", "/api/cookies/text", "/api/import", "/api/items", "/api/items/unknown",
-            "/api/items/unknown/transcript", "/api/items/unknown/video", "/api/items/unknown/local-video"
-        }:
-            assert response.status_code in (200, 404, 422)
+        if not any(word in path for word in ("/study","/translation-jobs","/asr-correction-jobs")):
+            assert response.status_code in (200, 400, 404, 422),path
         else:
             assert response.status_code == 501 and response.json()["detail"]
             deferred += 1
-    assert deferred == 17
+    assert deferred == 5
 
 
 @pytest.mark.skipif(not os.getenv("CN_COPIED_LIBRARY"), reason="requires a private ignored workspace copy")

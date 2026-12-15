@@ -19,7 +19,7 @@ def binary():
     if path := os.environ.get("CN_TEST_SERVER"):
         return Path(path).resolve(strict=True)
     subprocess.run(["cargo", "build", "--locked", "--manifest-path", ROOT / "rust/Cargo.toml",
-                    "-p", "navigator-server"], check=True)
+                    "-p", "navigator-server","--features","test-runner"], check=True)
     return Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust/target")) / "debug" / (
         "navigator-server.exe" if os.name == "nt" else "navigator-server")
 
@@ -38,13 +38,18 @@ def stop(process):
 @pytest.fixture
 def rust_client(binary, tmp_path):
     with ExitStack() as stack:
-        def start(workspace=None, *, data=None, env_path=None, dist=None, host="127.0.0.1", port=15173):
+        def start(workspace=None, *, data=None, env_path=None, dist=None, host="127.0.0.1", port=15173, fake=None):
             workspace = workspace or tmp_path / "workspace"
             cmd = [binary, "--stop-on-eof", "--workspace", workspace, "--data", data or workspace,
                    "--web-host", host, "--web-port", str(port), "--dist", dist or tmp_path / "no-dist"]
             if env_path:
                 cmd += ["--env", env_path]
-            process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT)
+            env = os.environ.copy()
+            env.pop("CN_FAKE", None)
+            if fake:
+                cmd.append("--require-test-runner")
+                env["CN_FAKE"] = str(fake)
+            process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT, env=env)
             stack.callback(stop, process)
             ready = Queue()
             Thread(target=lambda: ready.put(process.stdout.readline()), daemon=True).start()

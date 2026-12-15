@@ -166,4 +166,3 @@ mod tests {
         assert!(new.join("next.wav").is_file());
     }
 }
-

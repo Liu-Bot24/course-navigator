@@ -25,3 +25,6 @@ regex.workspace = true
 dunce = "1"
 
 tempfile.workspace = true
+
+[features]
+test-runner = []

@@ -1,5 +1,12 @@
 """Recollect selected 0.1.9 tests verbatim with the two client factories."""
 import functools
+import json
+import sys
+import runner_fixture
+import test_identity_races
+import test_interaction_regressions
+import test_source_and_queue_regressions
+import test_source_provenance
 
 import pytest
 
@@ -12,45 +19,43 @@ import test_web_assets
 from course_navigator.app import _write_model_env
 
 
-# Only these out-of-scope requests use the old offline FakeRunner. No P4 route can fall back.
-SETUP = {"/api/extract", "/api/preview", "/api/local-videos", "/api/local-video-paths",
-         "/api/items/abc123/download"}
-
-
 @pytest.fixture(params=["python", "rust"])
 def backend(request, monkeypatch):
     if request.param == "python":
         return
     start = request.getfixturevalue("rust_client")
-    original = test_app.make_client
+    directory = request.getfixturevalue("tmp_path") / ".runner"
+    directory.mkdir()
+    name = request.node.originalname
+    modules = (test_app, test_source_invalidation, test_data_integrity, test_malformed_urls,
+               test_identity_races, test_interaction_regressions, test_source_and_queue_regressions,
+               test_source_provenance)
+    for module in modules:
+        if hasattr(module, "Event"):
+            monkeypatch.setattr(module, "Event", lambda: runner_fixture.Barrier(directory))
 
     def make_client(tmp_path, runner=None, env_path=None, settings=None, workspace_dir=None,
                     web_dist_dir=None):
+        # The old tests keep callback observations in local lists and dicts.
+        spies = sys._getframe(1).f_locals.copy()
+        values = runner_fixture.scenario(name, request.node.callspec.params, runner, spies)
+        (directory / "scenario.json").write_text(json.dumps(values), encoding="utf8")
+        tmp_path.mkdir(parents=True, exist_ok=True)
         workspace = workspace_dir or (settings and settings.workspace_dir) or tmp_path
         if settings is not None:
             env_path = env_path or tmp_path / ".fixture.env"
             _write_model_env(env_path, settings)
-        client = start(workspace, data=tmp_path, env_path=env_path, dist=web_dist_dir,
+        client = start(workspace, fake=directory, data=tmp_path, env_path=env_path, dist=web_dist_dir,
                        host=settings.web_host if settings else "127.0.0.1",
                        port=settings.web_port if settings else 15173)
-        if request.node.originalname in MIXED:
-            setup_client = original(tmp_path, runner, None, settings, workspace_dir)
-            request.addfinalizer(setup_client.close)
-            post = client.post
-
-            def post_with_setup(url, **kwargs):
-                if url in SETUP:
-                    return setup_client.post(url, **kwargs)
-                return post(url, **kwargs)
-
-            client.post = post_with_setup
+        runner_fixture.attach(client, directory, runner, spies, name)
         return client
 
     def from_options(options, **_):
         data = options.pop("data_dir", None) or options["settings"].data_dir
         return make_client(data, **options)
 
-    for module in (test_app, test_source_invalidation, test_data_integrity, test_malformed_urls):
+    for module in modules:
         monkeypatch.setattr(module, "make_client", make_client)
     for module in (test_web_assets, test_library_summary):
         monkeypatch.setattr(module, "create_app", lambda **kwargs: kwargs)
@@ -101,7 +106,6 @@ summary_does_not_cache_availability_of_downloads""")
 collect(test_web_assets, "built_pages_are_served_next_to_the_api without_a_build_only_the_api_is_served")
 collect(test_source_invalidation, "saved_service_key_follows_actual_endpoint")
 
-MIXED = set()
 for module, cases in [
     (test_data_integrity, "corrupt_record_is_reported_without_hiding_healthy_courses"),
     (test_malformed_urls, "unparseable_legacy_url_keeps_course_readable"),
@@ -124,4 +128,122 @@ delete_local_video_keeps_course_item
 """),
 ]:
     collect(module, cases)
-    MIXED.update("test_" + s for s in cases.split())
+
+
+collect(test_app, """
+extract_route_saves_course_item
+deeplearning_lesson_url_uses_lesson_slug_as_display_title
+new_lessons_receive_next_course_index_in_collection
+imported_course_can_cache_video_after_reusing_deleted_id
+imported_course_can_bind_external_video_source_without_losing_artifacts
+external_video_course_can_change_to_another_external_video_source
+external_video_course_can_change_to_remote_video_source
+workspace_video_course_cannot_change_video_source_directly
+missing_workspace_video_file_can_bind_replacement_source
+video_source_picker_binds_single_external_file_to_existing_course
+workspace_video_picker_imports_single_file_to_existing_course
+workspace_video_picker_rejects_existing_workspace_video
+workspace_video_picker_cancel_returns_current_item
+workspace_keeps_course_records_and_downloads_separate_from_process_files
+youtube_url_keeps_extractor_title_instead_of_guessing_from_url
+extract_route_uses_transcript_duration_when_metadata_has_none
+preview_route_saves_metadata_without_extracting_subtitles
+preview_route_preserves_existing_transcript_and_cache
+extract_route_fails_when_subtitles_and_asr_are_unavailable
+extract_job_fails_when_source_first_fallback_returns_no_transcript
+extract_route_falls_back_to_asr_when_subtitles_are_unavailable
+extract_route_source_first_falls_back_to_online_asr_when_configured
+extract_route_does_not_fall_back_to_asr_when_source_subtitles_are_advertised
+extract_route_can_force_asr_source
+extract_route_auto_cleans_asr_audio_when_cache_exceeds_threshold
+extract_route_keeps_asr_audio_when_auto_cleanup_is_disabled
+extract_job_can_force_asr_source_with_progress
+running_extract_job_can_be_cancelled_before_saving_transcript
+running_extract_job_passes_cancel_signal_to_local_asr_runner
+running_extract_job_passes_cancel_signal_to_online_asr
+extract_route_can_force_online_asr_source
+extract_uses_safe_id_for_subtitle_directory
+download_route_updates_local_video_path
+download_job_reports_progress_and_updates_local_video_path
+running_download_job_can_be_cancelled_before_binding_cached_video
+running_download_job_passes_cancel_signal_to_runner
+sync_download_failure_cleans_partial_video_files
+download_job_failure_cleans_partial_video_files
+import_local_video_copies_file_to_workspace_downloads_and_creates_course_item
+import_external_video_paths_links_files_without_copying
+import_workspace_video_paths_copies_multiple_files
+import_external_video_path_rejects_missing_file
+import_external_video_path_rejects_unsupported_file_type
+local_video_file_picker_imports_selected_paths
+local_video_file_picker_returns_empty_list_when_cancelled
+local_video_file_picker_reports_picker_failures
+import_local_video_assigns_next_index_in_unfiled_collection
+existing_local_video_backfills_duration_and_course_index
+import_local_video_keeps_title_and_uses_safe_id_for_non_ascii_filename
+local_video_extract_job_runs_asr_from_workspace_file
+local_video_extract_job_source_first_falls_back_to_local_asr_when_online_is_disabled
+local_video_extract_job_source_first_fails_when_asr_fallback_fails
+external_video_extract_job_runs_asr_from_linked_file
+local_video_extract_job_supports_online_asr_from_workspace_file
+local_video_extract_job_source_first_falls_back_to_online_asr_when_configured
+local_video_download_route_rejects_recaching
+playback_source_resolves_missing_remote_stream_url
+playback_source_does_not_refresh_local_workspace_video
+extract_route_preserves_local_cache_when_refreshing_subtitles
+download_job_cleans_file_when_course_is_deleted_during_download
+""")
+
+collect(test_data_integrity, """
+deleted_course_is_not_restored_by_old_extraction
+same_platform_id_on_different_origins_does_not_mix_courses
+preview_keeps_collection_group
+binding_new_remote_source_invalidates_old_playback_metadata
+""")
+
+collect(test_identity_races, """
+nonempty_unresolved_metadata_upgrades_in_same_instance
+different_stable_platform_identity_is_not_upgraded_by_url
+unresolved_identity_upgrade_rejects_intervening_source_change
+deleted_external_extraction_cleans_directory_created_after_deletion
+""")
+
+collect(test_interaction_regressions, """
+extraction_keeps_user_edits_across_entire_operation
+transcript_edit_does_not_discard_same_source_download
+bad_remote_binding_is_rejected_before_persistence
+legacy_bad_url_does_not_poison_unrelated_courses
+playback_refresh_uses_latest_transcript_duration
+url_validation_keeps_existing_extractor_input_forms
+playback_refresh_still_rejects_overlapping_changes
+metadata_resolution_of_unknown_alias_preserves_starting_inputs
+regular_subtitle_files_supply_actual_language
+""")
+
+collect(test_malformed_urls, """
+invalid_legacy_source_cannot_match_through_metadata_alias
+valid_source_still_matches_its_metadata_alias
+""")
+
+collect(test_source_and_queue_regressions, """
+bound_remote_source_can_be_resolved_again
+remote_to_workspace_binding_does_not_steal_the_old_remote_source
+distinct_ports_have_distinct_source_identities
+youtube_aliases_and_explicit_default_port_still_match
+stale_workspace_picker_cannot_overwrite_reimported_video
+stale_local_video_delete_cannot_remove_reimported_file
+delete_during_workspace_copy_only_cleans_old_owned_files
+""")
+
+collect(test_source_invalidation, """
+deleted_source_alias_cannot_return_after_metadata
+""")
+
+collect(test_source_provenance, """
+rebinding_external_video_invalidates_running_asr_input
+missing_extractor_identity_falls_back_to_url
+""")
+
+@pytest.mark.usefixtures("backend")
+def test_caching_same_video_does_not_invalidate_extraction(tmp_path, monkeypatch):
+    test_interaction_regressions.test_caching_same_video_does_not_invalidate_text_work(
+        tmp_path, monkeypatch, "extract")

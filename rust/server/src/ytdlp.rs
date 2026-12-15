@@ -237,6 +237,10 @@ impl Run {
         )))
     }
     pub async fn metadata(&self, r: &V) -> Result<V> {
+        #[cfg(feature = "test-runner")]
+        if let Some(f) = crate::fake::runner() {
+            return f.metadata(self, r).await;
+        }
         let url = string(&r["url"]);
         if crate::ocw::matches(url) {
             if let Ok(lesson) = crate::ocw::lesson(self, url).await {
@@ -248,6 +252,10 @@ impl Run {
         metadata(&v, string(&r["url"]))
     }
     pub async fn video(&self, r: &V, dir: &Path, id: &str) -> Result<PathBuf> {
+        #[cfg(feature = "test-runner")]
+        if let Some(f) = crate::fake::runner() {
+            return f.download(self, dir, id).await;
+        }
         self.progress("download", 1, "正在准备缓存视频");
         self.call(Action::Video, r, &dir.join(format!("{id}.%(ext)s")), "")
             .await?;
@@ -288,8 +296,18 @@ impl Run {
         if m["extractor"] == "ocw.mit.edu" && crate::ocw::matches(string(&r["url"])) {
             return crate::ocw::captions(self, string(&r["url"]), dir, lang).await;
         }
-        self.call(Action::Subs, r, &dir.join("%(id)s.%(ext)s"), lang)
-            .await?;
+        let template = dir.join("%(id)s.%(ext)s");
+        let actual = self.call(Action::Subs, r, &template, lang);
+        #[cfg(feature = "test-runner")]
+        if let Some(f) = crate::fake::runner() {
+            if let Some(result) = f.subtitle(self, dir).await? {
+                return Ok(result);
+            }
+        } else {
+            actual.await?;
+        }
+        #[cfg(not(feature = "test-runner"))]
+        actual.await?;
         if let Some(path) = newest(dir, "", &["srt", "vtt"]) {
             let stem = path.file_stem().unwrap().to_string_lossy();
             let tag = if stem == string(&m["id"]) {

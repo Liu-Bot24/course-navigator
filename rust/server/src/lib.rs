@@ -1,5 +1,7 @@
 //! Embeddable local service. Each instance owns its state, scheduler and listener.
 mod extractor;
+#[cfg(feature = "test-runner")]
+mod fake;
 mod files;
 mod local;
 mod processes;
@@ -67,7 +69,14 @@ where
 }
 impl Service {
     pub fn open(c: Config) -> Result<Self> {
-        let mut lib = Library::open(&c.workspace, &c.data, c.probe)?;
+        let probe = c.probe;
+        #[cfg(feature = "test-runner")]
+        let probe: Option<Probe> = if fake::runner().is_some() {
+            Some(fake::duration)
+        } else {
+            probe
+        };
+        let mut lib = Library::open(&c.workspace, &c.data, probe)?;
         let settings = Settings::load(c.env, c.data, Some(c.workspace), &lib.models)?;
         lib.artifacts = settings.artifacts.clone();
         Ok(Self {
@@ -240,18 +249,28 @@ async fn delete_item(
     Path(key): Path<String>,
     route: MatchedPath,
 ) -> Response {
-    reply(move || {
-        let mut lib = s.lib.lock().unwrap();
-        if route.as_str().ends_with("/local-video") {
-            let v = lib.get(&key)?;
+    if route.as_str().ends_with("/local-video") {
+        let snapshot = s.lib.lock().unwrap().get(&key);
+        #[cfg(feature = "test-runner")]
+        if let Some(f) = fake::runner() {
+            if let Err(e) = f.pause("detach", 1, None).await {
+                return failure(e);
+            }
+        }
+        return reply(move || {
+            let v = snapshot?;
+            let mut lib = s.lib.lock().unwrap();
             let next = lib.detach(&v)?;
             Ok(courses::response(&next, &lib.root))
-        } else {
-            let old = lib.delete(&key)?;
-            s.sources.invalidate(&old);
-            s.jobs.invalidate(&key, string(&old["instance_id"]));
-            Ok(json!({"deleted":true}))
-        }
+        })
+        .await;
+    }
+    reply(move || {
+        let mut lib = s.lib.lock().unwrap();
+        let old = lib.delete(&key)?;
+        s.sources.invalidate(&old);
+        s.jobs.invalidate(&key, string(&old["instance_id"]));
+        Ok(json!({"deleted":true}))
     })
     .await
 }

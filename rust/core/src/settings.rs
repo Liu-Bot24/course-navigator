@@ -417,8 +417,10 @@ impl Settings {
         self.values["online-asr"].clone()
     }
     pub fn auto_cleanup(&mut self) {
-        if self.values["asr-cache"]["auto_cleanup_enabled"] == true && self.size() > THRESHOLD_BYTES
-        {
+        self.cleanup_above(THRESHOLD_BYTES)
+    }
+    pub fn cleanup_above(&mut self, threshold: u64) {
+        if self.values["asr-cache"]["auto_cleanup_enabled"] == true && self.size() > threshold {
             self.cleanup();
         }
     }

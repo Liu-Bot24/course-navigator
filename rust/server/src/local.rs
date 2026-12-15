@@ -50,6 +50,10 @@ pub fn relative(s: &Service, op: &Operation, path: &Path) -> Result<V> {
         .map_err(|_| bad("Invalid video path"))?))
 }
 async fn duration(s: &Service, path: &Path) -> V {
+    #[cfg(feature = "test-runner")]
+    if let Some(f) = crate::fake::runner() {
+        return f.values["duration"].clone();
+    }
     json!(proc::probe(path, &s.stop).await)
 }
 fn new_item(s: &Service, path: &Path, external: bool) -> Result<V> {
@@ -111,6 +115,10 @@ pub async fn upload(State(s): State<Service>, multipart: Multipart) -> Response 
         .unwrap_or_else(crate::failure)
 }
 async fn picker(s: &Service, multiple: bool) -> Result<Vec<PathBuf>> {
+    #[cfg(feature = "test-runner")]
+    if let Some(f) = crate::fake::runner() {
+        return f.picker(multiple).await;
+    }
     let program = std::env::current_exe()?;
     let out = proc::run(
         &program,
@@ -139,6 +147,10 @@ async fn link(s: &Service, item: &mut V, path: &Path, external: bool) -> Result<
             .path()
             .join(format!("{}.{}", string(&item["id"]), extension(path)?));
         tokio::fs::copy(&real, &target).await?;
+        #[cfg(feature = "test-runner")]
+        if let Some(f) = crate::fake::runner() {
+            f.pause("copy", 1, None).await?
+        }
         item["local_video_path"] = relative(s, &op, &target)?;
         Some(op)
     };
