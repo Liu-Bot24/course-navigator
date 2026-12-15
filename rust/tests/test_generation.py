@@ -1,0 +1,239 @@
+"""Record the Python wire protocol, then replay those exact bytes on Rust."""
+import difflib
+import gzip
+import json
+import os
+import re
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+
+from course_navigator.library import CourseLibrary
+from course_navigator.models import CourseItem
+from test_diff import course, python_client
+
+CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt".split()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def seed(root, case):
+    item = course()
+    n = {"long": 100, "excerpt": 72, "clipped": 1, "gaps": 10}.get(case, 3)
+    chinese = case in ("same", "zh")
+    text = "今天介绍课程" if chinese else "A course on Pyton"
+    if case == "excerpt":
+        text *= 16
+    if case == "clipped":
+        text *= 480
+    item.update(title="课程导航" if chinese else "Programming 😀", study=None,
+                transcript_language="ai-zh-Hans" if chinese else "en",
+                transcript=[dict(start=60*i, end=60*(i+1), text=f"{text} {i}") for i in range(n)])
+    item["metadata"].update(duration=n*60, description="A  short \n description", subtitles=["en", "zh"])
+    CourseLibrary(root).save(CourseItem(**item))
+
+
+def configure(client, base, case):
+    provider = "anthropic" if case == "anthropic" else "openai"
+    url = base + ("/anthropic" if provider == "anthropic" else "/v1/chat/completions")
+    window = 4096 if case in ("excerpt", "clipped", "long") else 128000
+    profiles = [dict(id=k, name=k, model=k, provider_type=provider, api_key="synthetic",
+                     base_url=url, context_window=window, max_tokens=5800)
+                for k in ["global", "translate", "learn", "asr"]]
+    settings = dict(profiles=profiles, global_model_id="global", translation_model_id="translate",
+                    learning_model_id="learn", asr_model_id="asr", study_detail_level="standard",
+                    task_parameters={"outline": dict(temperature=0.0, max_tokens=7000)})
+    assert client.put("/api/settings/model", json=settings).is_success
+
+
+def answer(case, system, user, first):
+    if system.startswith("Create"):
+        return "{oops" if case in ("invalid", "corrupt") else {"summary": "Course summary"}
+    if system.startswith("You repair"):
+        return "{oops" if case == "corrupt" else {"summary": "Repaired"}
+    if system.startswith("Translate the course"):
+        return {"translated_title": "课程译名"}
+    if system.startswith("Output"):
+        return dict(one_line="导览", beginner_focus=["导言"], prerequisites=["基础"])
+    if system.startswith("Verify"):
+        return {"already_target_language": [True for _ in json.loads(user)]}
+    if system.startswith("Translate video"):
+        lines = re.findall(r"^\[([\d.]+)-([\d.]+)\] (.*)$", user, re.M)
+        items = [dict(start=float(a), end=float(b), text=t if case == "echo" else f"字幕 {a}")
+                 for a, b, t in lines]
+        if case == "missing" and first:
+            items.pop(1)
+        return dict(translated_transcript=items)
+    if system.startswith("Segment"):
+        end = {"long": 6000, "gaps": 600}.get(case, 180)
+        if case == "gaps":
+            if first:
+                return {"blocks": [{"start": 0, "end": 10}]}
+            return {"blocks": [{"start": 5, "end": 120}, {"start": 240, "end": 420},
+                               {"start": 360, "end": 600}]}
+        return {"blocks": [{"start": 0, "end": end, "title": "课程", "summary": "概览"}]}
+    if system.startswith("Extract"):
+        return dict(title="Topic", summary="Lesson", priority="focus",
+                    key_points=[dict(text="Point", evidence="一")], terms=["Python"])
+    if system.startswith("Translate only"):
+        return dict(title="主题", summary="摘要", key_points=["要点"])
+    if system.startswith("Write the interpretation"):
+        return dict(detailed_notes="解读")
+    if system.startswith("Write the high"):
+        return dict(high_fidelity_text="详解")
+    if system.startswith("Build"):
+        return {"outline": [dict(id="block-1", start=1, end=2, title="标题", summary="小结")]}
+    raise AssertionError(system[:80])
+
+
+class Tape:
+    def __init__(self, case, recording=None):
+        self.case = case
+        self.recording = recording
+        self.pending = list(recording or [])
+        self.seen = []
+        self.errors = []
+        self.lock = threading.Lock()
+        self.arrived = threading.Event()
+        self.release = threading.Event()
+        self.counts = {}
+
+    def request(self, path, headers, wire):
+        data = json.loads(wire)
+        key = dict(path=path, headers={k.lower(): v for k, v in headers.items() if k.lower() != "host"},
+                   body=wire.decode())
+        if self.recording is not None:
+            for i, row in enumerate(self.pending):
+                if row["request"] == key:
+                    self.seen.append(self.pending.pop(i))
+                    return row
+            match = next((r["request"] for r in self.pending if r["request"]["path"] == path), {})
+            diff = list(difflib.unified_diff(encode(match).split("\\n"), encode(key).split("\\n"), n=0))
+            self.errors.append(str(diff[:10])[:1200])
+            return dict(status=400, response="{}")
+        system = data.get("system") or data["messages"][0]["content"]
+        user = data["messages"][-1]["content"]
+        count = self.counts.get(system[:15], 0)
+        self.counts[system[:15]] = count + 1
+        payload = answer(self.case, system, user, not count)
+        value = payload if isinstance(payload, str) else encode(payload)
+        if "system" in data:
+            response = {"content": [{"type": "thinking"}, {"type": "text", "text": value}]}
+        else:
+            response = {"choices": [{"message": {"content": value}}]}
+        status = 200
+        if self.case == "retry" and system.startswith("Create"):
+            status = [429, 503, 200][count]
+        hold = self.case in ("cancel", "changed") and system.startswith("Segment")
+        row = dict(request=key, status=status, response=encode(response), hold=hold)
+        self.seen.append(row)
+        return row
+
+
+@contextmanager
+def mock(tape):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            wire = self.rfile.read(int(self.headers["content-length"]))
+            with tape.lock:
+                row = tape.request(self.path, self.headers, wire)
+            if row.get("hold"):
+                tape.arrived.set()
+                tape.release.wait(15)
+            self.send_response(row["status"])
+            self.send_header("content-type", "application/json")
+            if row["status"] != 200:
+                self.send_header("retry-after", "0")
+            self.end_headers()
+            try:
+                self.wfile.write(row["response"].encode())
+            except OSError:
+                pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, args=(.025,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            tape.release.set()
+            server.shutdown()
+            thread.join()
+
+
+def run(client, case, tape, file):
+    level = case if case in ("fast", "standard", "detailed", "faithful") else "standard"
+    lang = "en" if case == "zh" else "zh-CN"
+    endpoint = "translation-jobs" if case in ("echo", "missing", "same") else "study-jobs"
+    if case in ("layers", "cache"):
+        endpoint = "study"
+    sections = {"layers": ["all", "guide", "outline", "detailed", "high"],
+                "cache": ["all", "all"]}.get(case, ["all"])
+    for section in sections:
+        result = client.post("/api/items/a/" + endpoint, json=dict(
+            output_language=lang, detail_level=level, section=section))
+        assert not tape.errors, tape.errors[0] if tape.errors else ""
+        assert result.is_success, result.text[:400]
+        if endpoint == "study":
+            assert result.json()["learning_complete"]
+            continue
+        job = "/api/jobs/" + result.json()["job_id"]
+        if case in ("cancel", "changed"):
+            assert tape.arrived.wait(6), tape.errors[:1]
+            assert not json.loads(file.read_bytes())["study"]
+            assert client.get("/api/items/a").json()["study"]["one_line"] == "导览"
+            assert client.get("/api/items").json()[0]["study"]["one_line"] == "导览"
+            assert client.get("/api/library-summary").json()[0]["translated_title"] == "课程译名"
+            if case == "cancel":
+                assert client.post(job + "/cancel").is_success
+            else:
+                assert client.patch("/api/items/a", json=dict(title="Changed")).is_success
+            tape.release.set()
+        for _ in range(1500):
+            result = client.get(job).json()
+            if result["status"] in ("failed", "succeeded", "cancelled"):
+                break
+            time.sleep(.015)
+        assert not tape.errors, tape.errors[:1]
+        expect = {"cancel": "cancelled", "changed": "failed", "corrupt": "failed"}.get(case, "succeeded")
+        assert result["status"] == expect, result
+        if expect != "succeeded":
+            assert not client.get("/api/items/a").json()["study"]
+    return json.loads(file.read_bytes())
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_record_replay(case, tmp_path, rust_client, monkeypatch):
+    monkeypatch.setenv("COURSE_NAVIGATOR_LLM_RETRY_ATTEMPTS", "3")
+    monkeypatch.setenv("COURSE_NAVIGATOR_LEARNING_BLOCK_WORKERS", "3")
+    recording = None
+    for side in ("python", "rust"):
+        root = tmp_path / side
+        seed(root, case)
+        client = python_client(root) if side == "python" else rust_client(root)
+        tape = Tape(case, recording)
+        with mock(tape) as base:
+            configure(client, base, case)
+            disk = run(client, case, tape, root / "items/a.json")
+        if side == "python":
+            path = tmp_path / "tape.json"
+            path.write_text(encode(tape.seen), encoding="utf8")
+            recording = json.loads(path.read_bytes())
+            assert recording or case == "same"
+            expected = disk
+            if output := os.getenv("CN_RECORD_DIR"):
+                Path(output, case + ".json.gz").write_bytes(gzip.compress(path.read_bytes(), mtime=0))
+        else:
+            assert not tape.errors, tape.errors[:1]
+            assert not tape.pending, len(tape.pending)
+            assert disk == expected

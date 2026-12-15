@@ -26,6 +26,9 @@ fn check(token: &CancellationToken) -> Result<()> {
     }
 }
 
+mod blocks;
+mod ranges;
+mod study;
 mod translation;
 use futures_util::{stream, StreamExt};
 use jobs::{Context, Kind};
@@ -270,6 +273,7 @@ async fn execute(
     };
     let study = match kind {
         Kind::Translation => run.translation().await?,
+        Kind::Study => run.study().await?,
         _ => unreachable!(),
     };
     check(&run.token)?;

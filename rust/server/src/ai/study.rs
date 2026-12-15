@@ -1,0 +1,273 @@
+use super::*;
+use blocks::{from_ranges, notes, outline};
+use translation::{metadata, whole};
+fn apply_guide(s: &mut V, g: &V) {
+    if !g.is_object() {
+        return;
+    }
+    let line = string(&g["one_line"]).trim();
+    if !line.is_empty() {
+        s["one_line"] = json!(line)
+    }
+    for key in GUIDE {
+        s[key] = V::Array(
+            list(&g[key])
+                .iter()
+                .filter(|x| !string(x).trim().is_empty())
+                .cloned()
+                .collect(),
+        )
+    }
+}
+fn merge(old: &V, mut s: V) -> V {
+    if old.is_object() {
+        for k in GUIDE.into_iter().chain([
+            "one_line",
+            "detailed_notes",
+            "high_fidelity_text",
+            "translated_title",
+            "context_summary",
+            "translated_transcript",
+            "time_map",
+            "outline",
+        ]) {
+            let v = &s[k];
+            if v.is_null()
+                || v.as_array().is_some_and(Vec::is_empty)
+                || (!matches!(k, "context_summary" | "translated_title")
+                    && v.as_str().is_some_and(|s| s.trim().is_empty()))
+            {
+                s[k] = old[k].clone()
+            }
+        }
+    }
+    s
+}
+fn with_metadata(context: &str, m: &V) -> String {
+    let reference = metadata(m);
+    if reference.is_empty() {
+        context.into()
+    } else {
+        format!("{}\n\n{}", context.trim(), reference.trim())
+            .trim()
+            .into()
+    }
+}
+impl Run<'_> {
+    fn line(&self, summary: &str, count: Option<usize>) -> String {
+        let title = self.title();
+        match (self.output(), count) {
+            ("zh-CN", Some(_)) => format!("这门课程围绕「{title}」展开。"),
+            ("ja", Some(_)) => format!("このコースは「{title}」を中心に展開されています。"),
+            ("zh-CN", None) => "正在生成学习地图。".into(),
+            ("ja", None) => "学習マップを生成中です。".into(),
+            _ => {
+                let mut s = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+                if count.is_none() && s.is_empty() {
+                    s = title.into()
+                }
+                if s.chars().count() > 64 {
+                    s = format!("{}...", cut(&s, 61).trim_end())
+                }
+                if let Some(n) = count {
+                    format!("{n} learning blocks: {s}")
+                } else {
+                    format!("Generating study map: {s}")
+                }
+            }
+        }
+    }
+    async fn guide(&self, p: &Provider, context: &str) -> Result<V> {
+        let text = whole(
+            self.lines(),
+            p.window(),
+            &format!("{}\n{context}", self.title()),
+        );
+        p.chat(
+            prompt!("guide_system", self.target()),
+            prompt!("guide_user", self.title(), context, text),
+            "guide",
+            json!(0.25),
+            1600,
+            120,
+        )
+        .await
+    }
+    pub(super) async fn study(&self) -> Result<V> {
+        let old = &self.item["study"];
+        let section = string(&self.req["section"]);
+        let single = section != "all" && !old.is_null();
+        if single && !usable(old, self.output(), &self.fingerprint) {
+            return Err(bad(
+                "输出语言、课程内容或缓存版本已变化，请先全部重新生成学习材料。",
+            ));
+        }
+        self.progress(1, "preparing", "正在准备字幕与课程信息")?;
+        if self.lines().is_empty() {
+            return Err(bad("这门课还没有字幕，请先获取字幕再生成学习材料。"));
+        }
+        let global = self
+            .provider(&["global", "learning", "translation"])
+            .ok_or_else(|| {
+                bad("未配置可用的学习模型，请先在模型设置里添加模型档案并填写 API Key。")
+            })?;
+        let learning = self
+            .provider(&["learning"])
+            .unwrap_or_else(|| global.clone());
+        let cache = if single || cached(old, self.output(), &self.fingerprint) {
+            old
+        } else {
+            &V::Null
+        };
+        let context = self
+            .provider(&["global", "translation", "learning"])
+            .unwrap();
+        let summary = if !string(&cache["context_summary"]).is_empty() {
+            self.progress(8, "summary", "已复用课程上下文摘要")?;
+            string(&cache["context_summary"]).to_owned()
+        } else {
+            self.progress(
+                8,
+                "summary",
+                if single {
+                    "正在生成上下文摘要"
+                } else {
+                    "正在生成课程上下文摘要"
+                },
+            )?;
+            self.context(if single { &global } else { &context })
+                .await?
+        };
+        let prompt = with_metadata(&summary, &self.item["metadata"]);
+        if single {
+            let mut s = old.clone();
+            s["context_summary"] = json!(summary);
+            let ranges = rows(&old["time_map"]);
+            match section {
+                "guide" => {
+                    self.progress(35, "guide", "正在重新生成导览")?;
+                    let guide = self.guide(&global, &prompt).await?;
+                    apply_guide(&mut s, &guide);
+                    if !ranges.is_empty() && string(&guide["one_line"]).trim().is_empty() {
+                        s["one_line"] = json!(self.line(&prompt, Some(ranges.len())))
+                    }
+                }
+                "outline" => {
+                    self.progress(45, "outline", "正在重新生成大纲")?;
+                    let blocks =
+                        from_ranges(ranges, if ranges.is_empty() { old } else { &V::Null });
+                    s["outline"] = self.outline(&global, &prompt, &blocks).await?
+                }
+                _ => {
+                    let mode = if !ranges.is_empty()
+                        && (section == "detailed"
+                            || !string(&old["detailed_notes"]).trim().is_empty())
+                    {
+                        section
+                    } else {
+                        "all"
+                    };
+                    let fresh;
+                    let reset = ranges.is_empty();
+                    let ranges = if reset {
+                        fresh = self.ranges(&learning, &prompt).await?;
+                        &fresh[..]
+                    } else {
+                        ranges
+                    };
+                    let blocks = self
+                        .blocks(
+                            &learning,
+                            &prompt,
+                            rows(&old["translated_transcript"]),
+                            ranges,
+                            mode,
+                            reset,
+                        )
+                        .await?;
+                    let key = if section == "high" {
+                        "high_fidelity_text"
+                    } else {
+                        "detailed_notes"
+                    };
+                    s[key] = json!(notes(&blocks, key));
+                }
+            }
+            return Ok(self.stamp(s, true));
+        }
+        let translation = self.provider(&["translation"]).unwrap_or(context);
+        let title = if cache["translated_title"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        {
+            cache["translated_title"].clone()
+        } else if self.same() {
+            V::Null
+        } else {
+            self.translated_title(&translation, &summary).await?
+        };
+        self.progress(12, "guide", "正在生成学习导览")?;
+        let g = self.guide(&global, &prompt).await.unwrap_or_default();
+        let mut s = empty_study(&self.line(&summary, None));
+        s["translated_title"] = title;
+        s["context_summary"] = json!(summary);
+        apply_guide(&mut s, &g);
+        let mut draft = merge(old, s.clone());
+        self.publish(&draft)?;
+        let translated = if self.same() {
+            self.partial(&mut draft, self.lines())?;
+            self.progress(73, "translation", "源语言与输出语言一致，已复用原始字幕")?;
+            self.lines().to_vec()
+        } else {
+            self.translate(
+                &translation,
+                &summary,
+                rows(&cache["translated_transcript"]),
+                &mut draft,
+            )
+            .await?
+        };
+        self.progress(74, "segmentation", "正在进行语义分块")?;
+        let ranges = self.ranges(&global, &prompt).await?;
+        s["translated_transcript"] = json!(translated);
+        s["time_map"] = json!(ranges);
+        s["outline"] = outline(&from_ranges(&ranges, &V::Null));
+        if string(&g["one_line"]).trim().is_empty() {
+            s["one_line"] = json!(self.line(&summary, Some(ranges.len())))
+        }
+        draft = merge(&draft, s.clone());
+        self.publish(&draft)?;
+        let blocks = self
+            .blocks(&learning, &prompt, &translated, &ranges, "all", true)
+            .await?;
+        self.progress(90, "outline", "正在生成课程大纲")?;
+        s["time_map"]=V::Array(blocks.iter().map(|b|json!({"start":b["start"],"end":b["end"],"title":b["title"],"summary":b["summary"],"priority":b["priority"]})).collect());
+        for k in ["detailed_notes", "high_fidelity_text"] {
+            s[k] = json!(notes(&blocks, k))
+        }
+        s["outline"] = outline(&blocks);
+        self.publish(&merge(&draft, s.clone()))?;
+        if let Ok(nodes) = self.outline(&global, &prompt, &blocks).await {
+            s["outline"] = nodes
+        }
+        self.publish(&merge(&draft, s.clone()))?;
+        self.progress(96, "assembly", "正在组装时间地图、解读和详解文本")?;
+        s["translation_complete"] = json!(true);
+        Ok(self.stamp(s, true))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn merge_guide() {
+        let mut old = empty_study("old");
+        old["time_map"] = json!([{}]);
+        let mut s = empty_study("");
+        apply_guide(&mut s, &json!({"one_line":" new ","beginner_focus":"x"}));
+        let next = merge(&old, s);
+        assert_eq!(next["one_line"], "new");
+        assert_eq!(next["time_map"], old["time_map"]);
+        assert_eq!(next["beginner_focus"], json!(["x"]));
+    }
+}

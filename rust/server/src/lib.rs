@@ -128,6 +128,8 @@ impl Service {
             .route("/api/settings/asr-search", get(read).put(write))
             .route("/api/settings/online-asr", get(read).put(write))
             .route("/api/settings/asr-cache", get(read).put(write))
+            .route("/api/items/{id}/study", post(write))
+            .route("/api/items/{id}/study-jobs", post(write))
             .route("/api/items/{id}/translation-jobs", post(write))
             .route("/api/settings/models", post(write))
             // FastAPI has no size ceiling on these JSON requests (including full share packages).
@@ -151,11 +153,7 @@ impl Service {
             .route("/api/jobs/{id}/cancel", post(job))
             .route("/api/settings/asr-cache/cleanup", post(read))
             .route("/api/asr-correction-jobs/{id}/result", get(deferred));
-        for route in [
-            "items/{id}/study",
-            "items/{id}/study-jobs",
-            "items/{id}/asr-correction-jobs",
-        ] {
+        for route in ["items/{id}/asr-correction-jobs"] {
             routes = routes.route(&format!("/api/{route}"), post(deferred));
         }
         let api = routes
@@ -394,7 +392,7 @@ async fn write(
 ) -> Response {
     let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
     let model = match kind.as_str() {
-        "translation-jobs" => "StudyRequest",
+        "study" | "study-jobs" | "translation-jobs" => "StudyRequest",
         "local-video-paths" => "LocalVideoPathImportRequest",
         "local-video-file-picker" => "LocalVideoFilePickerRequest",
         "video-source" => "VideoSourceBindingRequest",

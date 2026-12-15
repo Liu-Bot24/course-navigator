@@ -1,0 +1,494 @@
+use super::*;
+use futures_util::stream::FuturesUnordered;
+use ranges::{first, overlaps};
+use translation::{cjk, time};
+fn span(x: &V) -> String {
+    format!("{}-{}", time(num(&x["start"])), time(num(&x["end"])))
+}
+fn describe(x: &V) -> String {
+    format!(
+        "[{}] {}: {}",
+        span(x),
+        string(&x["title"]),
+        string(&x["summary"])
+    )
+}
+fn nearby(ranges: &[V], i: usize) -> String {
+    let mut v = vec![];
+    if i > 0 {
+        v.push(format!("Previous: {}", describe(&ranges[i - 1])))
+    }
+    if let Some(x) = ranges.get(i + 1) {
+        v.push(format!("Next: {}", describe(x)))
+    }
+    v.join("\n")
+}
+fn key_points(v: &V) -> Vec<String> {
+    list(v)
+        .iter()
+        .filter_map(|p| {
+            let x = if p.is_object() {
+                ["text", "claim", "summary"]
+                    .iter()
+                    .map(|k| string(&p[*k]))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default()
+            } else {
+                string(p)
+            }
+            .trim();
+            (!x.is_empty()).then(|| x.to_owned())
+        })
+        .collect()
+}
+fn structure(v: &V) -> String {
+    let strings = |k: &str| {
+        list(&v[k])
+            .iter()
+            .map(|x| string(x).trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+    };
+    dumps(
+        &json!({"title":string(&v["title"]).trim(),"summary":string(&v["summary"]).trim(),"priority":string(&v["priority"]).trim(),"key_points":list(&v["key_points"]),"terms":strings("terms"),"open_questions":strings("open_questions")}),
+        false,
+    )
+}
+fn repair_field(s: &str, lang: &str) -> bool {
+    let has = s.chars().any(cjk);
+    if matches!(lang, "zh-CN" | "ja") {
+        !has && s.bytes().any(|b| b.is_ascii_alphabetic())
+    } else {
+        has
+    }
+}
+pub(super) fn from_ranges(ranges: &[V], old: &V) -> Vec<V> {
+    let from_outline = ranges.is_empty();
+    let source = if from_outline {
+        rows(&old["outline"])
+    } else {
+        ranges
+    };
+    source
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut b = r.clone();
+            let id = format!(
+                "{}-{}",
+                if from_outline { "outline" } else { "block" },
+                i + 1
+            );
+            b["id"] = json!(id);
+            b["detailed_notes"] = r["summary"].clone();
+            b["high_fidelity_text"] = r["summary"].clone();
+            let mut points = vec![];
+            for node in rows(&old["outline"]) {
+                if string(&node["id"]).contains(&id)
+                    || ["start", "end"]
+                        .iter()
+                        .all(|k| (num(&node[*k]) - num(&r[*k])).abs() < 1.)
+                {
+                    points = rows(&node["children"])
+                        .iter()
+                        .map(|x| string(&x["title"]))
+                        .filter(|s| !s.trim().is_empty())
+                        .collect();
+                    if points.is_empty() && !string(&node["summary"]).trim().is_empty() {
+                        points.push(string(&node["summary"]))
+                    }
+                    break;
+                }
+            }
+            if points.is_empty() {
+                points.push(if r["summary"] == "" {
+                    string(&r["title"])
+                } else {
+                    string(&r["summary"])
+                })
+            }
+            b["key_points"] = json!(points);
+            b
+        })
+        .collect()
+}
+pub(super) fn notes(blocks: &[V], key: &str) -> String {
+    blocks
+        .iter()
+        .map(|b| {
+            let mut t = span(b);
+            if key == "high_fidelity_text" {
+                t = format!("[{t}]")
+            }
+            format!("{t} {}\n{}", string(&b["title"]), string(&b[key]))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+pub(super) fn outline(blocks: &[V]) -> V {
+    V::Array(blocks.iter().map(|b|{
+ let node=|id:&str,t:&str,s:&str,kids:V|json!({"id":id,"start":b["start"],"end":b["end"],"title":t,"summary":s,"children":kids});
+ let id=string(&b["id"]);let summary=string(&b["summary"]);let details=string(&b["detailed_notes"]);let details=if details.is_empty(){summary}else{details};
+ let mut points=key_points(&b["key_points"]);if points.is_empty(){points.push(summary.into())}
+ let children=points.iter().enumerate().map(|(i,x)|{
+ let pid=format!("{id}-point-{}",i+1);
+ node(&pid,x,x,json!([node(&format!("{pid}-detail-1"),&first(details,12),details,json!([]))]))
+ }).collect();
+ node(id,string(&b["title"]),summary,V::Array(children))
+ }).collect())
+}
+fn calibrate(n: &V, blocks: &[V]) -> V {
+    static ID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"block-\d+").unwrap());
+    let children: Vec<_> = list(&n["children"])
+        .iter()
+        .filter(|x| x.is_object())
+        .map(|x| calibrate(x, blocks))
+        .collect();
+    let mut references: Vec<_> = ID
+        .find_iter(string(&n["id"]))
+        .filter_map(|m| blocks.iter().find(|b| b["id"] == m.as_str()))
+        .collect();
+    if references.is_empty() {
+        references.extend(&children)
+    }
+    let mut v = n.clone();
+    if !references.is_empty() && n["start"].is_number() && n["end"].is_number() {
+        v["start"] = json!(references.iter().map(|x| num(&x["start"])).reduce(f64::min));
+        v["end"] = json!(references.iter().map(|x| num(&x["end"])).reduce(f64::max));
+    }
+    v["children"] = V::Array(children);
+    v
+}
+struct Task<'a> {
+    i: usize,
+    source: Vec<&'a V>,
+    translated: Vec<&'a V>,
+    base: V,
+    neighbor: String,
+}
+impl Run<'_> {
+    pub(super) async fn outline(&self, p: &Provider, context: &str, blocks: &[V]) -> Result<V> {
+        let index = blocks
+            .iter()
+            .map(|x| format!("- {} {}", string(&x["id"]), describe(x)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let v = p
+            .chat(
+                prompt!("outline_system", self.target()),
+                prompt!("outline_user", self.title(), context, index),
+                "outline",
+                json!(0.25),
+                5000,
+                180,
+            )
+            .await?;
+        if !v.is_object() {
+            return Err(bad("Outline payload must be an object"));
+        }
+        let mut nodes = vec![];
+        let lib = self.service.lib.lock().unwrap();
+        for x in list(&v["outline"]).iter().filter(|x| x.is_object()) {
+            nodes.push(lib.models.validate("OutlineNode", &calibrate(x, blocks))?)
+        }
+        Ok(if nodes.is_empty() {
+            outline(blocks)
+        } else {
+            V::Array(nodes)
+        })
+    }
+    async fn block(&self, p: &Provider, context: &str, t: &Task<'_>, mode: &str) -> Result<V> {
+        let i = t.i;
+        let n = i + 1;
+        let start = num(&t.source[0]["start"]);
+        let end = num(&t.source.last().unwrap()["end"]);
+        let pairs = t
+            .source
+            .iter()
+            .zip(&t.translated)
+            .map(|(x, y)| {
+                format!(
+                    "[{}] source: {}\ntranslation: {}",
+                    span(x),
+                    string(&x["text"]),
+                    string(&y["text"])
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let user = |near: &str| {
+            prompt!(
+                "block",
+                self.title(),
+                context,
+                n,
+                time(start),
+                time(end),
+                if near.is_empty() {
+                    "No adjacent context."
+                } else {
+                    near
+                },
+                pairs
+            )
+        };
+        let s = self.strategy();
+        let minutes = ((end - start) / 60.).max(0.25);
+        let budget = |base: f64, rate: f64, low: usize, high: usize| {
+            ((base + minutes * rate).round_ties_even() as usize).clamp(low, high)
+        };
+        let mut b = t.base.clone();
+        if mode == "all" {
+            let texts = t
+                .translated
+                .iter()
+                .map(|x| string(&x["text"]))
+                .collect::<Vec<_>>();
+            let prefix = match self.output() {
+                "zh-CN" => format!("第 {n} 段："),
+                "ja" => format!("セクション {n}: "),
+                _ => format!("Block {n}: "),
+            };
+            b["title"] = json!(format!("{prefix}{}", first(texts[0], 8)));
+            b["summary"] = json!(texts[..texts.len().min(2)].join(" "));
+            b["priority"] = json!(if i == 0 { "focus" } else { "skim" });
+            b["key_points"] = json!(&texts[..texts.len().min(3)]);
+            let response = p
+                .chat(
+                    prompt!("structure_system", self.target(), self.target()),
+                    user(&t.neighbor),
+                    "interpretation",
+                    json!(s.temp),
+                    budget(s.base * 0.45, 360., 1600, 4000),
+                    150,
+                )
+                .await;
+            check(&self.token)?;
+            if let Some(mut v) = response.ok().filter(V::is_object) {
+                let mut fields = key_points(&v["key_points"]);
+                fields.extend([string(&v["title"]).into(), string(&v["summary"]).into()]);
+                if fields.iter().any(|x| repair_field(x, self.output())) {
+                    let repaired = p
+                        .chat(
+                            prompt!("language_system", self.target()),
+                            prompt!("language_user", user(""), structure(&v)),
+                            "interpretation",
+                            json!(0.1),
+                            1200,
+                            90,
+                        )
+                        .await
+                        .unwrap_or_default();
+                    check(&self.token)?;
+                    for k in ["title", "summary"] {
+                        let text = string(&repaired[k]).trim();
+                        if !text.is_empty() {
+                            v[k] = json!(text)
+                        }
+                    }
+                    let points = key_points(&repaired["key_points"]);
+                    if !points.is_empty() {
+                        v["key_points"] = json!(points)
+                    }
+                }
+                for k in ["title", "summary"] {
+                    if !string(&v[k]).is_empty() {
+                        b[k] = json!(string(&v[k]).trim())
+                    }
+                }
+                let priority = string(&v["priority"]).to_lowercase();
+                if matches!(priority.as_str(), "focus" | "skim" | "skip" | "review") {
+                    b["priority"] = json!(priority)
+                }
+                let points = key_points(&v["key_points"]);
+                if !points.is_empty() {
+                    b["key_points"] = json!(points)
+                }
+                b["structure"] = json!(structure(&v));
+            }
+        }
+        let serialized = b["structure"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| structure(&b));
+        if mode != "high" {
+            let payload = p
+                .chat(
+                    prompt!("interpretation_system", self.target()),
+                    prompt!("interpretation_user", user(""), serialized),
+                    "interpretation",
+                    json!(s.temp),
+                    budget(s.base * 0.75, 700., 1800, s.cap),
+                    180,
+                )
+                .await?;
+            if !payload.is_object() {
+                return Err(bad(
+                    "Learning block interpretation payload must be an object",
+                ));
+            }
+            let text = string(&payload["detailed_notes"]).trim();
+            if text.is_empty() {
+                return Err(bad("Learning block interpretation is empty or not text"));
+            }
+            b["detailed_notes"] = json!(text)
+        }
+        if mode != "detailed" {
+            let payload = p
+                .chat(
+                    prompt!("fidelity_system", self.target()),
+                    prompt!("fidelity_user", user(""), serialized),
+                    "high_fidelity",
+                    json!(s.temp),
+                    budget(s.base, s.rate, 2200, s.cap),
+                    180,
+                )
+                .await?;
+            if !payload.is_object() {
+                return Err(bad(
+                    "Learning block high-fidelity payload must be an object",
+                ));
+            }
+            let text = string(&payload["high_fidelity_text"]).trim();
+            if text.is_empty() {
+                return Err(bad(
+                    "Learning block high-fidelity text is empty or not text",
+                ));
+            }
+            b["high_fidelity_text"] = json!(text)
+        }
+        Ok(b)
+    }
+    pub(super) async fn blocks(
+        &self,
+        p: &Provider,
+        context: &str,
+        translated: &[V],
+        ranges: &[V],
+        mode: &str,
+        whole: bool,
+    ) -> Result<Vec<V>> {
+        let mut blocks = from_ranges(
+            ranges,
+            if mode == "all" {
+                &V::Null
+            } else {
+                &self.item["study"]
+            },
+        );
+        let key = |x: &V| format!("{:.2}", num(&x["start"]));
+        let lookup: HashMap<_, _> = translated.iter().map(|x| (key(x), x)).collect();
+        let mut pending = vec![];
+        for (i, r) in ranges.iter().enumerate() {
+            let mut source = self
+                .lines()
+                .iter()
+                .filter(|x| overlaps(x, r))
+                .collect::<Vec<_>>();
+            if source.is_empty() {
+                source.extend(
+                    self.lines()
+                        .iter()
+                        .find(|x| (num(&r["start"])..=num(&r["end"])).contains(&num(&x["start"]))),
+                );
+            }
+            if source.is_empty() {
+                continue;
+            }
+            let translated = source
+                .iter()
+                .map(|x| lookup.get(&key(x)).copied().unwrap_or(*x))
+                .collect();
+            pending.push(Task {
+                i,
+                source,
+                translated,
+                base: blocks[i].clone(),
+                neighbor: nearby(ranges, i),
+            })
+        }
+        let (start, span, message) = if whole {
+            (78, 10., "正在生成学习块")
+        } else {
+            (
+                20,
+                65.,
+                match mode {
+                    "high" => "正在重新生成详解",
+                    "detailed" => "正在重新生成解读",
+                    _ => "正在重新生成学习块",
+                },
+            )
+        };
+        let total = pending.len();
+        let mut workers =
+            transport::bounded_env("COURSE_NAVIGATOR_LEARNING_BLOCK_WORKERS", 3, 3).min(total);
+        let mut done = vec![false; blocks.len()];
+        let mut completed = 0;
+        while completed < total {
+            workers = workers.min(total - completed);
+            let mut next = pending
+                .iter()
+                .enumerate()
+                .filter_map(|(j, t)| (!done[t.i]).then_some(j))
+                .collect::<Vec<_>>()
+                .into_iter();
+            let active = FuturesUnordered::new();
+            let make = |j: usize| {
+                let t = &pending[j];
+                let i = t.i;
+                let f = self.block(p, context, t, mode);
+                async move { (i, f.await) }
+            };
+            for t in next.by_ref().take(workers) {
+                active.push(make(t))
+            }
+            let mut running = active;
+            let mut downgrade = false;
+            while let Some((i, result)) = running.next().await {
+                check(&self.token)?;
+                match result {
+                    Ok(b) => {
+                        blocks[i] = b;
+                        done[i] = true;
+                        completed += 1;
+                        self.progress(
+                            start
+                                + (completed as f64 / total as f64 * span).round_ties_even() as u8,
+                            "learning_blocks",
+                            &format!("{message} {completed}/{total}"),
+                        )?;
+                    }
+                    Err(_) if downgrade => (),
+                    Err(e) if e.0 == 503 && workers > 1 => {
+                        workers -= 1;
+                        downgrade = true
+                    }
+                    Err(e) => return Err(e),
+                }
+                if !downgrade {
+                    if let Some(t) = next.next() {
+                        running.push(make(t))
+                    }
+                }
+            }
+        }
+        Ok(blocks)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn outline_and_languages() {
+        let b = json!({"id":"block-1","title":"x","summary":"s","start":0.0,"end":10.0});
+        let mut v = outline(std::slice::from_ref(&b));
+        assert_eq!(v[0]["children"][0]["children"][0]["summary"], "s");
+        v[0]["end"] = json!(1.);
+        assert_eq!(calibrate(&v[0], &[b])["end"], 10.);
+        assert!(repair_field("RAG", "ja"));
+        assert!(!repair_field("RAG 中", "zh-CN"));
+        assert!(repair_field("かな", "en"));
+    }
+}
