@@ -306,9 +306,8 @@ fn open_web_page() -> Result<(), String> {
 
 pub fn run() {
     let app = tauri::Builder::default()
-        // Must be the first plugin. Opening the launcher again (closing the
-        // window only hides it) brings back this one instead of starting a
-        // second launcher whose stop or quit would end this one's services.
+        // Must be the first plugin. Reopening a window must not create
+        // another service owner, even when the tray is all that remains.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             runtime::launcher_log("再次打开启动器：切回已在运行的窗口");
             show_main_window(app);
@@ -407,17 +406,17 @@ pub fn run() {
             show_main_panel,
             open_web_page
         ])
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
-                api.prevent_close();
-                let _ = window.hide();
-            }
-            _ => {}
-        })
         .build(tauri::generate_context!())
         .expect("failed to build Course Navigator");
 
     app.run(|app, event| match event {
+        // Let Tauri destroy the window and its WebView. Wry then asks
+        // to exit with no code. Explicit app.exit() carries a code.
+        RunEvent::ExitRequested { code, api, .. }
+            if keep_tray_alive(code, app.get_webview_window("main").is_some()) =>
+        {
+            api.prevent_exit();
+        }
         // Quitting from the Dock, the app menu or a logout skips the tray's
         // quit item, and outside Windows no job object stops the services.
         RunEvent::Exit => stop_configured_from_app(app),
@@ -489,11 +488,51 @@ fn configure_main_window(app: &tauri::AppHandle) {
     }
 }
 
+fn keep_tray_alive(exit_code: Option<i32>, panel_exists: bool) -> bool {
+    exit_code.is_none() && !panel_exists
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    // WebView2 creation can deadlock inside a synchronous event handler.
+    // Serialize simultaneous tray, Dock and second-instance requests off it.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = OPEN.lock().unwrap_or_else(|err| err.into_inner());
+        if let Err(error) = open_main_window(&app) {
+            runtime::launcher_log(&format!("无法打开启动器窗口：{error}"));
+        }
+    });
+}
+
+fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let window = match app.get_webview_window("main") {
+        Some(window) => window,
+        None => {
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .expect("missing main window configuration");
+            let window = tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+            configure_main_window(app);
+            window
+        }
+    };
+    window.unminimize()?;
+    window.show()?;
+    window.set_focus()
+}
+
+#[test]
+fn closing_the_last_panel_keeps_the_tray_but_allows_explicit_quit() {
+    assert!(keep_tray_alive(None, false));
+    assert!(!keep_tray_alive(None, true));
+    for code in [0, 1, tauri::RESTART_EXIT_CODE] {
+        assert!(!keep_tray_alive(Some(code), false));
+        assert!(!keep_tray_alive(Some(code), true));
     }
 }
 

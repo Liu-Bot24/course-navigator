@@ -326,12 +326,16 @@ describe("Tauri app shell", () => {
     expect(libSource).not.toContain('"在线 ASR 模型"');
   });
 
-  it("keeps the launcher as a regular Dock app while reopening hidden windows from the Dock", async () => {
+  it("keeps the launcher as a regular Dock app while recreating closed windows from the Dock", async () => {
     const libSource = await import("../src-tauri/src/lib.rs?raw").then((module) => module.default as string);
 
     expect(libSource).toContain("ActivationPolicy::Regular");
     expect(libSource).not.toContain("ActivationPolicy::Accessory");
     expect(libSource).toContain("RunEvent::Reopen");
     expect(libSource).toContain("show_main_window(app)");
+    expect(libSource).toContain('"open_panel" => show_main_window(app)');
+    expect(libSource).toContain("WebviewWindowBuilder::from_config(app, config)");
+    expect(libSource).not.toContain("window.hide()");
+    expect(libSource).not.toContain("api.prevent_close()");
   });
 });
