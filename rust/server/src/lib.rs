@@ -179,6 +179,12 @@ async fn job(State(s): State<Service>, Path(key): Path<String>, method: Method) 
         .unwrap_or_else(failure)
 }
 async fn read(State(s): State<Service>, path: MatchedPath) -> Response {
+    if path.as_str() == "/api/items" {
+        return blocking(move || s.lib.lock().unwrap().items_json())
+            .await
+            .map(|body| ([("content-type", "application/json")], body).into_response())
+            .unwrap_or_else(failure);
+    }
     reply(move || {
         let part = path.as_str().rsplit('/').next().unwrap();
         match part {
@@ -188,7 +194,7 @@ async fn read(State(s): State<Service>, path: MatchedPath) -> Response {
             "cleanup" => Ok(s.settings.lock().unwrap().cleanup()),
             "library-errors" => Ok(json!(s.lib.lock().unwrap().errors)),
             "library-state" => s.lib.lock().unwrap().state(),
-            _ => s.lib.lock().unwrap().list(part == "library-summary"),
+            _ => s.lib.lock().unwrap().summaries(),
         }
     })
     .await

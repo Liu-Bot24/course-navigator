@@ -49,7 +49,7 @@ fn cache_migration_corruption_and_legacy_uuid() {
         original["instance_id"].as_str().unwrap().chars().nth(12),
         Some('5')
     );
-    assert_eq!(a.list(true).unwrap()[0]["title"], "Title");
+    assert_eq!(a.summaries().unwrap()[0]["title"], "Title");
     assert_eq!(a.errors.len(), 1);
     assert!(!fs::read_to_string(w.join("items/a.json"))
         .unwrap()
@@ -113,4 +113,36 @@ fn local_startup_probe_and_stale_detach() {
     a.create(&v).unwrap();
     assert_eq!(b.detach(&old).unwrap_err().0, 409);
     assert_eq!(fs::read_to_string(file).unwrap(), "new");
+}
+
+#[test]
+fn full_list_rechecks_availability_and_translations_after_cache_hits() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let mut lib = Library::open(p, p, None).unwrap();
+    let mut item = course();
+    item["duration"] = json!(12.);
+    let old = lib.create(&item).unwrap();
+    let first = lib.items_json().unwrap();
+    assert_eq!(first, lib.items_json().unwrap());
+    let projected = |l: &mut Library| {
+        serde_json::from_slice::<Value>(&l.items_json().unwrap()).unwrap()[0].clone()
+    };
+    let t = json!([{"start":0.,"end":1.,"text":"Hello"}]);
+    let changes = json!({"title":"Edited","transcript":t,"video_source_type":"workspace","local_video_path":"downloads/a.mp4",
+ "study":{"one_line":"","time_map":[],"outline":[],"detailed_notes":"","high_fidelity_text":"","translated_transcript":t}});
+    lib.update(&old, changes, None).unwrap();
+    assert_eq!(projected(&mut lib)["title"], "Edited");
+    assert_eq!(
+        projected(&mut lib)["study"]["translated_transcript"],
+        json!([])
+    );
+    assert!(projected(&mut lib)["local_video_path"].is_null());
+    fs::create_dir(p.join("downloads")).unwrap();
+    fs::write(p.join("downloads/a.mp4"), "video").unwrap();
+    assert_eq!(projected(&mut lib)["local_video_path"], "downloads/a.mp4");
+    assert_ne!(
+        lib.get("a").unwrap()["study"]["translated_transcript"],
+        json!([])
+    );
 }

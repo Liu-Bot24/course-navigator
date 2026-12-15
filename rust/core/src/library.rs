@@ -6,7 +6,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::SystemTime,
 };
 
@@ -80,11 +80,28 @@ pub fn safe_id(s: &str) -> bool {
 
 struct Record {
     stamp: (SystemTime, u64),
-    item: Arc<V>,
+    // The full transcript can be hundreds of times larger than the summary.
+    // Keep validated bytes, and share a parsed snapshot only while callers hold it.
+    payload: Vec<u8>,
+    snapshot: Weak<V>,
+    header: V,
+    // A local video's visibility depends on disk, never on the JSON stamp.
+    send_verbatim: bool,
     summary: V,
     sort: SortKey,
     upgrade: bool,
 }
+impl Record {
+    fn item(&mut self) -> Arc<V> {
+        if let Some(v) = self.snapshot.upgrade() {
+            return v;
+        }
+        let item = Arc::new(serde_json::from_slice(&self.payload).expect("validated JSON"));
+        self.snapshot = Arc::downgrade(&item);
+        item
+    }
+}
+
 pub struct Library {
     pub root: PathBuf,
     pub data: PathBuf,
@@ -129,9 +146,9 @@ impl Library {
         }
         Ok(self.root.join("items").join(format!("{id}.json")))
     }
-    fn read(&mut self, id: &str) -> Result<&Record> {
+    fn read(&mut self, id: &str, metadata: Option<fs::Metadata>) -> Result<&mut Record> {
         let path = self.path(id)?;
-        let meta = match path.symlink_metadata() {
+        let meta = match metadata.map_or_else(|| path.symlink_metadata(), Ok) {
             Ok(m) if m.is_file() => m,
             _ => {
                 self.records.remove(id);
@@ -170,21 +187,40 @@ impl Library {
                 return Err(bad("ValueError: Course id does not match its filename"));
             }
             let summary = summary(&item);
+            let mut header = json!({});
+            for key in [
+                "id",
+                "collection_title",
+                "course_index",
+                "sort_order",
+                "duration",
+                "local_video_path",
+                "source_url",
+                "video_source_type",
+            ] {
+                header[key] = item[key].clone();
+            }
+            let mut payload = Vec::with_capacity(raw.len());
+            serde_json::to_writer(&mut payload, &item).unwrap();
+            payload.shrink_to_fit();
             self.records.insert(
                 id.into(),
                 Record {
                     stamp,
                     summary,
                     sort: sort_key(&item),
-                    item: Arc::new(item),
+                    header,
+                    payload,
+                    snapshot: Weak::new(),
+                    send_verbatim: false,
                     upgrade,
                 },
             );
         }
-        Ok(&self.records[id])
+        Ok(self.records.get_mut(id).unwrap())
     }
     pub fn get(&mut self, id: &str) -> Result<Arc<V>> {
-        Ok(self.read(id)?.item.clone())
+        Ok(self.read(id, None)?.item())
     }
     fn scan(&mut self) -> Result<Vec<String>> {
         let mut ids = vec![];
@@ -204,7 +240,7 @@ impl Library {
             else {
                 continue;
             };
-            match self.read(id) {
+            match self.read(id, entry.metadata().ok()) {
                 Ok(_) => ids.push(id.to_owned()),
                 Err(Error(404, _)) => (),
                 Err(e) => {
@@ -226,27 +262,51 @@ impl Library {
         });
         Ok(ids)
     }
-    pub fn list(&mut self, brief: bool) -> Result<V> {
+    pub fn summaries(&mut self) -> Result<V> {
         let ids = self.scan()?;
         Ok(V::Array(
             ids.into_iter()
-                .map(|id| {
-                    let record = &self.records[&id];
-                    if brief {
-                        available(record.summary.clone(), &self.root)
-                    } else {
-                        response(&record.item, &self.root)
-                    }
-                })
+                .map(|id| available(self.records[&id].summary.clone(), &self.root))
                 .collect(),
         ))
+    }
+
+    // Build the legacy full-list response one record at a time. Only reuse
+    // bytes proven equal after title, duration and translation normalization.
+    pub fn items_json(&mut self) -> Result<Vec<u8>> {
+        let ids = self.scan()?;
+        let mut out = Vec::with_capacity(
+            2 + ids
+                .iter()
+                .map(|id| self.records[id].payload.len() + 1)
+                .sum::<usize>(),
+        );
+        out.push(b'[');
+        for (index, key) in ids.iter().enumerate() {
+            if index > 0 {
+                out.push(b',');
+            }
+            let r = self.records.get_mut(key).unwrap();
+            if !r.send_verbatim {
+                let item = r.item();
+                let projected = response(&item, &self.root);
+                if item["local_video_path"].is_string() || projected != *item {
+                    serde_json::to_writer(&mut out, &projected).unwrap();
+                    continue;
+                }
+                r.send_verbatim = true;
+            }
+            out.extend_from_slice(&r.payload);
+        }
+        out.push(b']');
+        Ok(out)
     }
     fn startup(&mut self, probe: Option<Probe>) -> Result<()> {
         let ids = self.scan()?;
         let mut next = ids
             .iter()
             .filter_map(|key| {
-                let v = &self.records[key].item;
+                let v = &self.records[key].header;
                 if string(&v["collection_title"]).trim().is_empty() {
                     v["course_index"].as_f64()
                 } else {
@@ -258,7 +318,7 @@ impl Library {
             + 1.;
         for key in ids {
             let r = &self.records[&key];
-            let v = &r.item;
+            let v = &r.header;
             let mut updates = json!({});
             if !external(v) && v["local_video_path"].is_string() {
                 if let Some(path) = recover_path(v, &self.root) {
@@ -303,7 +363,7 @@ impl Library {
                 }
             }
             if r.upgrade || updates.as_object().unwrap().iter().any(|(k, x)| v[k] != *x) {
-                let mut item = (**v).clone();
+                let mut item = serde_json::from_slice::<V>(&r.payload).expect("validated JSON");
                 item.as_object_mut()
                     .unwrap()
                     .extend(updates.as_object().unwrap().clone());
