@@ -358,26 +358,35 @@ mod updates {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::io::{Cursor, Write};
+    // Exercise the same platform branch as `change_version`, so the unpacked
+    // program name matches `program()` on every host.
+    const WINDOWS: bool = cfg!(windows);
     async fn update(root: &Path, problem: &str, rollback: bool) -> Result<String> {
-        let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
-        let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("yt-dlp.exe", options).unwrap();
-        zip.write_all(if problem == "self-check" {
+        let reported: &[u8] = if problem == "self-check" {
             b"2026.12.01"
         } else {
             b"2026.12.12"
-        })
-        .unwrap();
-        if problem != "no-ejs" {
-            zip.start_file("_internal/yt_dlp_ejs/yt/solver/core.min.js", options)
-                .unwrap();
-            zip.write_all(b"x").unwrap()
-        }
-        let bytes = zip.finish().unwrap().into_inner();
+        };
+        let bytes = if WINDOWS {
+            let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("yt-dlp.exe", options).unwrap();
+            zip.write_all(reported).unwrap();
+            if problem != "no-ejs" {
+                zip.start_file("_internal/yt_dlp_ejs/yt/solver/core.min.js", options)
+                    .unwrap();
+                zip.write_all(b"x").unwrap()
+            }
+            zip.finish().unwrap().into_inner()
+        } else {
+            reported.to_vec()
+        };
         let name = if problem == "filename" {
             "other"
-        } else {
+        } else if WINDOWS {
             "yt-dlp_win.zip"
+        } else {
+            "yt-dlp_macos"
         };
         let sum = format!("{:x}  {name}", Sha256::digest(&bytes));
         let tag = if problem == "version" {
@@ -388,7 +397,7 @@ mod updates {
         change(
             root,
             rollback,
-            true,
+            WINDOWS,
             |url, _| {
                 let data = if url.ends_with("latest") {
                     serde_json::json!({"tag_name":tag}).to_string().into_bytes()
@@ -426,7 +435,13 @@ mod updates {
     #[tokio::test]
     async fn broken_release_cannot_switch() {
         let d = tempfile::tempdir().unwrap();
-        for problem in ["hash", "filename", "self-check", "version", "no-ejs"] {
+        // Only the Windows archive carries the embedded EJS solver.
+        let problems: &[&str] = if WINDOWS {
+            &["hash", "filename", "self-check", "version", "no-ejs"]
+        } else {
+            &["hash", "filename", "self-check", "version"]
+        };
+        for &problem in problems {
             assert!(update(d.path(), problem, false).await.is_err(), "{problem}");
             assert_eq!(state(d.path()).unwrap()["active"], "bundled");
             assert!(!fs::read_dir(d.path())
