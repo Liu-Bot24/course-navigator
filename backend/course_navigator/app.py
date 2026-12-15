@@ -58,6 +58,7 @@ from .models import (
     AsrCacheSettingsResponse,
     AsrCacheSettingsUpdate,
     CourseItem,
+    CourseSummary,
     CourseImportResponse,
     CourseItemUpdate,
     CourseSharePackage,
@@ -201,7 +202,7 @@ def create_app(
     active_workspace_dir = workspace_dir or active_settings.workspace_dir or active_data_dir
     _prepare_workspace(active_workspace_dir, active_data_dir)
     _maybe_auto_cleanup_asr_cache(active_data_dir, active_settings)
-    library = CourseLibrary(active_workspace_dir)
+    library = CourseLibrary(active_workspace_dir, _course_summary)
     ytdlp_runner = runner or YtDlpRunner(cookie_cache_dir=active_data_dir / "cookies")
     _normalize_library_at_startup(library, active_workspace_dir, ytdlp_runner)
     jobs: dict[str, StudyJobStatus] = {}
@@ -296,6 +297,23 @@ def create_app(
     @app.get("/api/items")
     def list_items() -> list[CourseItem]:
         return [_normalize_item_for_response(_with_study_draft(item), active_workspace_dir) for item in library.list_items()]
+
+    @app.get("/api/library-summary")
+    def library_summary() -> list[CourseSummary]:
+        # Only persisted fields are stamp-cached. Drafts and files on disk
+        # can change without a write to the course record.
+        rows = library.list_summaries()
+        with jobs_lock:
+            drafts = set(study_drafts)
+        result = []
+        for row in rows:
+            if row.id in drafts:
+                item = library.get(row.id)
+                if item is None:
+                    continue
+                row = _course_summary(_with_study_draft(item))
+            result.append(_with_available_video_source_for_response(row, active_workspace_dir))
+        return result
 
     @app.get("/api/items/{item_id}")
     def get_item(item_id: str) -> CourseItem:
@@ -2871,6 +2889,19 @@ def _extract_online_asr_transcript_from_file(
     )
 
 
+def _course_summary(item: CourseItem) -> CourseSummary:
+    item = _with_course_defaults(_with_display_title_fallback(_with_duration_fallback(item)))
+    return CourseSummary(
+        id=item.id, instance_id=item.instance_id, media_revision=item.media_revision,
+        title=item.title, translated_title=item.study.translated_title if item.study else None,
+        source_url=item.source_url, created_at=item.created_at, duration=item.duration,
+        collection_title=item.collection_title, collection_group_title=item.collection_group_title,
+        course_index=item.course_index, sort_order=item.sort_order, video_source_type=item.video_source_type,
+        local_video_path=item.serialize_local_video_path(item.local_video_path),
+        has_metadata=item.metadata is not None, has_transcript=bool(item.transcript),
+    )
+
+
 def _normalize_item_for_response(item: CourseItem, workspace_dir: Path | None = None) -> CourseItem:
     item = _with_available_video_source_for_response(item, workspace_dir)
     item = _with_duration_fallback(item)
@@ -2905,7 +2936,7 @@ def _deduped_strings(values: list[str]) -> list[str]:
     return result
 
 
-def _with_available_video_source_for_response(item: CourseItem, workspace_dir: Path | None) -> CourseItem:
+def _with_available_video_source_for_response(item: CourseItem | CourseSummary, workspace_dir: Path | None) -> CourseItem | CourseSummary:
     if workspace_dir is None or not item.local_video_path or _is_external_video_item(item):
         return item
     if (item.video_source_type == "workspace" or _is_local_video_item(item)) and not _local_video_path_for_workspace_item(

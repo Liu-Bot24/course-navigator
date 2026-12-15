@@ -286,6 +286,16 @@ export type CourseItem = {
   local_video_path?: string | null;
 };
 
+export type CourseSummary = Pick<CourseItem,
+  "id" | "instance_id" | "media_revision" | "source_url" | "title" | "collection_group_title" |
+  "collection_title" | "course_index" | "sort_order" | "duration" | "created_at" |
+  "video_source_type" | "local_video_path"
+> & {
+  has_transcript: boolean;
+  has_metadata: boolean;
+  translated_title?: string | null;
+};
+
 export type CourseShareItem = {
   id?: string | null;
   source_url: string;

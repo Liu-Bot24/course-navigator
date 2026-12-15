@@ -5,13 +5,14 @@ import logging
 import re
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
 
 from pydantic import ValidationError
 
-from .models import CourseItem, LibraryState
+from .models import CourseItem, CourseSummary, LibraryState
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 logger = logging.getLogger(__name__)
@@ -32,8 +33,17 @@ def course_input(item: CourseItem) -> tuple:
             metadata.description if metadata else None)
 
 
+@dataclass
+class _Record:
+    stamp: tuple[int, int]
+    payload: dict
+    sort_key: tuple[str, str, int, float, float]
+    summary: CourseSummary | None
+
+
 class CourseLibrary:
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, summarize: Callable[[CourseItem], CourseSummary] | None = None) -> None:
+        self._summarize = summarize
         self.data_dir = data_dir
         self.items_dir = self.data_dir / "items"
         self.library_state_path = self.data_dir / "library-state.json"
@@ -41,7 +51,7 @@ class CourseLibrary:
         self.read_errors: dict[str, str] = {}
         # Parsed records keyed by file stamp. Every read still validates into a
         # new CourseItem, so callers never share mutable state with the cache.
-        self._payloads: dict[str, tuple[tuple[int, int], dict]] = {}
+        self._payloads: dict[str, _Record] = {}
         self.items_dir.mkdir(parents=True, exist_ok=True)
 
     def save(self, item: CourseItem) -> None:
@@ -106,19 +116,30 @@ class CourseLibrary:
             path = self._item_path(item_id)
             if not path:
                 return None
-            try:
-                stat = path.stat()
-            except FileNotFoundError:
-                self._payloads.pop(item_id, None)
+            record, parsed = self._record(path)
+            if not record:
                 return None
-            stamp = (stat.st_mtime_ns, stat.st_size)
-            cached = self._payloads.get(item_id)
-            payload = cached[1] if cached and cached[0] == stamp else self._read_payload(path)
-            item = CourseItem.model_validate(payload)
-            if item.id != item_id:
-                raise ValueError("Course id does not match its filename")
-            self._payloads[item_id] = (stamp, payload)
-            return item
+            return parsed or CourseItem.model_validate(record.payload)
+
+    def _record(self, path: Path) -> tuple[_Record | None, CourseItem | None]:
+        """Under lock. Validate once per stamp, never cache a mutable CourseItem."""
+        item_id = path.stem
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            self._payloads.pop(item_id, None)
+            return None, None
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        cached = self._payloads.get(item_id)
+        if cached and cached.stamp == stamp:
+            return cached, None
+        payload = self._read_payload(path)
+        item = CourseItem.model_validate(payload)
+        if item.id != item_id:
+            raise ValueError("Course id does not match its filename")
+        record = _Record(stamp, payload, _course_sort_key(item), self._summarize(item) if self._summarize else None)
+        self._payloads[item_id] = record
+        return record, item
 
     def _read_payload(self, path: Path) -> dict:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -139,18 +160,28 @@ class CourseLibrary:
             return True
 
     def list_items(self) -> list[CourseItem]:
+        return self._scan(lambda record, parsed: parsed or CourseItem.model_validate(record.payload))
+
+    def list_summaries(self) -> list[CourseSummary]:
+        def summary(record: _Record, _parsed: CourseItem | None) -> CourseSummary:
+            assert record.summary is not None
+            return record.summary
+
+        return self._scan(summary)
+
+    def _scan(self, project):
         items = []
         errors = {}
         with self.lock:
             present = set()
             for path in self.items_dir.glob("*.json"):
-                if not path.is_file():
+                if not path.is_file() or not SAFE_ID_RE.fullmatch(path.stem):
                     continue
                 present.add(path.stem)
                 try:
-                    item = self.get(path.stem)
-                    if item is not None:
-                        items.append(item)
+                    record, parsed = self._record(path)
+                    if record is not None:
+                        items.append((record.sort_key, project(record, parsed)))
                 except (OSError, ValueError, ValidationError) as exc:
                     self._payloads.pop(path.stem, None)
                     message = f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
@@ -161,7 +192,7 @@ class CourseLibrary:
             for item_id in self._payloads.keys() - present:
                 del self._payloads[item_id]
             self.read_errors = errors
-        return sorted(items, key=_course_sort_key)
+        return [item for _, item in sorted(items, key=lambda pair: pair[0])]
 
     def load_state(self) -> LibraryState:
         if not self.library_state_path.exists():

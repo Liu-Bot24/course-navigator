@@ -7,6 +7,7 @@ import type {
   AsrSearchSettingsInput,
   CourseImportResponse,
   CourseItem,
+  CourseSummary,
   CourseSharePackage,
   ExtractMode,
   LibraryState,
@@ -33,8 +34,8 @@ export function apiPath(path: string): string {
   return `/api${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-export async function listItems(): Promise<CourseItem[]> {
-  return requestJson<CourseItem[]>("/items");
+export async function listSummaries(): Promise<CourseSummary[]> {
+  return requestJson<CourseSummary[]>("/library-summary");
 }
 
 export async function getLibraryErrors(): Promise<Record<string, string>> {
@@ -350,7 +351,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(readErrorDetail(payload) ?? `Request failed: ${response.status}`);
+    throw Object.assign(new Error(readErrorDetail(payload) ?? `Request failed: ${response.status}`), { status: response.status });
   }
   return response.json() as Promise<T>;
 }

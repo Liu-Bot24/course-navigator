@@ -21,7 +21,6 @@ import {
   importCoursePackage,
   importLocalVideo,
   importWorkspaceVideoFromPicker,
-  listItems,
   previewCourse,
   saveAsrSearchSettings,
   saveAsrCacheSettings,
@@ -40,6 +39,10 @@ import {
 import { App } from "./App";
 import type { CourseItem, LibraryState, StudyJobStatus } from "./types";
 
+import { summarize } from "./courseDetails";
+
+const listItems = vi.fn<() => Promise<CourseItem[]>>(async () => []);
+const fixtures = new Map<string, CourseItem>();
 const apiMocks = vi.hoisted(() => ({
   getItem: vi.fn(),
 }));
@@ -117,7 +120,11 @@ vi.mock("./api", () => ({
   importWorkspaceVideoFromPicker: vi.fn(),
   itemVideoPath: (itemId: string) => `/api/items/${itemId}/video`,
   listAvailableModels: vi.fn(),
-  listItems: vi.fn(async () => ([])),
+  listSummaries: async () => {
+    const loaded = await listItems();
+    for (const item of loaded) fixtures.set(item.id, item);
+    return loaded.map(summarize);
+  },
   saveModelSettings: vi.fn(),
   saveAsrSearchSettings: vi.fn(),
   saveAsrCacheSettings: vi.fn(async () => ({
@@ -148,6 +155,8 @@ describe("App language defaults", () => {
     // Reset, not clear: queued once-values and per-test overrides must not
     // leak into the next test. Defaults live in the vi.fn implementations.
     vi.resetAllMocks();
+    fixtures.clear();
+    apiMocks.getItem.mockImplementation(async (id: string) => fixtures.get(id));
     installTestLocalStorage();
     window.localStorage.removeItem("course-navigator-manual-collections");
     window.localStorage.removeItem("course-navigator-manual-collection-groups");
@@ -161,6 +170,49 @@ describe("App language defaults", () => {
     window.localStorage.removeItem("course-navigator-asr-save-accepted-changes");
     window.localStorage.removeItem("course-navigator-asr-sort-by-confidence");
     window.localStorage.removeItem("course-navigator-study-detail-level");
+  });
+
+  it("searches summaries without loading other courses and ignores late selections", async () => {
+    const [first, second, third] = ["alpha", "beta", "gamma"].map((id): CourseItem => ({
+      id, title: id, created_at: "2026-01-01", source_url: "https://example.org/" + id,
+      transcript: [{ start: 0, end: 5, text: "text-" + id }], study: null, duration: null,
+    }));
+    listItems.mockResolvedValueOnce([first, second, third]);
+    render(<App />);
+    await screen.findByRole("heading", { name: "alpha" });
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "BETA" } });
+    expect(document.querySelectorAll(".library-item")).toHaveLength(1);
+    expect(apiMocks.getItem.mock.calls).toEqual([["alpha"]]);
+    let finish!: (item: CourseItem) => void;
+    apiMocks.getItem.mockImplementationOnce(() => new Promise<CourseItem>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByText("beta"));
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByText("gamma"));
+    await screen.findByRole("heading", { name: "gamma" });
+    await act(async () => finish(second));
+    expect(screen.getByRole("heading", { name: "gamma" })).toBeTruthy();
+    fireEvent.click(screen.getByText("alpha"));
+    expect(screen.getByRole("heading", { name: "alpha" })).toBeTruthy();
+    expect(apiMocks.getItem.mock.calls).toEqual([["alpha"], ["beta"], ["gamma"]]);
+  });
+
+  it("reloads a conflicting edit from the new instance without retrying the write", async () => {
+    const original: CourseItem = {
+      id: "one", title: "original", instance_id: "old", duration: 5, created_at: "2026-01-01",
+      source_url: "https://example.org/1", transcript: [], study: null,
+    };
+    const replacement = { ...original, instance_id: "new", title: "replacement" };
+    listItems.mockResolvedValueOnce([original]).mockResolvedValueOnce([replacement]);
+    vi.mocked(updateCourseItem).mockRejectedValueOnce(Object.assign(new Error("edit conflict"), { status: 409 }));
+    render(<App />);
+    await screen.findByRole("heading", { name: "original" });
+    fireEvent.click(screen.getByRole("button", { name: "编辑标题 original" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存标题 original" }));
+    await screen.findByRole("heading", { name: "replacement" });
+    expect(await screen.findByText("edit conflict")).toBeTruthy();
+    expect(updateCourseItem).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getItem.mock.calls).toEqual([["one"], ["one"]]);
   });
 
   it("reports unreadable courses with a download link while keeping the workspace usable", async () => {
@@ -2355,12 +2407,13 @@ describe("App language defaults", () => {
     vi.mocked(getStudyJob).mockResolvedValueOnce(running).mockResolvedValueOnce({
       ...running, status: "succeeded", progress: 100, phase: "complete",
     });
-    apiMocks.getItem.mockResolvedValueOnce(item).mockResolvedValueOnce(item);
+
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "翻译字幕" }));
-    await waitFor(() => expect(apiMocks.getItem).toHaveBeenCalledTimes(2), { timeout: 4000 });
+    await waitFor(() => expect(apiMocks.getItem).toHaveBeenCalledTimes(3), { timeout: 4000 });
     expect(apiMocks.getItem).toHaveBeenNthCalledWith(1, item.id);
     expect(apiMocks.getItem).toHaveBeenNthCalledWith(2, item.id);
+    expect(apiMocks.getItem).toHaveBeenNthCalledWith(3, item.id);
     expect(listItems).toHaveBeenCalledTimes(1);
   });
 
@@ -2384,8 +2437,9 @@ describe("App language defaults", () => {
     });
     let sendStaleCourse: (item: CourseItem) => void = () => undefined;
     apiMocks.getItem
+      .mockResolvedValueOnce(doomed)
       .mockImplementationOnce(() => new Promise((resolve) => { sendStaleCourse = resolve; }))
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce(kept);
     vi.mocked(deleteCourse).mockResolvedValueOnce(undefined as never);
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     const listed = () => [...document.querySelectorAll(".library-entry .library-title-line > span")].map((el) => el.textContent).sort();
@@ -2394,7 +2448,7 @@ describe("App language defaults", () => {
     await waitFor(() => expect(listed()).toEqual(["kept-course", "translating-course"]));
     fireEvent.click(screen.getAllByText("translating-course").find((element) => element.closest(".library-item"))!);
     fireEvent.click(await screen.findByRole("button", { name: "翻译字幕" }));
-    await waitFor(() => expect(apiMocks.getItem).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    await waitFor(() => expect(apiMocks.getItem).toHaveBeenCalledTimes(2), { timeout: 4000 });
 
     const deliver = async () => act(async () => { sendStaleCourse(doomed); });
     if (arrival === "before deletion") await deliver();
@@ -3254,7 +3308,7 @@ describe("App language defaults", () => {
     };
     let resolveSecondStatus: ((value: StudyJobStatus) => void) | undefined;
     vi.mocked(listItems).mockResolvedValue([item]);
-    apiMocks.getItem.mockResolvedValue(partialItem);
+    apiMocks.getItem.mockResolvedValueOnce(item).mockResolvedValue(partialItem);
     vi.mocked(startStudyJob).mockResolvedValue({
       job_id: "study-job-1",
       item_id: "abc123",
@@ -3288,7 +3342,7 @@ describe("App language defaults", () => {
 
     expect(await screen.findByText("先出的预备知识", {}, { timeout: 2500 })).toBeTruthy();
     expect(apiMocks.getItem).toHaveBeenCalledWith("abc123");
-    const firstItemRefreshOrder = apiMocks.getItem.mock.invocationCallOrder[0];
+    const firstItemRefreshOrder = apiMocks.getItem.mock.invocationCallOrder[1];
     expect(vi.mocked(listItems).mock.invocationCallOrder.some((order) => order > firstItemRefreshOrder)).toBe(false);
     resolveSecondStatus?.({
       job_id: "study-job-1",
@@ -4382,6 +4436,7 @@ describe("App language defaults", () => {
     expect(window.localStorage.getItem("course-navigator-time-map-auto-open")).toBe("false");
 
     fireEvent.click(screen.getByText("Lesson Two"));
+    await screen.findByRole("heading", { name: "Lesson Two" });
     expect(screen.queryByText("Second map")).toBeNull();
     expect(screen.getByRole("button", { name: "展开时间地图" })).toBeTruthy();
 

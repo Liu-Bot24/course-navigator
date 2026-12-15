@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   apiPath,
+  listSummaries,
+  getItem,
   bindVideoSource,
   bindVideoSourceFromPicker,
   importLocalVideosFromPicker,
@@ -11,6 +13,17 @@ import {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("loads the summary route and keeps the conflict status for callers", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => [] })
+    .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ detail: "changed" }) });
+  vi.stubGlobal("fetch", fetchMock);
+  await listSummaries();
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/library-summary");
+  await expect(getItem("summary")).rejects.toMatchObject({ status: 409, message: "changed" });
+  expect(fetchMock.mock.calls[1][0]).toBe("/api/items/summary");
 });
 
 describe("apiPath", () => {

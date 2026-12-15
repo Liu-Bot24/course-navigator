@@ -359,6 +359,25 @@ class CourseItem(BaseModel):
         return value.as_posix()
 
 
+class CourseSummary(BaseModel, frozen=True):
+    id: str
+    instance_id: str
+    media_revision: int
+    source_url: str
+    title: str
+    translated_title: str | None
+    collection_group_title: str | None
+    collection_title: str | None
+    course_index: float | None
+    sort_order: float | None
+    duration: float | None
+    created_at: str
+    video_source_type: VideoSourceType
+    local_video_path: str | None
+    has_transcript: bool
+    has_metadata: bool
+
+
 class TimeRange(BaseModel):
     start: float
     end: float

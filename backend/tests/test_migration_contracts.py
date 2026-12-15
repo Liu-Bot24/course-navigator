@@ -33,5 +33,14 @@ def test_public_routes_and_schema():
              include_in_schema=route.include_in_schema)
         for route in app.routes if isinstance(route, APIRoute)
     ]
+    # Keep checking the complete frozen 0.1.9 surface, plus the P3 addition.
+    added = dict(path="/api/library-summary", methods=["GET"], name="library_summary", include_in_schema=True)
+    routes.remove(added)
     assert routes == snapshot("routes")
-    assert app.openapi() == snapshot("openapi")
+    schema = app.openapi().copy()
+    schema["paths"] = schema["paths"].copy()
+    assert set(schema["paths"].pop(added["path"])) == {"get"}
+    schemas = schema["components"]["schemas"].copy()
+    assert schemas.pop("CourseSummary")["properties"]["has_transcript"]["type"] == "boolean"
+    schema["components"] = {**schema["components"], "schemas": schemas}
+    assert schema == snapshot("openapi")

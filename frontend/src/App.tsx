@@ -1,3 +1,4 @@
+import { CourseDetails, matchesCourse, summarize } from "./courseDetails";
 import {
   ArrowLeft,
   ArrowDown,
@@ -63,7 +64,7 @@ import {
   importLocalVideosFromPicker,
   importWorkspaceVideoFromPicker,
   itemVideoPath,
-  listItems,
+  listSummaries,
   listAvailableModels,
   previewCourse,
   saveCookieText,
@@ -78,7 +79,7 @@ import {
   startDownloadJob,
   startStudyJob,
   startTranslationJob,
-  updateCourseItem,
+  updateCourseItem as patchCourse,
 } from "./api";
 import {
   applyAsrSuggestion,
@@ -105,6 +106,7 @@ import type {
   AsrSearchSettingsInput,
   CourseSharePackage,
   CourseItem,
+  CourseSummary,
   ExtractMode,
   LibraryState,
   LocalVideoImportMode,
@@ -186,7 +188,7 @@ type LibraryCollectionGroup = {
   title: string;
   value: string;
   groupTitle: string;
-  items: CourseItem[];
+  items: CourseSummary[];
 };
 type LibraryCollectionEntry =
   | { type: "collection"; group: LibraryCollectionGroup }
@@ -388,6 +390,8 @@ const COPY = {
     generating: "正在生成学习地图",
     caching: "正在缓存本地视频",
     library: "课程库",
+    searchLibrary: "搜索课程、合集或网址",
+    noMatches: "没有匹配的课程",
     importCourses: "导入课程",
     exportCourses: "导出课程",
     addCollectionGroup: "新建分类",
@@ -767,6 +771,8 @@ const COPY = {
     generating: "Generating study map",
     caching: "Caching video locally",
     library: "Library",
+    searchLibrary: "Search courses, collections or URLs",
+    noMatches: "No matching courses",
     importCourses: "Import courses",
     exportCourses: "Export courses",
     addCollectionGroup: "New category",
@@ -1117,21 +1123,21 @@ export function App() {
   const [videoCaptionPlacement, setVideoCaptionPlacement] = useState<CaptionPlacement>("overlay");
   const [transcriptDisplayMode, setTranscriptDisplayMode] = useState<TextDisplayMode>("bilingual");
   const [fullscreenRequestId, setFullscreenRequestId] = useState(0);
-  const [items, setItems] = useState<CourseItem[]>([]);
+  const [items, setItems] = useState<CourseSummary[]>([]);
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [details] = useState(() => new CourseDetails(getItem));
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
   const [selected, setSelected] = useState<CourseItem | null>(null);
   const [view, setView] = useState<"workspace" | "asr">("workspace");
   const [deletingCourseIds, setDeletingCourseIds] = useState<ReadonlySet<string>>(new Set());
   // Read by deletions that finish later, after the selection may have moved.
   const deletingCourseIdsRef = useRef(new Set<string>());
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
   const itemsRef = useRef(items);
-  itemsRef.current = items;
-  // Course lists and single-course fetches are numbered as they are asked for;
-  // each deleted course keeps the last number asked for before its deletion
-  // finished, so a response that was already on its way cannot bring it back.
   const listRequestCountRef = useRef(0);
-  const deletedCourseListMarksRef = useRef(new Map<string, number>());
+  const appliedListRef = useRef(0);
+  // Writes and deletions supersede list snapshots requested before them.
+  const changeMarks = useRef(new Map<string, number>());
   const viewRef = useRef(view);
   viewRef.current = view;
   const [forcedBilibiliEmbedIds, setForcedBilibiliEmbedIds] = useState<string[]>([]);
@@ -1261,20 +1267,36 @@ export function App() {
     libraryStateSaveInFlightRef.current = false;
   }
 
-  async function loadItems(): Promise<CourseItem[]> {
-    const requestNumber = ++listRequestCountRef.current;
-    const loaded = await listItems();
-    return loaded.filter((item) => requestNumber > (deletedCourseListMarksRef.current.get(item.id) ?? 0));
+  function replaceRows(rows: CourseSummary[]) {
+    itemsRef.current = rows;
+    setItems(rows);
+  }
+
+  async function loadItems(): Promise<CourseSummary[] | null> {
+    const request = ++listRequestCountRef.current;
+    const loaded = await listSummaries();
+    if (request < appliedListRef.current) return null;
+    appliedListRef.current = request;
+    const changed = (row: CourseSummary) => (changeMarks.current.get(row.id) ?? 0) >= request;
+    const retained = itemsRef.current.filter(changed);
+    const rows = loaded.filter((row) => !changed(row));
+    const next = retained.length ? sortCourseItems([...rows, ...retained]) : rows;
+    // Even a matching title and instance can hide edited subtitles.
+    details.invalidate();
+    replaceRows(next);
+    return next;
   }
 
   useEffect(() => {
+    let cancelled = false;
     loadItems()
       .then((loaded) => {
-        setItems(loaded);
+        if (!loaded || cancelled) return;
         selectCourse(initialSelectedCourse(loaded));
         return getLibraryErrors().then(setLibraryErrors);
       })
       .catch((err: unknown) => setError(errorMessage(err, copy.unknownError)));
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -1453,45 +1475,72 @@ export function App() {
     setTimeMapOpen(selectedHasStudy && timeMapAutoOpen);
   }, [selected?.id, selectedHasStudy, timeMapAutoOpen]);
 
-  function selectCourse(item: CourseItem | null) {
-    if (viewRef.current === "asr") {
-      // The ASR workbench shows no course list, so any selection made while it
-      // is open comes from work finishing in the background (an import, an
-      // extraction). Keep the course being edited.
-      setSelected((current) => (current && item?.id !== current.id ? current : item));
+  function selectCourse(item: CourseSummary | CourseItem | null) {
+    if (viewRef.current === "asr" && activeIdRef.current && item?.id !== activeIdRef.current) return;
+    activeIdRef.current = item?.id ?? null;
+    setActiveId(activeIdRef.current);
+    if (!item) {
+      setSelected(null);
       return;
     }
-    setSelected(item);
-    if (item?.source_url) {
-      setUrl(item.source_url);
+    if (viewRef.current !== "asr") {
+      if (item.source_url) setUrl(item.source_url);
+      if (!isPreviewItem(item)) saveSelectedCourseId(item.id);
     }
-    if (item && !isPreviewItem(item)) {
-      saveSelectedCourseId(item.id);
+    if ("transcript" in item) {
+      details.put(item);
+      setSelected(item);
+      return;
+    }
+    const cached = details.get(item);
+    if (cached) {
+      setSelected(cached);
+      return;
+    }
+    setSelected((current) => current?.id === item.id && current.instance_id === item.instance_id ? current : null);
+    void fetchCourse(item).catch((err) => {
+      if (activeIdRef.current === item.id) setError(errorMessage(err, copy.unknownError));
+    });
+  }
+
+  async function fetchCourse(row: CourseSummary) {
+    const item = await details.load(row);
+    if (!item || !appMountedRef.current) return;
+    if (activeIdRef.current === row.id) setSelected(item);
+    const updated = summarize(item);
+    if (Object.keys(updated).some((key) => updated[key as keyof CourseSummary] !== row[key as keyof CourseSummary])) {
+      replaceRows(sortCourseItems(itemsRef.current.map((entry) => entry.id === row.id ? updated : entry)));
     }
   }
 
   async function refreshItems(nextSelectedId?: string) {
     const loaded = await loadItems();
-    setItems(loaded);
-    if (!nextSelectedId) return;
-    if (viewRef.current === "asr") {
-      // The ASR workbench keeps its course; a background job finishing must not swap it out.
-      setSelected((current) => (current ? loaded.find((item) => item.id === current.id) ?? current : current));
-      return;
-    }
-    selectCourse(loaded.find((item) => item.id === nextSelectedId) ?? loaded[0] ?? null);
+    if (!loaded) return;
+    const id = viewRef.current === "asr" ? activeIdRef.current : nextSelectedId ?? activeIdRef.current;
+    selectCourse(loaded.find((item) => item.id === id) ?? initialSelectedCourse(loaded));
   }
 
   async function refreshItemInList(itemId: string) {
-    const requestNumber = ++listRequestCountRef.current;
-    const updated = await getItem(itemId);
-    // Asked for before the course's deletion finished: it is gone now.
-    if (!updated || requestNumber <= (deletedCourseListMarksRef.current.get(updated.id) ?? 0)) return;
-    setItems((current) => {
-      const exists = current.some((item) => item.id === updated.id);
-      return exists ? current.map((item) => (item.id === updated.id ? updated : item)) : [updated, ...current];
-    });
-    setSelected((current) => (current?.id === updated.id ? updated : current));
+    const row = itemsRef.current.find((item) => item.id === itemId);
+    if (!row) return;
+    details.invalidate(itemId);
+    await fetchCourse(row);
+  }
+
+  function updateCourseItem(...args: Parameters<typeof patchCourse>) {
+    return writeCourse(patchCourse(...args));
+  }
+
+  async function writeCourse<T>(operation: Promise<T>): Promise<T> {
+    try {
+      return await operation;
+    } catch (err) {
+      if ((err as { status?: number })?.status === 409) {
+        details.invalidate();
+        await refreshItems();
+      }
+      throw err;
+    }
   }
 
   function updateStudyQueueTasks(updater: (current: StudyQueueTask[]) => StudyQueueTask[]) {
@@ -1605,40 +1654,48 @@ export function App() {
     }
   }
 
-  function upsertCourseItem(item: CourseItem) {
-    setItems((current) => current.map((entry) => (entry.id === item.id ? item : entry)));
-    setSelected((current) => (current?.id === item.id ? item : current));
+  function applyCourseUpdates(updated: CourseItem[], insert = false) {
+    const rows = new Map(itemsRef.current.map((row) => [row.id, row]));
+    for (const item of updated) {
+      const row = rows.get(item.id);
+      if (!insert && (!row || row.instance_id !== item.instance_id)) continue;
+      changeMarks.current.set(item.id, listRequestCountRef.current);
+      details.put(item);
+      rows.set(item.id, summarize(item));
+      if (activeIdRef.current === item.id) setSelected(item);
+    }
+    replaceRows(sortCourseItems([...rows.values()]));
   }
 
   function applyVideoSourceUpdate(item: CourseItem) {
-    upsertCourseItem(item);
+    applyCourseUpdates([item]);
     if (selected?.id === item.id) {
       setUrl(item.source_url);
       setSourceMode(preferredSourceModeForItem(item));
     }
   }
 
-  async function importWorkspaceVideoForItem(item: CourseItem): Promise<CourseItem> {
-    const next = await importWorkspaceVideoFromPicker(item.id);
+  async function importWorkspaceVideoForItem(item: CourseItem | CourseSummary): Promise<CourseItem> {
+    const next = await writeCourse(importWorkspaceVideoFromPicker(item.id));
     applyVideoSourceUpdate(next);
     return next;
   }
 
-  async function bindFileVideoSourceForItem(item: CourseItem): Promise<CourseItem> {
-    const next = await bindVideoSourceFromPicker(item.id);
+  async function bindFileVideoSourceForItem(item: CourseItem | CourseSummary): Promise<CourseItem> {
+    const next = await writeCourse(bindVideoSourceFromPicker(item.id));
     applyVideoSourceUpdate(next);
     return next;
   }
 
-  async function saveVideoSourceForItem(item: CourseItem, value: string): Promise<CourseItem> {
+  async function saveVideoSourceForItem(item: CourseItem | CourseSummary, value: string): Promise<CourseItem> {
     const input = videoSourceBindingInputFromValue(value);
-    const next = await bindVideoSource(item.id, input);
+    const next = await writeCourse(bindVideoSource(item.id, input));
     applyVideoSourceUpdate(next);
     return next;
   }
 
-  async function deleteWorkspaceVideoForItem(item: CourseItem): Promise<CourseItem> {
-    const next = await deleteLocalVideo(item.id);
+  async function deleteWorkspaceVideoForItem(item: CourseItem | CourseSummary): Promise<CourseItem> {
+    const next = await writeCourse(deleteLocalVideo(item.id));
     applyVideoSourceUpdate(next);
     return next;
   }
@@ -1660,9 +1717,9 @@ export function App() {
     setSeekTime(0);
     setPlayheadTime(0);
     if (!existing && !selectedMatchesUrl) {
-      setSelected(null);
+      selectCourse(null);
     }
-    if (existing?.transcript.length) {
+    if (existing?.has_transcript) {
       selectCourse(existing);
       return;
     }
@@ -1671,10 +1728,10 @@ export function App() {
       if (existing) {
         selectCourse(existing);
       }
-      if (!previewItem?.metadata) {
-        previewItem = await previewUrlToItem(normalizedUrl);
+      if (!previewItem?.has_metadata) {
+        previewItem = summarize(await previewUrlToItem(normalizedUrl));
       }
-      if (previewItem.transcript.length) {
+      if (previewItem.has_transcript) {
         return;
       }
       if (usesBackgroundSubtitleExtraction(subtitleSource)) {
@@ -1703,7 +1760,7 @@ export function App() {
     const selectedMatchesUrl = selected ? canonicalSourceKey(selected.source_url) === canonicalSourceKey(normalizedUrl) : false;
     const targetItem = selectedMatchesUrl && selected ? selected : existing;
     const nextSourceMode = preferredSourceModeForSource(normalizedUrl, targetItem);
-    if ((existing?.transcript.length || (selectedMatchesUrl && selected?.transcript.length)) && !window.confirm(copy.getSubtitlesConfirm)) {
+    if ((existing?.has_transcript || (selectedMatchesUrl && selected?.transcript.length)) && !window.confirm(copy.getSubtitlesConfirm)) {
       return;
     }
     setError(null);
@@ -1712,7 +1769,7 @@ export function App() {
     setSeekTime(0);
     setPlayheadTime(0);
     if (!targetItem) {
-      setSelected(null);
+      selectCourse(null);
     }
     try {
       if (usesBackgroundSubtitleExtraction(subtitleSource)) {
@@ -1815,7 +1872,7 @@ export function App() {
     setBusy(copy.importingLocalVideo);
     try {
       const item = await importLocalVideo(file);
-      setItems((current) => sortCourseItems([item, ...current.filter((entry) => entry.id !== item.id)]));
+      applyCourseUpdates([item], true);
       selectCourse(item);
       setSourceMode("local");
     } catch (err) {
@@ -1836,8 +1893,7 @@ export function App() {
     try {
       const imported = await importLocalVideosFromPicker(importMode);
       if (!imported.length) return;
-      const importedIds = new Set(imported.map((item) => item.id));
-      setItems((current) => sortCourseItems([...imported, ...current.filter((entry) => !importedIds.has(entry.id))]));
+      applyCourseUpdates(imported, true);
       selectCourse(imported[0]);
       setSourceMode("local");
     } catch (err) {
@@ -1938,14 +1994,14 @@ export function App() {
     });
   }
 
-  function handleExportCourses() {
+  async function handleExportCourses() {
     const selectedSet = new Set(exportSelectedIds);
     if (!selectedSet.size) {
       setError(copy.noExportSelection);
       return;
     }
     const selectedItems = items.filter((item) => selectedSet.has(item.id));
-    if (selectedItems.some((item) => !item.transcript.length)) {
+    if (selectedItems.some((item) => !item.has_transcript)) {
       setError(copy.noTranscript);
       return;
     }
@@ -1955,10 +2011,23 @@ export function App() {
         .map((group) => group.key),
     );
     const unfiledKey = collectionStorageKey("");
-    const packageItems = sortCourseItems(selectedItems).map((item) => {
+    const packageItems: CourseSharePackage["items"] = [];
+    for (const row of sortCourseItems(selectedItems)) {
+      // Bound concurrency and never silently export a replaced instance.
+      let item: CourseItem | null;
+      try {
+        item = await details.load(row);
+      } catch (err) {
+        setError(errorMessage(err, copy.unknownError));
+        return;
+      }
+      if (!item || item.instance_id !== row.instance_id || !item.transcript.length) {
+        setError(copy.noTranscript);
+        return;
+      }
       const itemCollectionKey = collectionStorageKey(item.collection_title);
       const keepCollection = itemCollectionKey !== unfiledKey && fullCollectionKeys.has(itemCollectionKey);
-      return {
+      packageItems.push({
         id: item.id,
         source_url: item.source_url,
         title: item.title,
@@ -1974,8 +2043,8 @@ export function App() {
         transcript_language: item.transcript_language ?? null,
         metadata: sharedCourseMetadata(item),
         study: item.study ?? null,
-      };
-    });
+      });
+    }
     const packagePayload: CourseSharePackage = {
       format: "course-navigator-share",
       version: 1,
@@ -1998,11 +2067,8 @@ export function App() {
     try {
       const raw = await file.text();
       const payload = JSON.parse(raw) as CourseSharePackage;
-      const response = await importCoursePackage(payload);
-      const loaded = await loadItems();
-      setItems(loaded);
-      const firstImported = response.items[0];
-      selectCourse(firstImported ? loaded.find((item) => item.id === firstImported.id) ?? firstImported : initialSelectedCourse(loaded));
+      const response = await writeCourse(importCoursePackage(payload));
+      await refreshItems(response.items[0]?.id);
       if (response.message?.trim()) {
         setImportMessage(response.message.trim());
       }
@@ -2188,7 +2254,7 @@ export function App() {
     if (!window.confirm(copy.removeLocalCacheConfirm)) return;
     setError(null);
     try {
-      const next = await deleteLocalVideo(selected.id);
+      const next = await writeCourse(deleteLocalVideo(selected.id));
       await refreshItems(next.id);
       setSourceMode("embed");
     } catch (err) {
@@ -2196,7 +2262,7 @@ export function App() {
     }
   }
 
-  async function handleDeleteCourse(item: CourseItem) {
+  async function handleDeleteCourse(item: CourseSummary) {
     // Several deletions can overlap; each course stays locked until its own one
     // ends, and a course already being deleted is not sent again.
     if (deletingCourseIdsRef.current.has(item.id)) return;
@@ -2205,16 +2271,14 @@ export function App() {
     deletingCourseIdsRef.current.add(item.id);
     setDeletingCourseIds(new Set(deletingCourseIdsRef.current));
     try {
-      await deleteCourse(item.id);
+      await writeCourse(deleteCourse(item.id));
       // Gone on the server: drop it here at once, so a failed or late list
       // refresh cannot leave it open for editing.
-      deletedCourseListMarksRef.current.set(item.id, listRequestCountRef.current);
-      setItems((current) => current.filter((course) => course.id !== item.id));
-      // The course may have been selected while the deletion ran.
-      if (selectedRef.current?.id === item.id) {
-        selectCourse(initialSelectedCourse(itemsRef.current.filter((course) => course.id !== item.id)));
-      }
-      setItems(await loadItems());
+      changeMarks.current.set(item.id, listRequestCountRef.current);
+      details.invalidate(item.id);
+      replaceRows(itemsRef.current.filter((row) => row.id !== item.id));
+      if (activeIdRef.current === item.id) selectCourse(initialSelectedCourse(itemsRef.current));
+      await refreshItems();
     } catch (err) {
       setError(errorMessage(err, copy.unknownError));
     } finally {
@@ -2223,7 +2287,7 @@ export function App() {
     }
   }
 
-  async function handleCopyCourseUrl(item: CourseItem) {
+  async function handleCopyCourseUrl(item: CourseSummary) {
     try {
       await navigator.clipboard?.writeText(item.source_url);
     } catch {
@@ -2231,11 +2295,11 @@ export function App() {
     }
   }
 
-  function startEditingTitle(item: CourseItem) {
+  function startEditingTitle(item: CourseSummary) {
     setEditingTitleId(item.id);
     setEditingCourseDraft({
       title: item.title,
-      translated_title: item.study?.translated_title ?? "",
+      translated_title: item.translated_title ?? "",
       collection_group_title: item.collection_group_title ?? "",
       collection_title: item.collection_title ?? "",
       course_index: formatCourseIndexInput(item.course_index),
@@ -2416,9 +2480,7 @@ export function App() {
           }),
         ),
       );
-      const updatedById = new Map(updatedItems.map((item) => [item.id, item]));
-      setItems((current) => sortCourseItems(current.map((item) => updatedById.get(item.id) ?? item)));
-      setSelected((current) => (current ? updatedById.get(current.id) ?? current : current));
+      applyCourseUpdates(updatedItems);
       setManualCollections((current) => {
         const renamed = current.map((name) => (collectionStorageKey(name) === group.key ? nextTitle : name));
         const next = mergeCollectionNames(affectedItems.length ? renamed : [...renamed, nextTitle]);
@@ -2476,9 +2538,7 @@ export function App() {
           }),
         ),
       );
-      const updatedById = new Map(updatedItems.map((item) => [item.id, item]));
-      setItems((current) => sortCourseItems(current.map((item) => updatedById.get(item.id) ?? item)));
-      setSelected((current) => (current ? updatedById.get(current.id) ?? current : current));
+      applyCourseUpdates(updatedItems);
       setManualCollections((current) => {
         const next = current.filter((name) => collectionStorageKey(name) !== group.key);
         saveStoredStrings(MANUAL_COLLECTIONS_STORAGE_KEY, next);
@@ -2527,9 +2587,7 @@ export function App() {
           }),
         ),
       );
-      const updatedById = new Map(updatedItems.map((item) => [item.id, item]));
-      setItems((current) => sortCourseItems(current.map((item) => updatedById.get(item.id) ?? item)));
-      setSelected((current) => (current ? updatedById.get(current.id) ?? current : current));
+      applyCourseUpdates(updatedItems);
       setManualCollectionGroups((current) => {
         const next = current.filter((name) => collectionGroupStorageKey(name) !== entry.key);
         saveStoredStrings(MANUAL_COLLECTION_GROUPS_STORAGE_KEY, next);
@@ -2568,7 +2626,7 @@ export function App() {
     }
   }
 
-  async function handleRenameCourse(item: CourseItem) {
+  async function handleRenameCourse(item: CourseSummary) {
     const title = editingCourseDraft.title.trim();
     if (!title) {
       setError(copy.courseTitleRequired);
@@ -2588,7 +2646,7 @@ export function App() {
         course_index: courseIndex,
         sort_order: courseIndex ?? item.sort_order ?? null,
       });
-      upsertCourseItem(renamed);
+      applyCourseUpdates([renamed]);
       cancelEditingTitle();
     } catch (err) {
       setError(errorMessage(err, copy.unknownError));
@@ -2597,7 +2655,7 @@ export function App() {
     }
   }
 
-  async function handleMoveCourse(item: CourseItem, direction: -1 | 1) {
+  async function handleMoveCourse(item: CourseSummary, direction: -1 | 1) {
     const group = courseGroupForItem(items, item);
     const index = group.findIndex((entry) => entry.id === item.id);
     if (index < 0) return;
@@ -2621,16 +2679,7 @@ export function App() {
           sort_order: current.course_index,
         }),
       ]);
-      setItems((existing) =>
-        sortCourseItems(
-          existing.map((entry) =>
-            entry.id === nextCurrent.id ? nextCurrent : entry.id === nextTarget.id ? nextTarget : entry,
-          ),
-        ),
-      );
-      setSelected((currentSelected) =>
-        currentSelected?.id === nextCurrent.id ? nextCurrent : currentSelected?.id === nextTarget.id ? nextTarget : currentSelected,
-      );
+      applyCourseUpdates([nextCurrent, nextTarget]);
     } catch (err) {
       setError(errorMessage(err, copy.unknownError));
     }
@@ -2664,7 +2713,7 @@ export function App() {
       subtitle_source: requestTranscriptSource(subtitleSource),
     });
     selectCourse(item);
-    setItems((current) => sortCourseItems([item, ...current.filter((entry) => entry.id !== item.id)]));
+    applyCourseUpdates([item], true);
     return item;
   }
 
@@ -2678,7 +2727,7 @@ export function App() {
       subtitle_source: requestTranscriptSource(subtitleSource),
     });
     selectCourse(item);
-    setItems((current) => sortCourseItems([item, ...current.filter((entry) => entry.id !== item.id)]));
+    applyCourseUpdates([item], true);
     return item;
   }
 
@@ -2896,8 +2945,8 @@ export function App() {
     transcript: TranscriptSegment[],
     language?: string | null,
   ): Promise<CourseItem> {
-    const next = await saveTranscript(itemId, transcript, language);
-    upsertCourseItem(next);
+    const next = await writeCourse(saveTranscript(itemId, transcript, language));
+    applyCourseUpdates([next]);
     return next;
   }
 
@@ -2906,7 +2955,7 @@ export function App() {
     transcript: TranscriptSegment[],
     language?: string | null,
   ): Promise<CourseItem | null> {
-    const target = items.find((entry) => entry.id === itemId) ?? (selected?.id === itemId ? selected : null);
+    const target = selected?.id === itemId ? selected : null;
     // Saving a changed transcript drops the whole translation, which is aligned line by line.
     if (target?.study?.translated_transcript?.length && !sameTranscript(target.transcript, transcript)
       && !window.confirm(copy.transcriptSaveClearsTranslationConfirm)) {
@@ -2971,9 +3020,17 @@ export function App() {
     });
   }
 
+  const query = libraryQuery.trim().toLowerCase();
+  const matches = useMemo(
+    () => query ? new Set(items.filter((row) => matchesCourse(row, query)).map((row) => row.id)) : null,
+    [items, query],
+  );
+
   function renderLibraryCollection(group: LibraryCollectionGroup, siblingKeys: string[]) {
     const groupIndex = siblingKeys.indexOf(group.key);
-    const collectionCollapsed = collapsedCollectionKeys.has(group.key);
+    const visible = matches ? group.items.filter((row) => matches.has(row.id)) : group.items;
+    if (matches && !visible.length) return null;
+    const collectionCollapsed = !matches && collapsedCollectionKeys.has(group.key);
     const collectionEditing = editingCollectionKey === group.key;
     const canDeleteCollection = group.key !== collectionStorageKey("");
     return (
@@ -3097,11 +3154,11 @@ export function App() {
                 </button>
               ) : <span className="library-collection-spacer" aria-hidden="true" />}
             </div>
-            <small>{group.items.length}</small>
+            <small>{visible.length}</small>
           </div>
         )}
-        {!collectionCollapsed && group.items.length ? group.items.map((item) => (
-          <div className={item.id === selected?.id ? "library-entry active" : "library-entry"} key={item.id}>
+        {!collectionCollapsed && visible.length ? visible.map((item) => (
+          <div className={item.id === activeId ? "library-entry active" : "library-entry"} key={item.id}>
             {editingTitleId === item.id ? (
               <form
                 className="library-title-form"
@@ -3199,8 +3256,8 @@ export function App() {
                     {displayCourseNumber(item) ? <small className="library-index-badge">{displayCourseNumber(item)}</small> : null}
                     <span>{item.title}</span>
                   </span>
-                  {item.study?.translated_title ? (
-                    <span className="library-translated-title">{item.study.translated_title}</span>
+                  {item.translated_title ? (
+                    <span className="library-translated-title">{item.translated_title}</span>
                   ) : null}
                   <small>{formatCourseDuration(item) ?? copy.noDuration}</small>
                 </button>
@@ -3719,7 +3776,7 @@ export function App() {
         }
       >
         <aside className={leftRailClassName}>
-          <section className="panel open-panel">
+          <section className="panel open-panel library-panel">
             <div className="panel-header library-panel-header">
               <h2>{copy.library}</h2>
               <div className="library-panel-actions">
@@ -3780,12 +3837,22 @@ export function App() {
                 />
               </div>
             </div>
+            <input
+              className="library-search"
+              type="search"
+              aria-label={copy.searchLibrary}
+              placeholder={copy.searchLibrary}
+              value={libraryQuery}
+              onChange={(event) => setLibraryQuery(event.target.value)}
+            />
             <div className="library-list">
+              {matches?.size === 0 ? <p className="empty">{copy.noMatches}</p> : null}
               {libraryEntries.map((entry) => {
                 if (entry.type === "collection") {
                   return renderLibraryCollection(entry.group, topLevelCollectionKeys);
                 }
-                const collectionGroupCollapsed = collapsedCollectionGroupKeys.has(entry.key);
+                if (matches && !entry.collections.some((group) => group.items.some((item) => matches.has(item.id)))) return null;
+                const collectionGroupCollapsed = !matches && collapsedCollectionGroupKeys.has(entry.key);
                 const collectionGroupEmpty = entry.collections.length === 0;
                 const collectionGroupIndex = libraryCategoryEntries.findIndex((category) => category.key === entry.key);
                 const collectionGroupClassName = [
@@ -4339,10 +4406,10 @@ function BulkVideoSourceModal({
 }: {
   copy: (typeof COPY)[UiLanguage];
   groups: LibraryCollectionGroup[];
-  onImportWorkspace: (item: CourseItem) => Promise<CourseItem>;
-  onBindFile: (item: CourseItem) => Promise<CourseItem>;
-  onDeleteWorkspace: (item: CourseItem) => Promise<CourseItem>;
-  onSaveSource: (item: CourseItem, value: string) => Promise<CourseItem>;
+  onImportWorkspace: (item: CourseItem | CourseSummary) => Promise<CourseItem>;
+  onBindFile: (item: CourseItem | CourseSummary) => Promise<CourseItem>;
+  onDeleteWorkspace: (item: CourseItem | CourseSummary) => Promise<CourseItem>;
+  onSaveSource: (item: CourseItem | CourseSummary, value: string) => Promise<CourseItem>;
   onClose: () => void;
 }) {
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
@@ -4361,7 +4428,7 @@ function BulkVideoSourceModal({
     );
   }
 
-  function startEditing(item: CourseItem) {
+  function startEditing(item: CourseItem | CourseSummary) {
     if (videoSourceStatus(item) === "workspace") return;
     if (!editingSet.has(item.id)) {
       setDrafts((current) => ({ ...current, [item.id]: videoSourceValue(item) }));
@@ -4370,7 +4437,7 @@ function BulkVideoSourceModal({
     setRowErrors((current) => ({ ...current, [item.id]: "" }));
   }
 
-  function startAndFocusEditing(item: CourseItem) {
+  function startAndFocusEditing(item: CourseItem | CourseSummary) {
     startEditing(item);
     window.setTimeout(() => inputRefs.current[item.id]?.focus(), 0);
   }
@@ -4389,7 +4456,7 @@ function BulkVideoSourceModal({
     });
   }
 
-  async function runRowAction(item: CourseItem, action: () => Promise<CourseItem>) {
+  async function runRowAction(item: CourseItem | CourseSummary, action: () => Promise<CourseItem>) {
     setRowBusy(item.id, true);
     setRowErrors((current) => ({ ...current, [item.id]: "" }));
     try {
@@ -4403,12 +4470,12 @@ function BulkVideoSourceModal({
     }
   }
 
-  function handleImportWorkspace(item: CourseItem) {
+  function handleImportWorkspace(item: CourseItem | CourseSummary) {
     if (videoSourceStatus(item) !== "missing") return;
     void runRowAction(item, () => onImportWorkspace(item));
   }
 
-  function handleBindingAction(item: CourseItem) {
+  function handleBindingAction(item: CourseItem | CourseSummary) {
     const status = videoSourceStatus(item);
     if (status === "workspace") return;
     if (status === "remote") {
@@ -4418,13 +4485,13 @@ function BulkVideoSourceModal({
     void runRowAction(item, () => onBindFile(item));
   }
 
-  function handleDeleteWorkspace(item: CourseItem) {
+  function handleDeleteWorkspace(item: CourseItem | CourseSummary) {
     if (videoSourceStatus(item) !== "workspace") return;
     if (!window.confirm(copy.deleteWorkspaceVideoConfirm)) return;
     void runRowAction(item, () => onDeleteWorkspace(item));
   }
 
-  function handleSaveSource(item: CourseItem) {
+  function handleSaveSource(item: CourseItem | CourseSummary) {
     if (videoSourceStatus(item) === "workspace") return;
     const nextValue = (drafts[item.id] ?? "").trim();
     if (!nextValue) {
@@ -7806,7 +7873,7 @@ function suggestionCounts(suggestions: AsrCorrectionSuggestion[]): Record<"pendi
   );
 }
 
-function isPreviewItem(item: CourseItem): boolean {
+function isPreviewItem(item: CourseItem | CourseSummary): boolean {
   return item.id.startsWith("preview-");
 }
 
@@ -7819,19 +7886,19 @@ function isBilibiliItem(item: CourseItem): boolean {
   );
 }
 
-function isLocalVideoItem(item: CourseItem): boolean {
+function isLocalVideoItem(item: CourseItem | CourseSummary): boolean {
   return item.source_url.startsWith("local-video://");
 }
 
-function isExternalVideoItem(item: CourseItem): boolean {
+function isExternalVideoItem(item: CourseItem | CourseSummary): boolean {
   return item.video_source_type === "external" || item.source_url.startsWith("external-video://");
 }
 
-function isWorkspaceLocalVideoItem(item: CourseItem): boolean {
+function isWorkspaceLocalVideoItem(item: CourseItem | CourseSummary): boolean {
   return Boolean(item.local_video_path && isLocalVideoItem(item) && !isExternalVideoItem(item));
 }
 
-function isAvailableExternalVideoItem(item: CourseItem): boolean {
+function isAvailableExternalVideoItem(item: CourseItem | CourseSummary): boolean {
   return Boolean(item.local_video_path && isExternalVideoItem(item));
 }
 
@@ -7840,19 +7907,19 @@ function isRemoteVideoSource(sourceUrl: string): boolean {
   return Boolean(normalized && !normalized.startsWith("local-video://") && !normalized.startsWith("external-video://"));
 }
 
-function canCacheVideoSource(item: CourseItem): boolean {
+function canCacheVideoSource(item: CourseItem | CourseSummary): boolean {
   return Boolean(isRemoteVideoSource(item.source_url) && !item.local_video_path && !isExternalVideoItem(item));
 }
 
-function hasPlayableVideoSource(item: CourseItem): boolean {
+function hasPlayableVideoSource(item: CourseItem | CourseSummary): boolean {
   return Boolean(item.local_video_path || isRemoteVideoSource(item.source_url));
 }
 
-function isMissingVideoSourceItem(item: CourseItem): boolean {
+function isMissingVideoSourceItem(item: CourseItem | CourseSummary): boolean {
   return !hasPlayableVideoSource(item);
 }
 
-function videoSourceStatus(item: CourseItem): VideoSourceStatus {
+function videoSourceStatus(item: CourseItem | CourseSummary): VideoSourceStatus {
   if (hasWorkspaceManagedVideoSource(item)) return "workspace";
   if (isAvailableExternalVideoItem(item)) return "external";
   if (isRemoteVideoSource(item.source_url)) return "remote";
@@ -7868,7 +7935,7 @@ function videoSourceStatusLabel(status: VideoSourceStatus, copy: (typeof COPY)[U
   }[status];
 }
 
-function videoSourceValue(item: CourseItem): string {
+function videoSourceValue(item: CourseItem | CourseSummary): string {
   const status = videoSourceStatus(item);
   if (status === "workspace" || status === "external") {
     return item.local_video_path ?? "";
@@ -7887,26 +7954,23 @@ function videoSourceBindingInputFromValue(value: string): VideoSourceBindingInpu
   return { source_type: "external", path: trimmed };
 }
 
-function hasWorkspaceManagedVideoSource(item: CourseItem): boolean {
+function hasWorkspaceManagedVideoSource(item: CourseItem | CourseSummary): boolean {
   return Boolean(item.local_video_path && !isExternalVideoItem(item) && (item.video_source_type === "workspace" || isLocalVideoItem(item)));
 }
 
-function preferredSourceModeForItem(item: CourseItem | null | undefined): SourceMode {
+function preferredSourceModeForItem(item: CourseItem | CourseSummary | null | undefined): SourceMode {
   return item?.local_video_path ? "local" : "embed";
 }
 
-function preferredSourceModeForSource(sourceUrl: string, item?: CourseItem | null): SourceMode {
+function preferredSourceModeForSource(sourceUrl: string, item?: CourseItem | CourseSummary | null): SourceMode {
   const normalized = sourceUrl.trim();
   return normalized.startsWith("local-video://") || normalized.startsWith("external-video://")
     ? "local"
     : preferredSourceModeForItem(item);
 }
 
-function formatCourseDuration(item: CourseItem): string | null {
-  const duration =
-    item.duration ??
-    item.metadata?.duration ??
-    (item.transcript.length ? Math.max(...item.transcript.map((segment) => segment.end)) : null);
+function formatCourseDuration(item: CourseSummary): string | null {
+  const duration = item.duration;
   return duration && duration > 0 ? formatTime(duration) : null;
 }
 
@@ -7939,13 +8003,13 @@ function parsePositiveIntegerInput(value: string): number | null {
   return parsed > 0 ? Math.round(parsed) : null;
 }
 
-function displayCourseNumber(item: CourseItem): string | null {
+function displayCourseNumber(item: CourseSummary): string | null {
   if (item.course_index === null || item.course_index === undefined) return null;
   return formatCourseIndexInput(item.course_index);
 }
 
 function groupCourseItems(
-  items: CourseItem[],
+  items: CourseSummary[],
   fallbackTitle: string,
   extraCollections: string[] = [],
   collectionOrder: string[] = [],
@@ -8051,7 +8115,7 @@ function groupLibraryCollections(
 }
 
 function collectionNames(
-  items: CourseItem[],
+  items: CourseSummary[],
   extraCollections: string[],
   fallbackTitle: string,
 ): Array<{ value: string; label: string }> {
@@ -8066,7 +8130,7 @@ function collectionNames(
   }));
 }
 
-function collectionGroupNames(items: CourseItem[], extraCollectionGroups: string[]): string[] {
+function collectionGroupNames(items: CourseSummary[], extraCollectionGroups: string[]): string[] {
   return mergeCollectionNames([
     ...items.map((item) => item.collection_group_title ?? ""),
     ...extraCollectionGroups,
@@ -8261,7 +8325,7 @@ function coursePackageFileName(items: CourseSharePackage["items"]): string {
   return `${slug || "course-navigator"}${items.length > 1 ? `-${items.length}` : ""}.course-nav.json`;
 }
 
-function initialSelectedCourse(items: CourseItem[]): CourseItem | null {
+function initialSelectedCourse(items: CourseSummary[]): CourseSummary | null {
   const selectedId = loadSelectedCourseId();
   return (selectedId ? items.find((item) => item.id === selectedId) : null) ?? items[0] ?? null;
 }
@@ -8306,11 +8370,11 @@ function collectionGroupTitleForCollectionKey(
 
 const libraryCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
-function sortCourseItems(items: CourseItem[]): CourseItem[] {
+function sortCourseItems(items: CourseSummary[]): CourseSummary[] {
   return [...items].sort(compareCourseItems);
 }
 
-function compareCourseItems(left: CourseItem, right: CourseItem): number {
+function compareCourseItems(left: CourseSummary, right: CourseSummary): number {
   const collectionGroupCompare = libraryCollator.compare(left.collection_group_title ?? "", right.collection_group_title ?? "");
   if (collectionGroupCompare !== 0) return collectionGroupCompare;
   const collectionCompare = libraryCollator.compare(left.collection_title ?? "", right.collection_title ?? "");
@@ -8337,14 +8401,14 @@ function createdAtTime(value: string): number {
   return Number.isFinite(time) ? time : 0;
 }
 
-function courseGroupForItem(items: CourseItem[], item: CourseItem): CourseItem[] {
+function courseGroupForItem(items: CourseSummary[], item: CourseSummary): CourseSummary[] {
   const collectionKey = item.collection_title ?? "";
   return sortCourseItems(items.filter((entry) => (entry.collection_title ?? "") === collectionKey));
 }
 
 /** Whether each course can move up or down within its collection, computed once per library. */
-function courseMoveAvailability(items: CourseItem[]): Map<string, { up: boolean; down: boolean }> {
-  const collections = new Map<string, CourseItem[]>();
+function courseMoveAvailability(items: CourseSummary[]): Map<string, { up: boolean; down: boolean }> {
+  const collections = new Map<string, CourseSummary[]>();
   for (const item of items) {
     const key = item.collection_title ?? "";
     const collection = collections.get(key);
@@ -8366,7 +8430,7 @@ function scrollIntoViewIfPossible(element: Element | null | undefined) {
   }
 }
 
-function findExistingItemForUrl(items: CourseItem[], sourceUrl: string): CourseItem | null {
+function findExistingItemForUrl(items: CourseSummary[], sourceUrl: string): CourseSummary | null {
   const sourceKey = canonicalSourceKey(sourceUrl);
   return items.find((item) => canonicalSourceKey(item.source_url) === sourceKey) ?? null;
 }
