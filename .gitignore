@@ -35,3 +35,4 @@ launcher/src-tauri/resources/runtime-tools/**
 !launcher/src-tauri/resources/runtime-tools/
 !launcher/src-tauri/resources/runtime-tools/.gitkeep
 launcher/src-tauri/target/
+rust/target/

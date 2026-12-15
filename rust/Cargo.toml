@@ -1,0 +1,6 @@
+[workspace]
+members = ["asr-worker"]
+resolver = "2"
+
+[profile.release]
+strip = true

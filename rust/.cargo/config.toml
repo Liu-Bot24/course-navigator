@@ -1,0 +1,10 @@
+[env]
+# Keep the default executable portable even on the release builder.
+GGML_NATIVE = "OFF"
+GGML_SSE42 = "OFF"
+GGML_AVX = "OFF"
+GGML_AVX2 = "OFF"
+GGML_BMI2 = "OFF"
+GGML_FMA = "OFF"
+GGML_F16C = "OFF"
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
