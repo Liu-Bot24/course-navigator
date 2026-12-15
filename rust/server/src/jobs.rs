@@ -31,6 +31,22 @@ pub struct Progress {
     pub started_at: Option<String>,
     pub updated_at: Option<String>,
 }
+impl Kind {
+    fn done(self) -> &'static str {
+        match self {
+            Kind::Download => "视频缓存完成",
+            Kind::Extract => "字幕已提取",
+            _ => "任务已完成",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Download => "视频缓存",
+            Kind::Extract => "字幕提取",
+            _ => "任务",
+        }
+    }
+}
 impl Progress {
     fn stage(&mut self, status: &str, message: &str) {
         self.status = status.into();
@@ -46,6 +62,32 @@ pub struct Context {
     jobs: Jobs,
 }
 impl Context {
+    pub(crate) fn bind(&self, item: &serde_json::Value) -> Result<()> {
+        let mut state = self.jobs.inner.lock().unwrap();
+        let job = state.jobs.get_mut(&self.id).unwrap();
+        let instance = navigator_core::string(&item["instance_id"]);
+        if !job.instance.is_empty() && job.instance != instance {
+            return Err(navigator_core::conflict(
+                "Course was replaced while the extraction waited in the queue",
+            ));
+        }
+        job.instance = instance.into();
+        job.progress.item_id = navigator_core::string(&item["id"]).into();
+        Ok(())
+    }
+    // Caller already holds the library lock. Serialize publication with cancel.
+    pub(crate) fn publish<T>(&self, write: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut state = self.jobs.inner.lock().unwrap();
+        if self.token.is_cancelled() {
+            return Err(navigator_core::bad("Operation was cancelled"));
+        }
+        let result = write()?;
+        let job = state.jobs.get_mut(&self.id).unwrap();
+        job.progress.stage("succeeded", job.kind.done());
+        job.progress.phase = "complete".into();
+        job.progress.progress = 100;
+        Ok(result)
+    }
     pub fn progress(&self, n: u8, phase: &str, message: &str) {
         let mut state = self.jobs.inner.lock().unwrap();
         if let Some(job) = state.jobs.get_mut(&self.id) {
@@ -146,12 +188,14 @@ impl State {
                 job.work.take();
                 // Keep a lightweight queue entry until the executor reaches it.
                 // Cancelling a queued task must not bypass global admission.
-                job.progress.stage("cancelled", "任务已取消");
+                job.progress
+                    .stage("cancelled", &format!("{}已取消", job.kind.name()));
                 job.progress.progress = 100;
             }
             "running" => {
                 job.token.cancel();
-                job.progress.stage("cancelling", "正在取消任务");
+                job.progress
+                    .stage("cancelling", &format!("正在取消{}", job.kind.name()));
             }
             _ => (),
         }
@@ -190,9 +234,13 @@ impl Jobs {
             status: "queued".into(),
             progress: 0,
             phase: "queued".into(),
-            message: "等待执行".into(),
+            message: if kind == Kind::Study {
+                "等待执行".into()
+            } else {
+                format!("已加入{}队列", kind.name())
+            },
             error: None,
-            started_at: None,
+            started_at: (kind != Kind::Study).then(now),
             updated_at: Some(now()),
         };
         state.jobs.insert(
@@ -216,12 +264,12 @@ impl Jobs {
         let p = &mut job.progress;
         p.progress = 100;
         if job.token.is_cancelled() {
-            p.stage("cancelled", "任务已取消");
+            p.stage("cancelled", &format!("{}已取消", job.kind.name()));
         } else if let Err(e) = result {
-            p.stage("failed", "任务失败");
+            p.stage("failed", &format!("{}失败", job.kind.name()));
             p.error = Some(e);
         } else {
-            p.stage("succeeded", "任务已完成");
+            p.stage("succeeded", job.kind.done());
             p.phase = "complete".into();
         }
         let item = p.item_id.clone();

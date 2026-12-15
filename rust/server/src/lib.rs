@@ -86,6 +86,12 @@ impl Service {
     }
     pub fn router(&self) -> Router {
         let writes = Router::new()
+            .route("/api/items/{id}/playback-source", post(write))
+            .route("/api/items/{id}/download-jobs", post(write))
+            .route("/api/items/{id}/download", post(write))
+            .route("/api/extract-jobs", post(write))
+            .route("/api/extract", post(write))
+            .route("/api/preview", post(write))
             .route("/api/items/{id}/workspace-video-picker", post(write))
             .route("/api/items/{id}/video-source-picker", post(write))
             .route("/api/items/{id}/video-source", post(write))
@@ -127,16 +133,10 @@ impl Service {
             .route("/api/settings/asr-cache/cleanup", post(read))
             .route("/api/asr-correction-jobs/{id}/result", get(deferred));
         for route in [
-            "preview",
-            "extract",
-            "extract-jobs",
             "items/{id}/study",
             "items/{id}/study-jobs",
             "items/{id}/translation-jobs",
-            "items/{id}/download-jobs",
             "items/{id}/asr-correction-jobs",
-            "items/{id}/download",
-            "items/{id}/playback-source",
         ] {
             routes = routes.route(&format!("/api/{route}"), post(deferred));
         }
@@ -194,10 +194,7 @@ async fn reply(f: impl FnOnce() -> Result<V> + Send + 'static) -> Response {
         .unwrap_or_else(failure)
 }
 async fn deferred() -> Response {
-    failure(Error(
-        501,
-        json!("Not implemented in P4 (media and generation are scheduled for P5/P6)"),
-    ))
+    failure(Error(501, json!("Generation is scheduled for P6")))
 }
 async fn job(State(s): State<Service>, Path(key): Path<String>, method: Method) -> Response {
     let result = if method == Method::GET {
@@ -347,6 +344,7 @@ async fn write(
     route: MatchedPath,
     Path(params): Path<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
+    uri: Uri,
     body: Bytes,
 ) -> Response {
     let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
@@ -359,6 +357,31 @@ async fn write(
                 .await
                 .map(|v| Json(v).into_response())
                 .unwrap_or_else(failure)
+        }
+        "extract" | "extract-jobs" | "preview" => "ExtractRequest",
+        "download" | "download-jobs" => "DownloadRequest",
+        "playback-source" => {
+            let force = uri
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .filter_map(|p| p.strip_prefix("force="))
+                .next_back()
+                .unwrap_or("false");
+            let value = match force.to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" | "t" | "y" | "yes" => true,
+                "false" | "0" | "off" | "f" | "n" | "no" => false,
+                _ => {
+                    return failure(Error(
+                        422,
+                        json!([{"type":"bool_parsing","loc":["query","force"],"msg":"Input should be a valid boolean, unable to interpret input","input":force}]),
+                    ))
+                }
+            };
+            return media::playback(s, &params["id"], value)
+                .await
+                .map(|v| Json(v).into_response())
+                .unwrap_or_else(failure);
         }
         "text" => "CookieTextRequest",
         "import" => "CourseSharePackage",
@@ -389,6 +412,12 @@ async fn write(
         Ok(pair) => pair,
         Err(e) => return failure(e),
     };
+    if matches!(model, "ExtractRequest" | "DownloadRequest") {
+        return media::handle(s, &kind, params.get("id").map_or("", String::as_str), req)
+            .await
+            .map(|v| Json(v).into_response())
+            .unwrap_or_else(failure);
+    }
     if kind.starts_with("local-video-") || kind == "video-source" {
         let result = if kind == "video-source" {
             local::bind(&s, &params["id"], &kind, req).await
@@ -496,3 +525,8 @@ async fn fetch_models(provider: String, url: String, key: String) -> Result<Resp
     names.sort_by_cached_key(|n| n.to_lowercase());
     Ok(Json(json!({"models":names})).into_response())
 }
+mod auth;
+mod media;
+mod online;
+mod whisper;
+mod ytdlp;

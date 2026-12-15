@@ -44,14 +44,19 @@ pub fn expand(s: &str) -> PathBuf {
     }
     s.into()
 }
-pub fn spawn(program: &Path, args: &[&str], input: Stdio) -> Result<Box<dyn ChildWrapper>> {
+pub fn spawn(
+    program: &Path,
+    args: &[&str],
+    input: Stdio,
+    output: Stdio,
+) -> Result<Box<dyn ChildWrapper>> {
     let mut command = CommandWrap::with_new(program, |c| {
         if let Ok(path) = env::join_paths(dirs()) {
             c.env("PATH", path);
         }
         c.args(args)
             .stdin(input)
-            .stdout(Stdio::piped())
+            .stdout(output)
             .stderr(Stdio::piped());
     });
     #[cfg(windows)]
@@ -120,7 +125,7 @@ pub async fn run(
     if token.is_cancelled() {
         return Err(bad("Operation was cancelled"));
     }
-    let mut child = spawn(program, args, Stdio::null())?;
+    let mut child = spawn(program, args, Stdio::null(), Stdio::piped())?;
     collect(child.as_mut(), token, seconds, notify).await
 }
 pub async fn probe(path: &Path, token: &CancellationToken) -> Option<f64> {

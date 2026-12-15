@@ -120,6 +120,26 @@ impl Drop for Lease {
     }
 }
 
+pub struct Operation {
+    lease: Lease,
+    keep: bool,
+}
+impl Operation {
+    pub fn path(&self) -> &Path {
+        &self.lease.path
+    }
+    pub fn commit(mut self) {
+        self.keep = true
+    }
+}
+impl Drop for Operation {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = self.lease.artifacts.remove_tree(&self.lease.path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,22 +167,3 @@ mod tests {
     }
 }
 
-pub struct Operation {
-    lease: Lease,
-    keep: bool,
-}
-impl Operation {
-    pub fn path(&self) -> &Path {
-        &self.lease.path
-    }
-    pub fn commit(mut self) {
-        self.keep = true
-    }
-}
-impl Drop for Operation {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = self.lease.artifacts.remove_tree(&self.lease.path);
-        }
-    }
-}
