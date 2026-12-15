@@ -659,29 +659,63 @@ impl Library {
         Ok(())
     }
 }
-fn json_failure(raw: &str, e: serde_json::Error) -> Error {
-    let line = e.line().max(1);
-    let mut col = e.column().max(1);
+/// Translate serde's byte column to CPython's Unicode character offset.
+pub fn json_error(raw: &str, e: &serde_json::Error) -> (&'static str, usize) {
     let msg = e.to_string();
+    let mut pos = raw
+        .split_inclusive('\n')
+        .take(e.line().saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>()
+        + e.column().saturating_sub(usize::from(!e.is_eof()));
+    pos = raw.floor_char_boundary(pos.min(raw.len()));
+    let prior = raw[..pos].trim_end();
     let reason = if msg.starts_with("key must be a string")
-        || msg.contains("parsing an object") && raw.trim_end().ends_with('{')
+        || (msg.starts_with("trailing comma") && raw[pos..].starts_with('}'))
+        || (msg.contains("parsing an object") && prior.ends_with(['{', ',']))
     {
-        if e.is_eof() {
-            col = e.column() + 1;
-        }
         "Expecting property name enclosed in double quotes"
-    } else if msg.starts_with("expected `:`") {
+    } else if msg.starts_with("expected ':'") || msg.starts_with("expected `:`") {
         "Expecting ':' delimiter"
+    } else if msg.starts_with("trailing characters") {
+        "Extra data"
+    } else if msg.contains("EOF while parsing a string") {
+        let mut escaped = false;
+        for (index, c) in raw.char_indices() {
+            if !escaped && c == '"' {
+                pos = index;
+            }
+            escaped = !escaped && c == '\\';
+        }
+        "Unterminated string starting at"
+    } else if msg.starts_with("expected `,`")
+        || (msg.contains("EOF while parsing")
+            && !prior.ends_with(['[', ':', ','])
+            && !prior.is_empty())
+    {
+        "Expecting ',' delimiter"
     } else {
+        if msg.starts_with("expected ident") {
+            pos = prior
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .len();
+        }
         "Expecting value"
     };
-    let pos = raw
-        .split_inclusive('\n')
-        .take(line - 1)
-        .map(|s| s.chars().count())
-        .sum::<usize>()
-        + col
-        - 1;
+    (reason, raw[..pos].chars().count())
+}
+
+fn json_failure(raw: &str, e: serde_json::Error) -> Error {
+    let (reason, pos) = json_error(raw, &e);
+    let (mut line, mut col) = (1, 1);
+    for c in raw.chars().take(pos) {
+        if c == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1
+        }
+    }
     bad(&format!(
         "JSONDecodeError: {reason}: line {line} column {col} (char {pos})"
     ))

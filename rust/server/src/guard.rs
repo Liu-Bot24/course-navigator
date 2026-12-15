@@ -121,6 +121,14 @@ pub async fn guard(State(g): State<Guard>, req: Request, next: Next) -> Response
     } else {
         next.run(req).await
     };
+    if resp.status() == StatusCode::METHOD_NOT_ALLOWED
+        && header(resp.headers(), "allow")
+            .split(',')
+            .any(|m| m.trim() == "GET")
+    {
+        resp.headers_mut()
+            .insert("allow", HeaderValue::from_static("GET"));
+    }
     if let Some(origin) = origin {
         resp.headers_mut()
             .insert("access-control-allow-origin", origin);

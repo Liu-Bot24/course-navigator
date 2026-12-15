@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{post, put},
     Json, Router,
 };
 use jobs::Jobs;
@@ -43,6 +43,19 @@ pub struct Service {
     pub jobs: Jobs,
     dist: Option<PathBuf>,
     guard: guard::Guard,
+}
+// FastAPI does not automatically serve GET handlers for HEAD.
+fn get<H, T>(handler: H) -> axum::routing::MethodRouter<Service>
+where
+    H: axum::handler::Handler<T, Service>,
+    T: 'static,
+{
+    axum::routing::get(handler).head(|| async {
+        let mut r = failure(Error(405, json!("Method Not Allowed")));
+        r.headers_mut()
+            .insert("allow", axum::http::HeaderValue::from_static("GET"));
+        r
+    })
 }
 impl Service {
     pub fn open(c: Config) -> Result<Self> {
@@ -116,16 +129,20 @@ impl Service {
         ] {
             routes = routes.route(&format!("/api/{route}"), post(deferred));
         }
-        routes
-            .fallback(web)
+        let api = routes
             .method_not_allowed_fallback(|| async {
                 failure(Error(405, json!("Method Not Allowed")))
             })
+            .fallback(web)
+            .with_state(self.clone());
+        // Run the guard outside method matching. Otherwise Axum appends an
+        // Allow header even to CORS responses handled before routing.
+        Router::new()
+            .fallback_service(api)
             .layer(middleware::from_fn_with_state(
                 self.guard.clone(),
                 guard::guard,
             ))
-            .with_state(self.clone())
     }
     pub async fn serve(
         &self,
@@ -301,12 +318,15 @@ fn decode(bytes: &Bytes, headers: &HeaderMap) -> Result<V> {
     if bytes.is_empty() {
         return Ok(V::Null);
     }
-    serde_json::from_slice(bytes).map_err(|e|{
- let text=String::from_utf8_lossy(bytes);
- let pos=text.split_inclusive('\n').take(e.line().saturating_sub(1)).map(|s|s.chars().count()).sum::<usize>()+e.column().saturating_sub(usize::from(!e.is_eof()));
- let msg=if e.to_string().starts_with("key must")||text.trim_end().ends_with('{'){"Expecting property name enclosed in double quotes"}else{"Expecting value"};
- Error(422,json!([{"type":"json_invalid","loc":["body",pos],"msg":"JSON decode error","input":{},"ctx":{"error":msg}}]))
- })
+    serde_json::from_slice(bytes).map_err(|e| {
+        let text = String::from_utf8_lossy(bytes);
+        let (msg, pos) = navigator_core::library::json_error(&text, &e);
+        let detail = json!([{
+            "type":"json_invalid","loc":["body",pos],"msg":"JSON decode error",
+            "input":{},"ctx":{"error":msg}
+        }]);
+        Error(422, detail)
+    })
 }
 async fn write(
     State(s): State<Service>,
