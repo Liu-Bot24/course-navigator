@@ -1,6 +1,6 @@
 # Course Navigator Rust workspace
 
-P6 是可选的开发后端，已实现全部 43 个冻结接口。生产启动器和打包流程仍使用 Python 0.1.9。以下命令从仓库根目录运行。
+桌面启动器在进程内运行 Axum，公开全部 43 个冻结接口。独立二进制用于开发和对照测试。以下命令从仓库根目录运行。
 
 ## 组件
 
@@ -22,7 +22,7 @@ cargo build --manifest-path rust/Cargo.toml --locked -p navigator-server --profi
 rust\target\service\navigator-server.exe --workspace output\p5-dev\workspace --data output\p5-dev\data --env output\p5-dev\.env --dist frontend\dist --port 28000 --web-port 25173
 ```
 
-仅绑定 127.0.0.1。省略 `--port` 时由系统分配，服务准备好后输出 URL。用 Ctrl+C 关闭。测试可用 `--stop-on-eof`，关闭标准输入或写入换行会触发退出。`service` 继承 release，启用 thin LTO、单代码生成单元和 strip，不改变 worker 的 release 配置。
+默认绑定 127.0.0.1，`--host` 可显式指定地址。省略 `--port` 时由系统分配，服务准备好后输出 URL。用 Ctrl+C 关闭。测试可用 `--stop-on-eof`，关闭标准输入或写入换行会触发退出。`service` 继承 release，启用 thin LTO、单代码生成单元和 strip，不改变 worker 的 release 配置。
 
 - 必须显式指定测试工作区。启动会创建目录、迁移旧数据、规范化课程、按设置清理缓存。测试真实资料时先复制到 `output/`。省略 `--data` 将使用工作区。
 - 仅从指定的 `--env` 文件读取应用设置。省略时不持久化设置。工作区、数据目录和端口由启动参数指定。`--web-host` 和 `--web-port` 配置允许的前端地址，不改变监听接口。
@@ -40,7 +40,7 @@ rust\target\service\navigator-server.exe --workspace output\p5-dev\workspace --d
 开发二进制在本工作树的 `rust/target` 内运行时会查找启动器已准备的 `launcher/src-tauri/resources/runtime-tools/<平台>`。可用 `COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS` 显式指定工具目录列表，Windows 用分号分隔。需要独立 yt-dlp、qjs、ffmpeg、ffprobe、asr-worker。没有随包工具时会查找 PATH。旧视频补时长可传入 `Config.probe`。
 
 - `COURSE_NAVIGATOR_JS_RUNTIME` 默认 quickjs，可指定 quickjs、node、deno 及冒号后的绝对路径。
-- `COURSE_NAVIGATOR_EXTRACTOR_DIR` 指向 P2 的版本目录。未指定时使用预置工具。任务开始执行时选择并锁定版本。库函数 `navigator_server::extractor::change_version` 仅供将来宿主调用，没有更新用的 HTTP 路由。
+- `COURSE_NAVIGATOR_EXTRACTOR_DIR` 指向 P2 的版本目录。未指定时使用预置工具。任务开始执行时选择并锁定版本。库函数 `navigator_server::extractor::change_version` 由启动器调用，没有更新用的 HTTP 路由。
 - 开发默认把 ggml-base.bin 存在数据目录的 models 下。`COURSE_NAVIGATOR_MODEL_DIR` 可单独指定持久目录。`COURSE_NAVIGATOR_WHISPER_MODEL_URL` 可指定镜像，文件大小与 SHA-256 固定。取消时保留可续传的 .part。显式设置 `COURSE_NAVIGATOR_WHISPER_BINARY` 会选择旧 Whisper CLI 兼容模式。
 - 原字幕优先会在符合条件时尝试已配置的在线 ASR，随后尝试本地 ASR。只在指定的隔离 .env 里配置测试服务。浏览器模式会交给 yt-dlp 读取所选浏览器的登录状态。播放源刷新沿用 Python 的默认 Chrome 模式。
 - 选择器由本机开发二进制用 `--video-picker single` 或 `--video-picker multiple` 运行 rfd，取消返回空选择，300 秒后终止。其他嵌入宿主须处理同一命令行约定，返回 JSON 路径数组。
@@ -52,6 +52,8 @@ rust\target\service\navigator-server.exe --workspace output\p5-dev\workspace --d
 用 `jobs.submit(kind, item_id, instance_id, work)` 提交异步闭包。通过 `Context::progress` 反馈进度并监听 `Context::token`。队列计入执行中任务，上限 64，同课串行，学习、下载、提取并发上限依次为 2、1、1。取消后留出 3 秒让异步工作退出。媒体工具由 Windows Job Object 或 Unix 进程组监管。每次操作独占目录，成功写回课程后才保留文件。
 
 ## 验证
+
+`npm run test:backend` 默认测试 Rust workspace。`npm run test:python` 运行冻结基线，`npm run test:contracts` 运行双端 HTTP 和差分对照。这两项需要 uv 和 Python。`npm run test:all` 包括上述套件、两个网页和启动器 Rust 测试。下面是单独运行及指定隔离目录的方法。
 
 ```powershell
 cargo test --locked --manifest-path rust/Cargo.toml --workspace

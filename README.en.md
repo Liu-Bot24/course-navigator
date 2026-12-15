@@ -66,9 +66,12 @@ These are the main improvements in 0.1.7 over 0.1.6.
 
 ## Requirements
 
+The desktop app includes the local service and media tools. First launch requires no Python installation or service dependency downloads. The local ASR model downloads on first use. Upgrades copy settings into `settings.env` in your app data directory and keep the previous runtime. Rolling back to 0.1.9 restores pre-upgrade model settings.
+
+To run from source, install the following tools.
+
 - Node.js 20.19+ on the Node 20 line, or Node.js 22.12+ on Node 22 and newer, with npm.
-- Python 3.11 or newer.
-- `uv` for Python dependency management.
+- Stable Rust with Cargo.
 - `ffmpeg`, optional at startup but required for local video cache, audio extraction, and media conversion.
 - `curl`, used by the start script to check service readiness.
 
@@ -287,7 +290,6 @@ Accepted changes can be saved back to the main video workspace so the corrected 
 The one-command start is recommended. If you prefer separate terminals:
 
 ```bash
-uv sync
 npm install
 npm run dev:api
 ```

@@ -50,7 +50,7 @@ trap cleanup EXIT INT TERM
 
 need_command node
 need_command npm
-need_command uv
+need_command cargo
 need_command curl
 warn_command ffmpeg
 if [[ -d "$ROOT_DIR/rust/target/bin" ]]; then
@@ -62,8 +62,9 @@ if [[ ! -f .env && -f .env.example ]]; then
   echo "Created .env from .env.example"
 fi
 
-echo "Installing Python dependencies..."
-uv sync
+echo "Building Course Navigator API..."
+cargo build --locked --manifest-path rust/Cargo.toml -p navigator-server
+SERVER="${CARGO_TARGET_DIR:-$ROOT_DIR/rust/target}/debug/navigator-server"
 
 echo "Checking yt-dlp..."
 yt-dlp --version >/dev/null
@@ -76,9 +77,11 @@ else
 fi
 
 echo "Starting Course Navigator API on http://${API_HOST}:${API_PORT}"
-uv run uvicorn course_navigator.app:app --app-dir backend --host "$API_HOST" --port "$API_PORT" &
+"$SERVER" --workspace "${COURSE_NAVIGATOR_WORKSPACE_DIR:-course-navigator-workspace}" \
+  --data "${COURSE_NAVIGATOR_DATA_DIR:-.course-navigator}" --env .env \
+  --host "$API_HOST" --port "$API_PORT" --web-host "$WEB_HOST" --web-port "$WEB_PORT" &
 API_PID=$!
-wait_for_url "http://${API_HOST}:${API_PORT}/api/items" "API"
+wait_for_url "http://${API_HOST}:${API_PORT}/api/health" "API"
 
 echo "Starting Course Navigator web app on http://${WEB_HOST}:${WEB_PORT}"
 npm run dev -- --host "$WEB_HOST" --port "$WEB_PORT" &

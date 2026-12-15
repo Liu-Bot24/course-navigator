@@ -24,7 +24,8 @@ async fn main() -> std::io::Result<()> {
         .unwrap_or_else(|| "0".into())
         .parse::<u16>()
         .expect("invalid port");
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    let host = arg("--host").unwrap_or_else(|| "127.0.0.1".into());
+    let listener = TcpListener::bind((host.as_str(), port)).await?;
     let addr = listener.local_addr()?;
     let config = Config {
         workspace,
