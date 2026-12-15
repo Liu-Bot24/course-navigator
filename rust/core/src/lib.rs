@@ -33,3 +33,5 @@ pub mod cookies;
 pub mod courses;
 pub mod library;
 pub mod settings;
+pub mod simplify;
+pub mod subtitles;
