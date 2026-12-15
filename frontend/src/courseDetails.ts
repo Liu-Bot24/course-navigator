@@ -16,11 +16,6 @@ export function summarize(item: CourseItem): CourseSummary {
   };
 }
 
-export function matchesCourse(item: CourseSummary, query: string) {
-  return [item.title, item.translated_title, item.collection_title, item.collection_group_title,
-    item.source_url, item.course_index?.toString()].some((value) => value?.toLowerCase().includes(query));
-}
-
 export class CourseDetails {
   private readonly entries = new Map<string, CourseItem>();
   private readonly pending = new Map<string, Promise<CourseItem | null>>();

@@ -172,7 +172,7 @@ describe("App language defaults", () => {
     window.localStorage.removeItem("course-navigator-study-detail-level");
   });
 
-  it("searches summaries without loading other courses and ignores late selections", async () => {
+  it("loads only selected courses and ignores late selections", async () => {
     const [first, second, third] = ["alpha", "beta", "gamma"].map((id): CourseItem => ({
       id, title: id, created_at: "2026-01-01", source_url: "https://example.org/" + id,
       transcript: [{ start: 0, end: 5, text: "text-" + id }], study: null, duration: null,
@@ -180,14 +180,10 @@ describe("App language defaults", () => {
     listItems.mockResolvedValueOnce([first, second, third]);
     render(<App />);
     await screen.findByRole("heading", { name: "alpha" });
-    const search = screen.getByRole("searchbox");
-    fireEvent.change(search, { target: { value: "BETA" } });
-    expect(document.querySelectorAll(".library-item")).toHaveLength(1);
     expect(apiMocks.getItem.mock.calls).toEqual([["alpha"]]);
     let finish!: (item: CourseItem) => void;
     apiMocks.getItem.mockImplementationOnce(() => new Promise<CourseItem>((resolve) => { finish = resolve; }));
     fireEvent.click(screen.getByText("beta"));
-    fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(screen.getByText("gamma"));
     await screen.findByRole("heading", { name: "gamma" });
     await act(async () => finish(second));

@@ -1,4 +1,4 @@
-import { CourseDetails, matchesCourse, summarize } from "./courseDetails";
+import { CourseDetails, summarize } from "./courseDetails";
 import {
   ArrowLeft,
   ArrowDown,
@@ -390,8 +390,6 @@ const COPY = {
     generating: "正在生成学习地图",
     caching: "正在缓存本地视频",
     library: "课程库",
-    searchLibrary: "搜索课程、合集或网址",
-    noMatches: "没有匹配的课程",
     importCourses: "导入课程",
     exportCourses: "导出课程",
     addCollectionGroup: "新建分类",
@@ -771,8 +769,6 @@ const COPY = {
     generating: "Generating study map",
     caching: "Caching video locally",
     library: "Library",
-    searchLibrary: "Search courses, collections or URLs",
-    noMatches: "No matching courses",
     importCourses: "Import courses",
     exportCourses: "Export courses",
     addCollectionGroup: "New category",
@@ -1124,7 +1120,6 @@ export function App() {
   const [transcriptDisplayMode, setTranscriptDisplayMode] = useState<TextDisplayMode>("bilingual");
   const [fullscreenRequestId, setFullscreenRequestId] = useState(0);
   const [items, setItems] = useState<CourseSummary[]>([]);
-  const [libraryQuery, setLibraryQuery] = useState("");
   const [details] = useState(() => new CourseDetails(getItem));
   const [activeId, setActiveId] = useState<string | null>(null);
   const activeIdRef = useRef<string | null>(null);
@@ -3020,17 +3015,9 @@ export function App() {
     });
   }
 
-  const query = libraryQuery.trim().toLowerCase();
-  const matches = useMemo(
-    () => query ? new Set(items.filter((row) => matchesCourse(row, query)).map((row) => row.id)) : null,
-    [items, query],
-  );
-
   function renderLibraryCollection(group: LibraryCollectionGroup, siblingKeys: string[]) {
     const groupIndex = siblingKeys.indexOf(group.key);
-    const visible = matches ? group.items.filter((row) => matches.has(row.id)) : group.items;
-    if (matches && !visible.length) return null;
-    const collectionCollapsed = !matches && collapsedCollectionKeys.has(group.key);
+    const collectionCollapsed = collapsedCollectionKeys.has(group.key);
     const collectionEditing = editingCollectionKey === group.key;
     const canDeleteCollection = group.key !== collectionStorageKey("");
     return (
@@ -3154,10 +3141,10 @@ export function App() {
                 </button>
               ) : <span className="library-collection-spacer" aria-hidden="true" />}
             </div>
-            <small>{visible.length}</small>
+            <small>{group.items.length}</small>
           </div>
         )}
-        {!collectionCollapsed && visible.length ? visible.map((item) => (
+        {!collectionCollapsed && group.items.length ? group.items.map((item) => (
           <div className={item.id === activeId ? "library-entry active" : "library-entry"} key={item.id}>
             {editingTitleId === item.id ? (
               <form
@@ -3776,7 +3763,7 @@ export function App() {
         }
       >
         <aside className={leftRailClassName}>
-          <section className="panel open-panel library-panel">
+          <section className="panel open-panel">
             <div className="panel-header library-panel-header">
               <h2>{copy.library}</h2>
               <div className="library-panel-actions">
@@ -3837,22 +3824,12 @@ export function App() {
                 />
               </div>
             </div>
-            <input
-              className="library-search"
-              type="search"
-              aria-label={copy.searchLibrary}
-              placeholder={copy.searchLibrary}
-              value={libraryQuery}
-              onChange={(event) => setLibraryQuery(event.target.value)}
-            />
             <div className="library-list">
-              {matches?.size === 0 ? <p className="empty">{copy.noMatches}</p> : null}
               {libraryEntries.map((entry) => {
                 if (entry.type === "collection") {
                   return renderLibraryCollection(entry.group, topLevelCollectionKeys);
                 }
-                if (matches && !entry.collections.some((group) => group.items.some((item) => matches.has(item.id)))) return null;
-                const collectionGroupCollapsed = !matches && collapsedCollectionGroupKeys.has(entry.key);
+                const collectionGroupCollapsed = collapsedCollectionGroupKeys.has(entry.key);
                 const collectionGroupEmpty = entry.collections.length === 0;
                 const collectionGroupIndex = libraryCategoryEntries.findIndex((category) => category.key === entry.key);
                 const collectionGroupClassName = [
