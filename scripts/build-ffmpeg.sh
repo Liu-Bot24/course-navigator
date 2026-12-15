@@ -24,7 +24,10 @@ case "$(uname -s)" in
     # Use the SDK library, never a Homebrew libxml2 with unbundled dependencies.
     export PKG_CONFIG_LIBDIR="$PWD"
     unset PKG_CONFIG_PATH
-    printf '%s\n' 'Name: libXML' 'Version: 2.9' 'Description: macOS SDK' 'Libs: -lxml2' > libxml-2.0.pc
+    xml_version="$(awk '$2 == "LIBXML_DOTTED_VERSION" { gsub(/"/, "", $3); print $3 }' \
+      "$sdk/usr/include/libxml2/libxml/xmlversion.h")"
+    test -n "$xml_version"
+    printf '%s\n' 'Name: libXML' "Version: $xml_version" 'Description: macOS SDK' 'Libs: -lxml2' > libxml-2.0.pc
     if [[ "$(uname -m)" == x86_64 ]]; then flags+=(--disable-x86asm); fi
     flags+=(--enable-securetransport --prefix="$PWD/stage" --install-name-dir=@loader_path
       "--extra-cflags=-I$lame/include -I$sdk/usr/include/libxml2" "--extra-ldflags=-L$lame/lib")
@@ -57,8 +60,16 @@ if [[ "$(uname -s)" == Darwin ]]; then
   chmod u+w dist/*
   install_name_tool -id @loader_path/libmp3lame.dylib dist/libmp3lame.dylib
   install_name_tool -change "$old" @loader_path/libmp3lame.dylib "${codec[0]}"
+  # Homebrew LAME 4 can link to mpg123, unlike earlier self-contained bottles.
+  mpg="$(otool -L dist/libmp3lame.dylib | awk '/libmpg123.*dylib/ {print $1}')"
+  if [[ -n "$mpg" ]]; then
+    cp -L "$(brew --prefix mpg123)/lib/libmpg123.dylib" dist/libmpg123.dylib
+    chmod u+w dist/libmpg123.dylib
+    install_name_tool -id @loader_path/libmpg123.dylib dist/libmpg123.dylib
+    install_name_tool -change "$mpg" @loader_path/libmpg123.dylib dist/libmp3lame.dylib
+  fi
   for file in dist/*; do
-    if otool -L "$file" | grep -Eq '^[[:space:]]+(/opt/|/usr/local/|/Users/|@rpath/)'; then
+    if otool -L "$file" | awk 'NR > 1 {print $1}' | grep -Ev '^(/System/|/usr/lib/|@loader_path/)'; then
       echo "Unbundled dependency in $file" >&2
       exit 1
     fi

@@ -25,7 +25,7 @@ async function build() {
   const source = (await fs.readFile(script, "utf8")).replaceAll("\r", "");
   const inputs = ["ffmpeg", ...packages].map(name => components[name]);
   const toolchain = windows ? run("git", ["--version"]) :
-    [run("clang", ["--version"]), run("brew", ["list", "--versions", "lame"]), run("xcrun", ["--show-sdk-version"])];
+    [run("clang", ["--version"]), run("brew", ["list", "--versions", "lame", "mpg123"]), run("xcrun", ["--show-sdk-version"])];
   const key = digest(JSON.stringify([process.platform, process.arch, inputs, toolchain, source,
     digest(await fs.readFile(fileURLToPath(import.meta.url)))]));
   const cache = path.join(root, "output", "ffmpeg", key.slice(0, 16));
@@ -65,7 +65,9 @@ async function build() {
     path.join(licenses, "COPYING.LGPLv2.1"));
   await fs.writeFile(path.join(licenses, "build.txt"), [
     "FFmpeg (unmodified), LGPL v2.1 or later", components.ffmpeg.url, components.ffmpeg.sha256,
-    "LAME (LGPL) https://lame.sourceforge.io/", "https://packages.msys2.org/", version,
+    "LAME (LGPL) https://lame.sourceforge.io/",
+    ...(windows ? ["https://packages.msys2.org/"] : [toolchain[1], "mpg123 (LGPL 2.1) https://www.mpg123.de/"]),
+    version,
     JSON.stringify(inputs, null, 2),
   ].join("\n"));
   await fs.rm(dist, { recursive: true, force: true });

@@ -34,6 +34,7 @@ const excludedFiles = new Set([
   ".gitignore",
   ".DS_Store",
   "DEVELOPMENT_LOG.md",
+  "docs/native-build.md",
   "AGENTS.md",
   "scripts/build-asr-worker.mjs",
   "scripts/build-ffmpeg.mjs",

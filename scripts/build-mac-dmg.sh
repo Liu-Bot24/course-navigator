@@ -189,6 +189,14 @@ if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_PATH"
 fi
 
+# Test the final signed copies and their loader paths before creating a DMG.
+TOOLS="$(dirname "$(dirname "$WORKER")")"
+"$TOOLS/ffmpeg/ffmpeg" -version >/dev/null
+"$TOOLS/ffmpeg/ffprobe" -version >/dev/null
+"$TOOLS/extractor/yt-dlp" --ignore-config --version >/dev/null
+"$TOOLS/quickjs/qjs" -e '1+1'
+"$TOOLS/uv/uv" --version >/dev/null
+
 mkdir -p "$OUTPUT_DIR"
 rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$TMP_DMG_PATH"
 

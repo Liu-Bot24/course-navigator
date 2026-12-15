@@ -13,7 +13,7 @@
 
 Windows x64 另需 Git for Windows（含 Git Bash，`git --exec-path` 可用）和支持 zstd 的 Windows tar。构建脚本从官方发布获取 LLVM-MinGW 和 MSYS2 的 make、pkgconf、LAME、libxml2、libiconv、zlib 包，校验后仅解压到工作树。不用安装 MSYS2。建议工作树使用短路径，避免空格和非 ASCII 字符。
 
-在原生 Apple Silicon Mac 上使用 arm64 Homebrew，执行 `brew install cmake pkgconf lame`。需要 Bash、make、tar、xcrun、otool、install_name_tool、codesign、hdiutil、Swift 或 Python 3。系统 TLS、zlib 和 libxml2 由 SDK 提供。打包时将 LAME 动态库复制进应用，修改加载路径并重新签名。
+在原生 Apple Silicon Mac 上使用 arm64 Homebrew，执行 `brew install cmake pkgconf lame mpg123`。需要 Bash、make、tar、xcrun、otool、install_name_tool、codesign、hdiutil、Swift 或 Python 3。系统 TLS、zlib 和 libxml2 由 SDK 提供。打包时将 LAME 和它实际链接的 mpg123 动态库复制进应用，修改加载路径并重新签名。
 
 两平台均可运行 `node scripts/build-ffmpeg.mjs`。源码与工具按 `scripts/components.json` 固定版本和 SHA-256，配置见 `scripts/build-ffmpeg.sh`。构建缓存位于 `output/ffmpeg`，按平台、架构、构建脚本、工具和输入文件版本区分，复用前重算产物散列。下载缓存在 `output/components`。可通过 `COURSE_NAVIGATOR_BUILD_JOBS` 调整并行数。
 
