@@ -487,3 +487,85 @@ mod tests {
         assert_eq!(detail(&json!({"error":{"message":"bad"}})), Some("bad"));
     }
 }
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+    use axum::{
+        body::Bytes,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+        Json, Router,
+    };
+    async fn fixture() -> (tempfile::TempDir, V, tokio::task::JoinHandle<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sample.mp3"), "mock mp3").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let route = post(|h: HeaderMap, b: Bytes| async move {
+            let content = String::from_utf8_lossy(&b);
+            assert_eq!(h["authorization"], "Bearer fixture");
+            for token in [
+                "mock mp3",
+                "audio/mpeg",
+                "timestamp_granularities[]",
+                "fixture-model",
+                "verbose_json",
+                "name=\"language\"",
+            ] {
+                assert!(content.contains(token))
+            }
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error":{"message":"fixture limit"}})),
+            )
+        });
+        let handle = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/audio/transcriptions", route),
+            )
+            .await
+            .unwrap()
+        });
+        (
+            dir,
+            json!({"provider":"custom","custom":{"base_url":address,"api_key":"fixture","model":"fixture-model"}}),
+            handle,
+        )
+    }
+    #[tokio::test]
+    async fn multipart_and_http_error() {
+        let (dir, mut settings, task) = fixture().await;
+        for _ in 0..2 {
+            let err = request(&settings, &dir.path().join("sample.mp3"), "zh-Hans")
+                .await
+                .unwrap_err();
+            assert_eq!(err.1, "自定义 在线 ASR 请求失败（HTTP 429）：fixture limit");
+            settings["custom"]["base_url"] = json!(format!(
+                "{}/audio/transcriptions",
+                string(&settings["custom"]["base_url"])
+            ))
+        }
+        task.abort();
+        let _ = task.await;
+    }
+    #[tokio::test]
+    async fn cancelled_before_media() {
+        let (dir, settings, task) = fixture().await;
+        let ctx = Run {
+            job: None,
+            token: Default::default(),
+            pin: None,
+            data: dir.path().into(),
+        };
+        ctx.token.cancel();
+        assert!(
+            transcribe(&ctx, &json!({}), dir.path(), "x", None, &settings)
+                .await
+                .is_err()
+        );
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        task.abort();
+    }
+}

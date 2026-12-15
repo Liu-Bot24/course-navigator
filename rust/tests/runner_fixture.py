@@ -108,6 +108,13 @@ def scenario(name, params, runner, spies):
         fake["pause"] = "detach"
     if case == "AudioRunner":
         fake.update(pause="lease", audio=True)
+    if case == "Blocking":
+        fake["pause"] = "subtitles" if params["kind"] == "extract" else "download"
+    if case == "HlsRunner":
+        meta["hls_manifest_url"] = spies["manifest"]
+        fake["manifest"] = True
+    if case == "TrackRunner":
+        meta.update(extractor="bilibili", subtitles=[params["track"]])
     return fake
 
 

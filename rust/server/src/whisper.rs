@@ -24,131 +24,150 @@ fn root(ctx: &Run) -> PathBuf {
     env_value("COURSE_NAVIGATOR_MODEL_DIR")
         .map_or_else(|| ctx.data.join("models"), |p| processes::expand(p.trim()))
 }
-async fn verified(ctx: &Run, path: &Path) -> Result<bool> {
-    if !path.metadata().is_ok_and(|m| m.len() == SIZE) {
-        return Ok(false);
-    }
-    let mut f = tokio::fs::File::open(path).await?;
-    let mut digest = Sha256::new();
-    let mut buf = vec![0; 1024 * 1024];
-    loop {
-        ctx.check()?;
-        let n = f.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        digest.update(&buf[..n])
-    }
-    Ok(format!("{:x}", digest.finalize()) == HASH)
-}
-fn resume(status: u16, offset: u64, range: &str) -> Result<u64> {
-    match status {
-        200 => Ok(0),
-        206 if range == format!("bytes {offset}-{}/{SIZE}", SIZE - 1) => Ok(offset),
-        206 => Err(bad("本地 ASR 模型下载范围不匹配")),
-        _ => Err(bad(&format!("本地 ASR 模型下载失败 (HTTP {status})"))),
-    }
-}
-async fn download(ctx: &Run, part: &Path) -> Result<()> {
-    let mut offset = part.metadata().map_or(0, |m| m.len());
-    let network = |_| bad("本地 ASR 模型下载失败，请检查网络后重试");
-    let timeout = Duration::from_secs(30);
-    let client = reqwest::Client::builder()
-        .connect_timeout(timeout)
-        .read_timeout(timeout)
-        .build()
-        .map_err(network)?;
-    let url = env_value("COURSE_NAVIGATOR_WHISPER_MODEL_URL").unwrap_or_else(|| URL.to_string());
-    let mut request = client.get(url.trim()).header("Accept-Encoding", "identity");
-    if offset != 0 {
-        request = request.header("Range", format!("bytes={offset}-"))
-    }
-    let mut response = request.send().await.map_err(network)?;
-    offset = resume(
-        response.status().as_u16(),
-        offset,
-        response
-            .headers()
-            .get("content-range")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or(""),
-    )?;
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(offset == 0)
-        .append(offset > 0)
-        .open(part)
-        .await?;
-    let mut last = None;
-    while let Some(block) = response.chunk().await.map_err(network)? {
-        ctx.check()?;
-        offset += block.len() as u64;
-        if offset > SIZE {
-            return Err(bad("本地 ASR 模型大小不匹配"));
-        }
-        file.write_all(&block).await?;
-        let n = (offset * 100 / SIZE) as u8;
-        if last != Some(n) {
-            ctx.progress("asr", 33 + n / 5, &format!("正在下载本地 ASR 模型 {n}%"));
-            last = Some(n)
-        }
-    }
-    file.flush().await?;
-    if offset != SIZE {
-        return Err(bad("本地 ASR 模型下载中断，重试可继续下载"));
-    }
-    Ok(())
+struct Model<'a> {
+    url: &'a str,
+    size: u64,
+    hash: &'a str,
 }
 async fn model(ctx: &Run) -> Result<PathBuf> {
-    ctx.check()?;
-    let root = root(ctx);
-    fs::create_dir_all(&root)?;
-    let path = root.join("ggml-base.bin");
-    let part = root.join("ggml-base.bin.part");
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join("ggml-base.bin.lock"))?;
-    loop {
-        ctx.check()?;
-        match lock.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) => {
-                ctx.progress("asr", 32, "正在等待本地 ASR 模型");
-                tokio::time::sleep(Duration::from_millis(200)).await
-            }
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+    let url = env_value("COURSE_NAVIGATOR_WHISPER_MODEL_URL").unwrap_or_else(|| URL.to_string());
+    Model {
+        url: &url,
+        size: SIZE,
+        hash: HASH,
+    }
+    .ensure(ctx, root(ctx))
+    .await
+}
+impl Model<'_> {
+    async fn verified(&self, ctx: &Run, path: &Path) -> Result<bool> {
+        if !path.metadata().is_ok_and(|m| m.len() == self.size) {
+            return Ok(false);
         }
-    }
-    if verified(ctx, &path).await? {
-        return Ok(path);
-    }
-    if part.metadata().is_ok_and(|m| m.len() >= SIZE) {
-        if verified(ctx, &part).await? {
-            fs::rename(&part, &path)?;
-            return Ok(path);
-        }
-        fs::remove_file(&part)?
-    }
-    let mut resumed = part.metadata().is_ok_and(|m| m.len() > 0);
-    loop {
-        ctx.check()?;
-        ctx.progress("asr", 33, "正在连接本地 ASR 模型下载站");
-        tokio::select! {_=ctx.token.cancelled()=>return Err(bad("ASR was cancelled")),result=download(ctx,&part)=>result?}
-        ctx.progress("asr", 54, "正在校验本地 ASR 模型");
-        if verified(ctx, &part).await? {
+        let mut f = tokio::fs::File::open(path).await?;
+        let mut digest = Sha256::new();
+        let mut buf = vec![0; 1024 * 1024];
+        loop {
             ctx.check()?;
-            fs::rename(&part, &path)?;
+            let n = f.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n])
+        }
+        Ok(format!("{:x}", digest.finalize()) == self.hash)
+    }
+    fn resume(&self, status: u16, offset: u64, range: &str) -> Result<u64> {
+        match status {
+            200 => Ok(0),
+            206 if range == format!("bytes {offset}-{}/{}", self.size - 1, self.size) => Ok(offset),
+            206 => Err(bad("本地 ASR 模型下载范围不匹配")),
+            _ => Err(bad(&format!("本地 ASR 模型下载失败 (HTTP {status})"))),
+        }
+    }
+    async fn download(&self, ctx: &Run, part: &Path) -> Result<()> {
+        let mut offset = part.metadata().map_or(0, |m| m.len());
+        let network = |_| bad("本地 ASR 模型下载失败，请检查网络后重试");
+        let timeout = Duration::from_secs(30);
+        let client = reqwest::Client::builder()
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
+            .build()
+            .map_err(network)?;
+
+        let mut request = client
+            .get(self.url.trim())
+            .header("Accept-Encoding", "identity");
+        if offset != 0 {
+            request = request.header("Range", format!("bytes={offset}-"))
+        }
+        let mut response = request.send().await.map_err(network)?;
+        offset = self.resume(
+            response.status().as_u16(),
+            offset,
+            response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        )?;
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .append(offset > 0)
+            .open(part)
+            .await?;
+        let mut last = None;
+        while let Some(block) = response.chunk().await.map_err(network)? {
+            ctx.check()?;
+            offset += block.len() as u64;
+            if offset > self.size {
+                return Err(bad("本地 ASR 模型大小不匹配"));
+            }
+            file.write_all(&block).await?;
+            let n = (offset * 100 / self.size) as u8;
+            if last != Some(n) {
+                ctx.progress("asr", 33 + n / 5, &format!("正在下载本地 ASR 模型 {n}%"));
+                last = Some(n)
+            }
+        }
+        file.flush().await?;
+        if offset != self.size {
+            return Err(bad("本地 ASR 模型下载中断，重试可继续下载"));
+        }
+        Ok(())
+    }
+    async fn ensure(&self, ctx: &Run, root: PathBuf) -> Result<PathBuf> {
+        ctx.check()?;
+
+        fs::create_dir_all(&root)?;
+        let path = root.join("ggml-base.bin");
+        let part = root.join("ggml-base.bin.part");
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join("ggml-base.bin.lock"))?;
+        loop {
+            ctx.check()?;
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    ctx.progress("asr", 32, "正在等待本地 ASR 模型");
+                    tokio::time::sleep(Duration::from_millis(200)).await
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+        if self.verified(ctx, &path).await? {
             return Ok(path);
         }
-        fs::remove_file(&part)?;
-        if !resumed {
-            return Err(bad("本地 ASR 模型 SHA-256 校验失败"));
+        if part.metadata().is_ok_and(|m| m.len() >= self.size) {
+            if self.verified(ctx, &part).await? {
+                fs::rename(&part, &path)?;
+                return Ok(path);
+            }
+            fs::remove_file(&part)?
         }
-        resumed = false
+        let mut resumed = part.metadata().is_ok_and(|m| m.len() > 0);
+        loop {
+            ctx.check()?;
+            ctx.progress("asr", 33, "正在连接本地 ASR 模型下载站");
+            tokio::select! {_=ctx.token.cancelled()=>return Err(bad("ASR was cancelled")),result=self.download(ctx,&part)=>result?}
+            ctx.progress("asr", 54, "正在校验本地 ASR 模型");
+            if self.verified(ctx, &part).await? {
+                ctx.check()?;
+                fs::rename(&part, &path)?;
+                return Ok(path);
+            }
+            fs::remove_file(&part)?;
+            if !resumed {
+                return Err(bad("本地 ASR 模型 SHA-256 校验失败"));
+            }
+            resumed = false
+        }
     }
 }
 fn virtualenv(root: &Path) -> Option<PathBuf> {
@@ -373,12 +392,172 @@ pub async fn transcribe(
 }
 #[test]
 fn range_and_language() {
-    assert_eq!(resume(200, 100, "").unwrap(), 0);
-    assert!(resume(206, 100, "bytes 99-147951464/147951465").is_err());
+    let m = Model {
+        url: URL,
+        size: SIZE,
+        hash: HASH,
+    };
+    assert_eq!(m.resume(200, 100, "").unwrap(), 0);
+    assert!(m.resume(206, 100, "bytes 99-147951464/147951465").is_err());
     assert_eq!(
-        resume(206, 100, "bytes 100-147951464/147951465").unwrap(),
+        m.resume(206, 100, "bytes 100-147951464/147951465").unwrap(),
         100
     );
     assert_eq!(language("zh-TW"), "Chinese");
     assert_eq!(language("ja"), "ja")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        routing::get,
+        Router,
+    };
+    use std::sync::{Arc, Mutex};
+
+    async fn exercise(mode: &'static str) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let part = root.join("ggml-base.bin.part");
+        let path = root.join("ggml-base.bin");
+        let ctx = Run {
+            job: None,
+            token: Default::default(),
+            pin: None,
+            data: root.clone(),
+        };
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let hits = observed.clone();
+        let token = ctx.token.clone();
+        let route = get(move |headers: HeaderMap| {
+            let hits = hits.clone();
+            let token = token.clone();
+            async move {
+                let range = headers
+                    .get("range")
+                    .map(|s| s.to_str().unwrap().to_string());
+                hits.lock().unwrap().push(range.clone());
+                if mode == "stall" {
+                    token.cancel();
+                    std::future::pending::<()>().await;
+                }
+                let partial = range.is_some() && mode != "restart";
+                let status = if partial {
+                    StatusCode::PARTIAL_CONTENT
+                } else {
+                    StatusCode::OK
+                };
+                let body = if partial {
+                    "def"
+                } else if mode == "bad" {
+                    "xxxxxx"
+                } else {
+                    "abcdef"
+                };
+                (
+                    status,
+                    [(
+                        "content-range",
+                        if mode == "invalid" {
+                            "bytes 2-5/6"
+                        } else {
+                            "bytes 3-5/6"
+                        },
+                    )],
+                    body,
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/model", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/model", route))
+                .await
+                .unwrap()
+        });
+        let hash = format!("{:x}", Sha256::digest(b"abcdef"));
+        let model = Model {
+            url: &url,
+            size: 6,
+            hash: &hash,
+        };
+        match mode {
+            "stale" => {
+                fs::write(&path, "broken").unwrap();
+                fs::write(&part, "abcdex").unwrap()
+            }
+            "full" => fs::write(&part, "abcdef").unwrap(),
+            "prefix" => fs::write(&part, "xxx").unwrap(),
+            "stall" | "bad" => {}
+            _ => fs::write(&part, "abc").unwrap(),
+        }
+        let result = tokio::time::timeout(Duration::from_secs(3), model.ensure(&ctx, root.clone()))
+            .await
+            .unwrap();
+        handle.abort();
+        let _ = handle.await;
+        let seen = observed.lock().unwrap();
+        match mode {
+            "invalid" => {
+                assert!(result.is_err());
+                assert_eq!(fs::read(part).unwrap(), b"abc");
+                assert!(!path.exists())
+            }
+            "bad" | "stall" => {
+                assert!(result.is_err());
+                assert!(!path.exists());
+                assert!(!part.exists())
+            }
+            _ => {
+                assert_eq!(fs::read(result.unwrap()).unwrap(), b"abcdef");
+                assert!(!part.exists());
+                let range = Some("bytes=3-".to_string());
+                match mode {
+                    "prefix" => assert_eq!(*seen, [range, None]),
+                    "stale" => assert_eq!(*seen, [None]),
+                    "full" => assert!(seen.is_empty()),
+                    _ => assert_eq!(*seen, [range]),
+                }
+            }
+        }
+    }
+    #[tokio::test]
+    async fn cancel_while_waiting_for_headers() {
+        exercise("stall").await
+    }
+    #[tokio::test]
+    async fn resume_or_restart_without_duplicate_prefix() {
+        for mode in ["resume", "restart"] {
+            exercise(mode).await
+        }
+    }
+    #[tokio::test]
+    async fn reject_invalid_range_and_preserve_partial_file() {
+        exercise("invalid").await
+    }
+    #[tokio::test]
+    async fn corrupt_download_is_not_published() {
+        exercise("bad").await
+    }
+    #[tokio::test]
+    async fn repair_bad_cache_and_stale_partial() {
+        for mode in ["stale", "full", "prefix"] {
+            exercise(mode).await
+        }
+    }
+    #[test]
+    fn virtualenv_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(virtualenv(root.path()).is_none());
+        let exe = root.path().join(if cfg!(windows) {
+            "Scripts/whisper.exe"
+        } else {
+            "bin/whisper"
+        });
+        fs::create_dir(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "fixture").unwrap();
+        assert_eq!(virtualenv(root.path()), Some(exe))
+    }
 }

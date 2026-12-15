@@ -60,7 +60,13 @@ impl Fake {
         }
         Models::default().validate("VideoMetadata", &m)
     }
-    pub async fn subtitle(&self, ctx: &Run, dir: &Path) -> Result<Option<(V, V)>> {
+    pub async fn subtitle(
+        &self,
+        ctx: &Run,
+        dir: &Path,
+        metadata: &V,
+        language: &str,
+    ) -> Result<Option<(V, V)>> {
         static CALL: AtomicUsize = AtomicUsize::new(0);
         self.record("subtitle", json!(dir));
         self.pause(
@@ -71,6 +77,9 @@ impl Fake {
         .await?;
         if let Some(msg) = self.values["subtitle_error"].as_str() {
             return Err(bad(msg));
+        }
+        if self.values["manifest"] == true {
+            return Ok(None);
         }
         if let Some(suffix) = self.values.get("suffix") {
             let part = suffix.as_str().map(|s| format!(".{s}")).unwrap_or_default();
@@ -84,7 +93,10 @@ impl Fake {
             fs::write(dir.join("abc123.en.vtt"), "WEBVTT")?
         }
         let lines=self.values.get("lines").cloned().unwrap_or_else(||json!([{"start":0,"end":4,"text":"Opening idea."},{"start":4,"end":8,"text":"Important detail."}]));
-        Ok(Some((lines, json!(subtitles::language("en")))))
+        Ok(Some((
+            lines,
+            json!(subtitles::language(subtitles::choose(metadata, language))),
+        )))
     }
     pub async fn download(&self, ctx: &Run, dir: &Path, id: &str) -> Result<PathBuf> {
         let path = dir.join(format!("{id}.mp4"));

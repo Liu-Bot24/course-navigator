@@ -247,3 +247,127 @@ missing_extractor_identity_falls_back_to_url
 def test_caching_same_video_does_not_invalidate_extraction(tmp_path, monkeypatch):
     test_interaction_regressions.test_caching_same_video_does_not_invalidate_text_work(
         tmp_path, monkeypatch, "extract")
+
+
+@pytest.mark.usefixtures("backend")
+@pytest.mark.parametrize("kind", ["extract", "download"])
+def test_cancelled_tail_physical_limit(tmp_path, kind):
+    """HTTP equivalent of the pool-instrumented test, with the real 64-slot limit."""
+    import threading
+    from test_data_integrity import terminal, URL
+
+    release = threading.Event()
+    started = threading.Event()
+
+    class Blocking(test_app.FakeRunner):
+        def extract_subtitles(self, *args, **kwargs):
+            started.set()
+            assert release.wait(10)
+            return super().extract_subtitles(*args, **kwargs)
+
+        def download_video(self, *args, **kwargs):
+            started.set()
+            assert release.wait(10)
+            return super().download_video(*args, **kwargs)
+
+    client = test_app.make_client(tmp_path, runner=Blocking())
+    item = client.post("/api/preview", json={"url": URL}).json()
+    route = "/api/extract-jobs" if kind == "extract" else f"/api/items/{item['id']}/download-jobs"
+    head = client.post(route, json={"url": URL}).json()
+    rust = tmp_path / ".runner"
+    try:
+        if rust.exists():
+            assert runner_fixture.Barrier(rust).wait(3)
+        else:
+            assert started.wait(3)
+        for _ in range(63):
+            result = client.post(route, json={"url": URL})
+            assert result.status_code == 200
+            key = result.json()["job_id"]
+            assert client.post(f"/api/jobs/{key}/cancel").json()["status"] == "cancelled"
+        assert client.post(route, json={"url": URL}).status_code == 429
+    finally:
+        release.set()
+        if rust.exists():
+            runner_fixture.Barrier(rust).set()
+    assert terminal(client, head["job_id"])["status"] == "succeeded"
+
+
+@pytest.mark.usefixtures("backend")
+def test_detach_record_write_failure(tmp_path, monkeypatch):
+    """Inject a real filesystem failure at Rust's record replacement boundary."""
+    import os
+    import stat
+    if not (tmp_path / ".runner").exists():
+        return test_source_and_queue_regressions.test_failed_detach_record_write_restores_video_file(tmp_path, monkeypatch)
+    client = test_app.make_client(tmp_path)
+    item = client.post("/api/local-videos", files={"file": ("lesson.mp4", b"recoverable video", "video/mp4")}).json()
+    record = tmp_path / "items" / (item["id"] + ".json")
+    target = record if os.name == "nt" else record.parent
+    original = target.stat().st_mode
+    target.chmod(stat.S_IREAD if os.name == "nt" else 0o555)
+    try:
+        assert client.delete(f"/api/items/{item['id']}/local-video").status_code == 500
+    finally:
+        target.chmod(original)
+    assert client.get(f"/api/items/{item['id']}/video").content == b"recoverable video"
+    assert not list((tmp_path / "downloads").rglob("*.retired"))
+
+
+@pytest.mark.usefixtures("backend")
+@pytest.mark.parametrize("request_language", ["en", "auto"])
+@pytest.mark.parametrize("track_language", ["en", "zh", None])
+def test_hls_language_before_translation(tmp_path, monkeypatch, request_language, track_language):
+    """Run the P5 portion of the HLS + translation regression with a loopback origin."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from types import SimpleNamespace
+    from course_navigator import ytdlp
+    from test_data_integrity import URL
+
+    class Origin(BaseHTTPRequestHandler):
+        def do_GET(self):
+            language = f',LANGUAGE="{track_language}"' if track_language else ""
+            routes = {
+                "/master.m3u8": f'#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,NAME="Track"{language},URI="subs/list.m3u8"\n',
+                "/subs/list.m3u8": "#EXTM3U\none.vtt\n#EXT-X-ENDLIST\n",
+                "/subs/one.vtt": "WEBVTT\n\n00:00.000 --> 00:04.000\nA sentence\n",
+            }
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(routes[self.path].encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        manifest = f"http://127.0.0.1:{server.server_port}/master.m3u8"
+
+        class HlsRunner(ytdlp.YtDlpRunner):
+            def fetch_metadata(self, request):
+                return test_app.FakeRunner().fetch_metadata(request).model_copy(update={"hls_manifest_url": manifest})
+
+        monkeypatch.setattr(ytdlp, "_run_with_browser_cookie_retry",
+                            lambda command, request, cache: (SimpleNamespace(returncode=0, stderr=""), request))
+        try:
+            client = test_app.make_client(tmp_path, runner=HlsRunner(binary="fixture"))
+            response = client.post("/api/extract", json={"url": URL, "language": request_language})
+            assert response.status_code == 200
+            assert response.json()["transcript_language"] == track_language
+            assert response.json()["transcript"][0]["text"] == "A sentence"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.usefixtures("backend")
+@pytest.mark.parametrize("track,tag", [("ai-zh", "zh"), ("ai-en", "en"), ("ai-ja", "ja"), ("zh-CN", "zh-CN")])
+def test_platform_language_before_translation(tmp_path, track, tag):
+    class TrackRunner(test_app.FakeRunner):
+        def fetch_metadata(self, request):
+            return super().fetch_metadata(request).model_copy(update={"extractor": "bilibili", "subtitles": [track]})
+
+    client = test_app.make_client(tmp_path, runner=TrackRunner())
+    result = client.post("/api/extract", json={"url": "https://www.bilibili.com/video/BVfixture"}).json()
+    assert result["transcript_language"] == tag
+    assert client.get("/api/items/" + result["id"]).json()["transcript_language"] == tag
+

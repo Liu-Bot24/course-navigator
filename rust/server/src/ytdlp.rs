@@ -304,7 +304,7 @@ impl Run {
         let actual = self.call(Action::Subs, r, &template, lang);
         #[cfg(feature = "test-runner")]
         if let Some(f) = crate::fake::runner() {
-            if let Some(result) = f.subtitle(self, dir).await? {
+            if let Some(result) = f.subtitle(self, dir, m, lang).await? {
                 return Ok(result);
             }
         } else {

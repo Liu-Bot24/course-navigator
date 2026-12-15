@@ -35,7 +35,8 @@ async fn supervised_process_tree() {
         .write(true)
         .open(&lock)
         .unwrap();
-    f.try_lock().unwrap();drop(f);
+    f.try_lock().unwrap();
+    drop(f);
     let token = CancellationToken::new();
     assert_eq!(
         processes::run(&exe, &args, &token, 1, |_| {})
