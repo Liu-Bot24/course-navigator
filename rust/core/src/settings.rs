@@ -1,4 +1,4 @@
-use crate::{bad, inputs::dumps, library::atomic, models::Models, string, Error, Result};
+use crate::{bad, inputs::dumps, library::private_text, models::Models, string, Error, Result};
 use navigator_shared::{
     cache_files, llm_service_identity, parse_env_text, preview_key, profile_name_from_model,
     transcription_endpoint, update_env_text_with_values, THRESHOLD_BYTES,
@@ -375,7 +375,7 @@ impl Settings {
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
-        atomic(
+        private_text(
             path,
             &update_env_text_with_values(&read(Some(path))?, &keys, &map),
         )

@@ -12,7 +12,59 @@ use std::{
 
 use uuid::Uuid;
 
-pub fn atomic(path: &Path, text: &str) -> Result<()> {
+// Apply a protected ACL to the empty temporary file *before* writing secrets.
+// On Unix tempfile already uses 0600. On Windows OW denotes this file's owner.
+#[cfg(windows)]
+fn restrict_access(path: &Path) -> std::io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        },
+    };
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let acl: Vec<u16> = "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: both strings are NUL-terminated and live through the calls.
+    // The descriptor is owned by LocalAlloc and freed once on either result.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ok = SetFileSecurityW(
+            name.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        );
+        let result = if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        LocalFree(descriptor);
+        result
+    }
+}
+pub fn private_text(path: &Path, text: &str) -> Result<()> {
+    write_text(path, text, true)
+}
+fn atomic(path: &Path, text: &str) -> Result<()> {
+    write_text(path, text, false)
+}
+fn write_text(path: &Path, text: &str, _private: bool) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let mut tmp = tempfile::Builder::new()
@@ -22,6 +74,10 @@ pub fn atomic(path: &Path, text: &str) -> Result<()> {
         ))
         .suffix(".tmp")
         .tempfile_in(parent)?;
+    #[cfg(windows)]
+    if _private {
+        restrict_access(tmp.path())?;
+    }
     #[cfg(windows)]
     let text = text.replace('\n', "\r\n");
     tmp.write_all(text.as_bytes())?;

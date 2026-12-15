@@ -816,6 +816,7 @@ dependencies = [
  "tempfile",
  "unicode-casefold",
  "uuid",
+ "windows-sys",
 ]
 
 [[package]]

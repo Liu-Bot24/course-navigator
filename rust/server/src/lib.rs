@@ -14,7 +14,7 @@ use axum::{
 use jobs::Jobs;
 use navigator_core::{
     bad, cookies, courses,
-    library::{atomic, Library, Probe},
+    library::{private_text, Library, Probe},
     missing,
     settings::Settings,
     string, Error, Result,
@@ -364,7 +364,7 @@ async fn write(
                 .unwrap()
                 .data
                 .join("cookies/manual.cookies.txt");
-            atomic(&path, &normalized).map_err(|_| bad("无法保存 Cookie 文件"))?;
+            private_text(&path, &normalized).map_err(|_| bad("无法保存 Cookie 文件"))?;
             Ok(json!({"path":path}))
         }
         "import" => s.lib.lock().unwrap().import(&req),
