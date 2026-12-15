@@ -1,0 +1,4 @@
+Course title: {}
+Course context: {}
+Blocks:
+{}

@@ -1,0 +1,1 @@
+High-fidelity mode may use as many semantic blocks as the transcript genuinely needs.

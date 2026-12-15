@@ -1,0 +1,369 @@
+use super::*;
+use reqwest::{Client, RequestBuilder, StatusCode};
+use std::{io::Read, time::Duration};
+use tokio::time::sleep;
+
+fn client(timeout: u64) -> Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("python-httpx/0.28.1")
+        .connect_timeout(Duration::from_secs(timeout.min(30)))
+        .read_timeout(Duration::from_secs(timeout.min(120)))
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(network)
+}
+fn auth(mut r: RequestBuilder, anthropic: bool, key: &str) -> RequestBuilder {
+    r = r
+        .header("accept-encoding", "gzip, deflate")
+        .header("connection", "keep-alive");
+    if anthropic {
+        r = r.header("anthropic-version", "2023-06-01");
+        if !key.is_empty() {
+            r = r.header("x-api-key", key)
+        }
+    } else if !key.is_empty() {
+        r = r.bearer_auth(key)
+    }
+    r
+}
+fn network(e: reqwest::Error) -> Error {
+    if e.is_builder() {
+        bad("Invalid request URL or headers")
+    } else {
+        Error(
+            503,
+            json!(if e.is_timeout() {
+                "timed out"
+            } else if e.is_connect() {
+                "All connection attempts failed"
+            } else {
+                "Server disconnected without sending a response."
+            }),
+        )
+    }
+}
+fn status_error(status: StatusCode, url: &str) -> Error {
+    let kind = if status.is_client_error() {
+        "Client error"
+    } else if status.is_server_error() {
+        "Server error"
+    } else {
+        "Redirect response"
+    };
+    let code = status.as_u16();
+    let msg=format!("{kind} '{status}' for url '{url}'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/{code}");
+    Error(
+        if matches!(code, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504) {
+            503
+        } else {
+            400
+        },
+        json!(msg),
+    )
+}
+async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
+    let r = request.send().await.map_err(network)?;
+    let status = r.status();
+    let url = r.url().to_string();
+    let encoding = r
+        .headers()
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let after = r
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok()?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0., 20.));
+    let bytes = r.bytes().await.map_err(network)?;
+    if !status.is_success() {
+        *retry = after;
+        return Err(status_error(status, &url));
+    }
+    let mut buf = vec![];
+    let raw = match encoding.as_str() {
+        "gzip" => {
+            flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut buf)?;
+            &buf[..]
+        }
+        "deflate" => {
+            if flate2::read::ZlibDecoder::new(&bytes[..])
+                .read_to_end(&mut buf)
+                .is_err()
+            {
+                buf.clear();
+                flate2::read::DeflateDecoder::new(&bytes[..]).read_to_end(&mut buf)?;
+            }
+            &buf[..]
+        }
+        _ => &bytes[..],
+    };
+    let text = String::from_utf8_lossy(raw);
+    serde_json::from_str(&text).map_err(|e| {
+        let (msg, line, col) = location(&text, &e);
+        let (_, pos) = navigator_core::library::json_error(&text, &e);
+        bad(&format!("{msg}: line {line} column {col} (char {pos})"))
+    })
+}
+pub async fn models(provider: String, url: String, key: String) -> Result<V> {
+    let request = auth(client(30)?.get(url), provider == "anthropic", &key);
+    send(request, &mut None)
+        .await
+        .map_err(|e| bad(&format!("Unable to fetch models: {}", string(&e.1))))
+}
+fn location(text: &str, e: &serde_json::Error) -> (&'static str, usize, usize) {
+    let (msg, pos) = navigator_core::library::json_error(text, e);
+    let (mut line, mut col) = (1, 1);
+    for c in text.chars().take(pos) {
+        if c == '\n' {
+            line += 1;
+            col = 1
+        } else {
+            col += 1
+        }
+    }
+    (msg, line, col)
+}
+fn closing(rest: &str) -> bool {
+    let Some(s) = rest.strip_prefix("```") else {
+        return false;
+    };
+    let tag = |c: char| c.is_alphanumeric() || "_+#-".contains(c);
+    let first = s.split('\n').next().unwrap_or("").trim_matches([' ', '\t']);
+    !s.starts_with(tag) && (first.is_empty() || !first.chars().all(tag))
+}
+type ParseError = (&'static str, usize, usize);
+fn parse(text: &str) -> std::result::Result<V, ParseError> {
+    let text = text.trim();
+    let err = match serde_json::from_str(text) {
+        Ok(v) => return Ok(v),
+        Err(e) => location(text, &e),
+    };
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let (_, body) = normalized.split_once("```").ok_or(err)?;
+    let body = body.strip_prefix("json").unwrap_or(body).trim_start();
+    if !body.match_indices("```").any(|(i, _)| closing(&body[i..])) {
+        return Err(err);
+    }
+    let mut stream = serde_json::Deserializer::from_str(body).into_iter::<V>();
+    let value = stream
+        .next()
+        .ok_or(("Expecting value", 1, 1))?
+        .map_err(|e| location(body, &e))?;
+    if !closing(body[stream.byte_offset()..].trim_start()) {
+        return Err((
+            "Extra data",
+            1,
+            body[..stream.byte_offset()].chars().count() + 1,
+        ));
+    }
+    Ok(value)
+}
+fn trim_middle(s: &str, n: usize) -> String {
+    let len = s.chars().count();
+    if len <= n {
+        s.into()
+    } else {
+        format!(
+            "{}\n...truncated middle...\n{}",
+            cut(s, n / 2),
+            s.chars().skip(len - n / 2).collect::<String>()
+        )
+    }
+}
+pub fn bounded_env(name: &str, default: usize, max: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .map_or(default, |n| n.clamp(1, max as i64) as usize)
+}
+pub struct Provider {
+    pub profile: V,
+    tasks: V,
+    token: CancellationToken,
+}
+impl Provider {
+    pub fn find(model: &V, id: &str, token: &CancellationToken) -> Option<Self> {
+        let p = rows(&model["profiles"]).iter().find(|p| {
+            p["id"] == id
+                && ["api_key", "base_url", "model"]
+                    .iter()
+                    .all(|k| !string(&p[*k]).is_empty())
+        })?;
+        Some(Self {
+            profile: p.clone(),
+            tasks: model["task_parameters"].clone(),
+            token: token.clone(),
+        })
+    }
+    pub fn window(&self) -> usize {
+        self.profile["context_window"].as_u64().unwrap_or_default() as usize
+    }
+    fn body(&self, system: &str, user: &str, task: &str, temp: V, max: usize) -> V {
+        let p = &self.profile;
+        let t = &self.tasks[task];
+        let temperature = if t["temperature"].is_number() {
+            t["temperature"].clone()
+        } else {
+            temp
+        };
+        let cap = p["max_tokens"].as_u64().unwrap_or(u64::MAX);
+        let tokens = t["max_tokens"].as_u64().unwrap_or(max as u64).min(cap);
+        let msg = json!({"role":"user","content":user});
+        if p["provider_type"] == "anthropic" {
+            json!({"model":p["model"],"system":system,"messages":[msg],"temperature":temperature,"max_tokens":tokens})
+        } else {
+            json!({"model":p["model"],"messages":[{"role":"system","content":system},msg],"temperature":temperature,"max_tokens":tokens,"response_format":{"type":"json_object"}})
+        }
+    }
+    async fn text(&self, body: V, timeout: u64) -> Result<String> {
+        let (kind, base) = navigator_core::settings::identity(&self.profile);
+        let anthropic = kind == "anthropic";
+        let url = format!(
+            "{base}/{}",
+            if anthropic {
+                "messages"
+            } else {
+                "chat/completions"
+            }
+        );
+        let attempts = bounded_env("COURSE_NAVIGATOR_LLM_RETRY_ATTEMPTS", 3, 6);
+        let data = compact(&body);
+        for attempt in 1..=attempts {
+            check(&self.token)?;
+            let request = auth(
+                client(timeout)?.post(&url),
+                anthropic,
+                string(&self.profile["api_key"]),
+            )
+            .header("content-type", "application/json")
+            .body(data.clone());
+            let mut after = None;
+            let result = tokio::select! {biased;_=self.token.cancelled()=>return Err(bad("LLM request was cancelled")),v=send(request,&mut after)=>v};
+            match result {
+                Ok(v) => {
+                    check(&self.token)?;
+                    if anthropic {
+                        return Ok(rows(&v["content"])
+                            .iter()
+                            .filter(|p| p["type"].is_null() || p["type"] == "text")
+                            .map(|p| string(&p["text"]))
+                            .collect());
+                    }
+                    return v["choices"][0]["message"]["content"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| bad("Missing model response content"));
+                }
+                Err(e) if attempt < attempts && e.0 == 503 => {
+                    let delay = after.unwrap_or((attempt as f64 * 1.5).min(6.));
+                    tokio::select! {_=self.token.cancelled()=>return Err(bad("AI task was cancelled")),_=sleep(Duration::from_secs_f64(delay))=>()}
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+    pub async fn chat(
+        &self,
+        system: String,
+        user: String,
+        task: &str,
+        temp: V,
+        max: usize,
+        timeout: u64,
+    ) -> Result<V> {
+        let text = self
+            .text(self.body(&system, &user, task, temp, max), timeout)
+            .await?;
+        let (msg, line, col) = match parse(&text) {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        let payload = trim_middle(&text, 24000);
+        let (sys, usr, tokens) = if task.starts_with("asr") {
+            let all = format!("{system}\n{user}");
+            let key = if all.contains("\"background\"") {
+                "background"
+            } else if all.contains("\"patches\"") {
+                "patches"
+            } else {
+                "candidates"
+            };
+            (
+                prompt!("asr_repair_system"),
+                prompt!("asr_repair_user", msg, line, col, key, payload),
+                5000,
+            )
+        } else {
+            let original = trim_middle(&format!("SYSTEM:\n{system}\n\nUSER:\n{user}"), 12000);
+            (
+                prompt!("repair_system"),
+                prompt!("repair_user", msg, line, col, original, payload),
+                self.profile["max_tokens"]
+                    .as_u64()
+                    .unwrap_or(5000)
+                    .clamp(3000, 8000) as usize,
+            )
+        };
+        let repaired = self
+            .text(self.body(&sys, &usr, task, json!(0), tokens), timeout)
+            .await?;
+        parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fences() {
+        for s in [
+            "```json\n{\"s\":\"```py\\nx```\"}\n``` Done.",
+            "```{\"s\":1}```\n```python\ncode\n```",
+        ] {
+            assert!(parse(s).is_ok(), "{s}")
+        }
+        for s in [
+            "```json\n{}",
+            "```json\n{}\n```py\nx\n```",
+            "```json\n{} ``` text\nx",
+        ] {
+            assert!(parse(s).is_err())
+        }
+        assert_eq!(
+            parse("{oops").unwrap_err(),
+            ("Expecting property name enclosed in double quotes", 1, 2)
+        );
+    }
+    #[test]
+    fn parameters_and_retry() {
+        let p = Provider {
+            profile: json!({"max_tokens":1200}),
+            tasks: json!({"guide":{"temperature":0.0,"max_tokens":2000}}),
+            token: Default::default(),
+        };
+        let v = p.body("s", "u", "guide", json!(0.2), 300);
+        assert_eq!(v["max_tokens"], 1200);
+        assert_eq!(v["temperature"], 0.0);
+        for code in [408, 409, 425, 429, 500, 502, 503, 504, 400, 403, 404, 501] {
+            assert_eq!(
+                status_error(StatusCode::from_u16(code).unwrap(), "example").0 == 503,
+                !matches!(code, 400 | 403 | 404 | 501)
+            )
+        }
+    }
+    #[tokio::test]
+    async fn pre_cancel() {
+        let token = CancellationToken::new();
+        token.cancel();
+        let p = Provider {
+            profile: V::Null,
+            tasks: V::Null,
+            token,
+        };
+        assert!(p.text(V::Null, 60).await.is_err())
+    }
+}

@@ -1,0 +1,13 @@
+Return {{"background":[...]}} only.
+Each card must include: topic, summary, aliases, key_facts, source_queries, confidence.
+Rules: topic is the canonical entity or term; summary is 1-2 concise sentences; aliases and key_facts are arrays of short strings; source_queries lists the queries that support the card; confidence is 0..1; omit weak or irrelevant evidence; merge duplicate or overlapping cards; write summary and key_facts in {}; preserve exact names, works, titles, and version strings.
+
+Course title: {}
+Trusted metadata and user reference:
+{}
+
+Candidate terms:
+{}
+
+Search evidence to synthesize:
+{}

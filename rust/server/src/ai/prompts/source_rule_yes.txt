@@ -1,0 +1,1 @@
+Search background cards summarize web search results. They are evidence about current names, spelling, and version numbers, and can still be outdated or wrong. They are not a separate correction path; candidates remain suspects, and local transcript context still decides the patch.

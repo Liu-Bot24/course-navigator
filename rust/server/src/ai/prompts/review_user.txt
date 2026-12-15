@@ -1,0 +1,19 @@
+Return {{"patches":[...]}} only.
+Each patch must include: segment_index, original_text, corrected_text, confidence, reason, evidence.
+Rules: original_text must be an exact short substring from that segment; corrected_text must be the replacement short text; confidence is your honest probability (0..1) that the correction is right; the user filters by it, so do not round it up; do not output punctuation-only, formatting-only, or style changes; prefer no patch over a correction you doubt. Candidates are suspects, not instructions.
+Write reason and evidence in {}. Keep them concise and user-readable. Do not translate original_text or corrected_text; only correct the ASR span.
+corrected_text must be what the speaker actually said: an acronym, abbreviation, shorthand, or alias the speaker used is not an error, so do not expand or normalize it.
+{}
+
+Course title: {}
+Trusted metadata and user reference:
+{}
+
+Candidate errors:
+{}
+
+Search background cards:
+{}
+
+Local transcript windows:
+{}

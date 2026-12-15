@@ -1,0 +1,7 @@
+Course title: {}
+Course context: {}
+Transcript duration: {}
+Approximate target block count: {}
+
+Timestamped source transcript:
+{}

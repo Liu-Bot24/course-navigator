@@ -980,6 +980,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "dunce",
+ "flate2",
+ "futures-util",
  "hostname",
  "httpdate",
  "md5",

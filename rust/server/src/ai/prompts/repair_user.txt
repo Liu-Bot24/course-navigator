@@ -1,0 +1,8 @@
+The JSON parser failed with: {} at line {}, column {}.
+Repair the malformed payload so it satisfies the original instruction.
+
+Original instruction:
+{}
+
+Malformed payload:
+{}

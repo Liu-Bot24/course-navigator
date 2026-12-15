@@ -31,7 +31,7 @@ fn prefix(s: &str) -> String {
         format!("{}_ASR", s.to_uppercase())
     }
 }
-fn identity(p: &V) -> (String, String) {
+pub fn identity(p: &V) -> (String, String) {
     llm_service_identity(string(&p["base_url"]), string(&p["provider_type"]))
 }
 fn endpoint(name: &str, base: &str) -> String {
@@ -412,6 +412,12 @@ impl Settings {
         cache_files(&self.root())
             .filter_map(|p| p.metadata().ok().map(|m| m.len()))
             .sum()
+    }
+    pub fn generation(&self) -> (V, V) {
+        (
+            self.values["model"].clone(),
+            self.values["asr-search"].clone(),
+        )
     }
     pub fn online_asr(&self) -> V {
         self.values["online-asr"].clone()

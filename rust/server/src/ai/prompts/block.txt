@@ -1,0 +1,10 @@
+Course title: {}
+Course context: {}
+Block index: {}
+Time range: {}-{}
+
+Adjacent block context:
+{}
+
+Transcript lines:
+{}

@@ -33,10 +33,16 @@ fn float(n: f64, python: bool) -> String {
 }
 pub fn dumps(v: &Value, pretty: bool) -> String {
     let mut out = String::new();
-    write_json(&mut out, v, pretty, 0);
+    write_json(&mut out, v, pretty, false, 0);
     out
 }
-fn write_json(out: &mut String, v: &Value, pretty: bool, depth: usize) {
+/// Compact Python json.dumps(..., ensure_ascii=False, separators=(",", ":")).
+pub fn compact(v: &Value) -> String {
+    let mut out = String::new();
+    write_json(&mut out, v, false, true, 0);
+    out
+}
+fn write_json(out: &mut String, v: &Value, pretty: bool, compact: bool, depth: usize) {
     let indent = |s: &mut String, d| {
         if pretty {
             s.push('\n');
@@ -47,7 +53,7 @@ fn write_json(out: &mut String, v: &Value, pretty: bool, depth: usize) {
     };
     let separate = |s: &mut String, i| {
         if i > 0 {
-            s.push_str(if pretty { "," } else { ", " })
+            s.push_str(if pretty || compact { "," } else { ", " })
         }
         indent(s, depth + 1)
     };
@@ -57,8 +63,8 @@ fn write_json(out: &mut String, v: &Value, pretty: bool, depth: usize) {
             for (i, (k, val)) in map.iter().enumerate() {
                 separate(out, i);
                 out.push_str(&serde_json::to_string(k).unwrap());
-                out.push_str(": ");
-                write_json(out, val, pretty, depth + 1);
+                out.push_str(if compact { ":" } else { ": " });
+                write_json(out, val, pretty, compact, depth + 1);
             }
             if !map.is_empty() {
                 indent(out, depth)
@@ -69,7 +75,7 @@ fn write_json(out: &mut String, v: &Value, pretty: bool, depth: usize) {
             out.push('[');
             for (i, x) in a.iter().enumerate() {
                 separate(out, i);
-                write_json(out, x, pretty, depth + 1)
+                write_json(out, x, pretty, compact, depth + 1)
             }
             if !a.is_empty() {
                 indent(out, depth)

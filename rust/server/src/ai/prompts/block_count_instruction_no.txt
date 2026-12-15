@@ -1,0 +1,1 @@
+Soft maximum block count is {}; exceed it only for long or structurally dense courses where merging would hide important teaching shifts.

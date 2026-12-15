@@ -1,0 +1,1 @@
+For candidates that need search, q should contain 1-2 normalized, reusable queries that verify exact spelling, named entities, product names, or model versions.

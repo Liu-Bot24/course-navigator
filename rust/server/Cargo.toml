@@ -13,6 +13,8 @@ tokio = {version="1", features=["rt-multi-thread","macros","fs","signal","io-uti
 tokio-util = { version="0.7", features=["io"] }
 mime_guess = "2"
 httpdate = "1"
+flate2 = {version="1",default-features=false,features=["zlib-rs"]}
+futures-util = "0.3"
 md5 = "0.8"
 hostname = "0.4"
 percent-encoding = "2"

@@ -1,0 +1,10 @@
+Return compact JSON only: {{"c":[{{"i":0,"f":"asr span","t":"likely correction","k":"term","r":"short reason","c":0.91,"q":["query"],"p":1}}]}}.
+Field meanings: i=segment_index, f=exact ASR short span, t=likely correction or empty, k=category, r=short risk reason, c=confidence, q=search queries, p=priority.
+Rules: only short spans; f and t must be <= 80 chars; r must be <= 80 chars; each q item must be <= 80 chars; do not include transcript context, timestamps, evidence, or long explanations in JSON; do not include ordinary filler words; prioritize recurring named entities, people, products, acronyms, terms, numbers, and cross-segment inconsistencies. Do not flag a valid acronym, abbreviation, shorthand, or spoken alias merely because it can be expanded to a full name; ASR correction must preserve what the speaker likely said. Do not output final patches in this step. Keep JSON minified; no markdown. {}
+
+Course title: {}
+Trusted metadata and user reference:
+{}
+
+Transcript lines:
+{}

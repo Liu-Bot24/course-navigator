@@ -1,0 +1,5 @@
+The JSON parser failed with: {} at line {}, column {}.
+Return a valid JSON object with top-level key "{}". Keep only complete recoverable items from the malformed payload.
+
+Malformed payload:
+{}

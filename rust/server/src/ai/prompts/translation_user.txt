@@ -1,0 +1,7 @@
+Title: {}
+Course summary: {}
+
+Context reference: These lines are one continuous subtitle slice from the same course. Keep terminology and pronoun references consistent across this slice; do not add facts not supported by the lines.
+
+Segments:
+{}

@@ -1,4 +1,5 @@
 //! Embeddable local service. Each instance owns its state, scheduler and listener.
+mod ai;
 mod auth;
 pub mod extractor;
 #[cfg(feature = "test-runner")]
@@ -497,29 +498,7 @@ async fn write(
     .await
 }
 async fn fetch_models(provider: String, url: String, key: String) -> Result<Response> {
-    let fail = |_| bad("Unable to fetch models: request failed");
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(fail)?;
-    let mut request = client.get(url);
-    if provider == "anthropic" {
-        request = request.header("anthropic-version", "2023-06-01");
-        if !key.is_empty() {
-            request = request.header("x-api-key", key);
-        }
-    } else if !key.is_empty() {
-        request = request.bearer_auth(key);
-    }
-    let response = request.send().await.map_err(fail)?;
-    if !response.status().is_success() {
-        return Err(bad(&format!(
-            "Unable to fetch models: {}",
-            response.status()
-        )));
-    }
-    let v = response.json::<V>().await.map_err(fail)?;
+    let v = ai::transport::models(provider, url, key).await?;
     let mut names = vec![];
     for row in v["data"]
         .as_array()

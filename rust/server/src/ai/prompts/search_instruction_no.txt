@@ -1,0 +1,1 @@
+q may be empty; include t only when local context or trusted reference strongly supports a likely correction.

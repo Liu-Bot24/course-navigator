@@ -1,0 +1,1 @@
+Translate the course/video title into natural {}. Preserve brand names, product names, and version markers. Return strict JSON only: {{"translated_title": string}}. Do not add explanations.
