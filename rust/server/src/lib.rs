@@ -1,1 +1,433 @@
+//! Embeddable local service. Each instance owns its state, scheduler and listener.
+mod files;
+mod guard;
 pub mod jobs;
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, MatchedPath, Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+    Json, Router,
+};
+use jobs::Jobs;
+use navigator_core::{
+    bad, cookies, courses,
+    library::{atomic, Library, Probe},
+    missing,
+    settings::Settings,
+    string, Error, Result,
+};
+use serde_json::{json, Value as V};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::net::TcpListener;
+
+pub struct Config {
+    pub workspace: PathBuf,
+    pub data: PathBuf,
+    pub env: Option<PathBuf>,
+    pub dist: Option<PathBuf>,
+    pub web_host: String,
+    pub web_port: u16,
+    pub probe: Option<Probe>,
+}
+#[derive(Clone)]
+pub struct Service {
+    lib: Arc<Mutex<Library>>,
+    settings: Arc<Mutex<Settings>>,
+    pub jobs: Jobs,
+    dist: Option<PathBuf>,
+    guard: guard::Guard,
+}
+impl Service {
+    pub fn open(c: Config) -> Result<Self> {
+        let lib = Library::open(&c.workspace, &c.data, c.probe)?;
+        let settings = Settings::load(c.env, c.data, Some(c.workspace), &lib.models)?;
+        Ok(Self {
+            lib: Arc::new(Mutex::new(lib)),
+            settings: Arc::new(Mutex::new(settings)),
+            jobs: Jobs::default(),
+            dist: c
+                .dist
+                .and_then(|p| p.canonicalize().ok())
+                .filter(|p| p.join("index.html").is_file()),
+            guard: guard::Guard::new(&c.web_host, c.web_port),
+        })
+    }
+    pub fn router(&self) -> Router {
+        let writes = Router::new()
+            .route("/api/import", post(write))
+            .route("/api/cookies/text", post(write))
+            .route(
+                "/api/items/{id}",
+                get(item).patch(write).delete(delete_item),
+            )
+            .route("/api/items/{id}/transcript", put(write))
+            .route("/api/library-state", get(read).put(write))
+            .route("/api/settings/model", get(read).put(write))
+            .route("/api/settings/asr-search", get(read).put(write))
+            .route("/api/settings/online-asr", get(read).put(write))
+            .route("/api/settings/asr-cache", get(read).put(write))
+            .route("/api/settings/models", post(write))
+            // FastAPI has no size ceiling on these JSON requests (including full share packages).
+            .layer(DefaultBodyLimit::disable());
+        let mut routes = Router::new()
+            .merge(writes)
+            .route(
+                "/api/health",
+                get(|| async { Json(json!({"ok":true,"name":"Course Navigator"})) }),
+            )
+            .route("/api/items", get(read))
+            .route("/api/library-summary", get(read))
+            .route("/api/library-errors", get(read))
+            .route("/api/library-errors/{id}", get(file))
+            .route("/api/items/{id}/video", get(file))
+            .route(
+                "/api/items/{id}/local-video",
+                axum::routing::delete(delete_item),
+            )
+            .route("/api/jobs/{id}", get(job))
+            .route("/api/jobs/{id}/cancel", post(job))
+            .route("/api/settings/asr-cache/cleanup", post(read))
+            .route("/api/asr-correction-jobs/{id}/result", get(deferred));
+        for route in [
+            "local-videos",
+            "local-video-paths",
+            "local-video-file-picker",
+            "preview",
+            "extract",
+            "extract-jobs",
+            "items/{id}/video-source",
+            "items/{id}/video-source-picker",
+            "items/{id}/workspace-video-picker",
+            "items/{id}/study",
+            "items/{id}/study-jobs",
+            "items/{id}/translation-jobs",
+            "items/{id}/download-jobs",
+            "items/{id}/asr-correction-jobs",
+            "items/{id}/download",
+            "items/{id}/playback-source",
+        ] {
+            routes = routes.route(&format!("/api/{route}"), post(deferred));
+        }
+        routes
+            .fallback(web)
+            .method_not_allowed_fallback(|| async {
+                failure(Error(405, json!("Method Not Allowed")))
+            })
+            .layer(middleware::from_fn_with_state(
+                self.guard.clone(),
+                guard::guard,
+            ))
+            .with_state(self.clone())
+    }
+    pub async fn serve(
+        &self,
+        listener: TcpListener,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        let jobs = self.jobs.clone();
+        let r = axum::serve(listener, self.router())
+            .with_graceful_shutdown(async move {
+                stop.await;
+                jobs.shutdown().await;
+            })
+            .await;
+        self.jobs.shutdown().await;
+        r
+    }
+}
+fn header<'a>(h: &'a HeaderMap, key: &str) -> &'a str {
+    h.get(key).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+fn failure(e: Error) -> Response {
+    (
+        StatusCode::from_u16(e.0).unwrap(),
+        Json(json!({"detail":e.1})),
+    )
+        .into_response()
+}
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|_| Err(Error(500, json!("Internal Server Error"))))
+}
+async fn reply(f: impl FnOnce() -> Result<V> + Send + 'static) -> Response {
+    blocking(move || f().map(|v| Json(v).into_response()))
+        .await
+        .unwrap_or_else(failure)
+}
+async fn deferred() -> Response {
+    failure(Error(
+        501,
+        json!("Not implemented in P4 (media and generation are scheduled for P5/P6)"),
+    ))
+}
+async fn job(State(s): State<Service>, Path(key): Path<String>, method: Method) -> Response {
+    let result = if method == Method::GET {
+        s.jobs.get(&key)
+    } else {
+        s.jobs.cancel(&key)
+    };
+    result
+        .map(|p| Json(p).into_response())
+        .unwrap_or_else(failure)
+}
+async fn read(State(s): State<Service>, path: MatchedPath) -> Response {
+    reply(move || {
+        let part = path.as_str().rsplit('/').next().unwrap();
+        match part {
+            "model" | "asr-search" | "online-asr" | "asr-cache" => {
+                Ok(s.settings.lock().unwrap().public(part))
+            }
+            "cleanup" => Ok(s.settings.lock().unwrap().cleanup()),
+            "library-errors" => Ok(json!(s.lib.lock().unwrap().errors)),
+            "library-state" => s.lib.lock().unwrap().state(),
+            _ => s.lib.lock().unwrap().list(part == "library-summary"),
+        }
+    })
+    .await
+}
+async fn item(State(s): State<Service>, Path(key): Path<String>) -> Response {
+    reply(move || {
+        let mut lib = s.lib.lock().unwrap();
+        let v = lib.get(&key)?;
+        Ok(courses::response(&v, &lib.root))
+    })
+    .await
+}
+async fn delete_item(
+    State(s): State<Service>,
+    Path(key): Path<String>,
+    route: MatchedPath,
+) -> Response {
+    reply(move || {
+        let mut lib = s.lib.lock().unwrap();
+        if route.as_str().ends_with("/local-video") {
+            let v = lib.get(&key)?;
+            let next = lib.detach(&v)?;
+            Ok(courses::response(&next, &lib.root))
+        } else {
+            let old = lib.delete(&key)?;
+            s.jobs.invalidate(&key, string(&old["instance_id"]));
+            Ok(json!({"deleted":true}))
+        }
+    })
+    .await
+}
+async fn file(
+    State(s): State<Service>,
+    Path(key): Path<String>,
+    route: MatchedPath,
+    h: HeaderMap,
+) -> Response {
+    let download = route.as_str().starts_with("/api/library-errors");
+    let name = download.then(|| key.clone());
+    let path = blocking(move || {
+        let mut lib = s.lib.lock().unwrap();
+        if download {
+            let p = lib.root.join("items").join(&key);
+            if !lib.errors.contains_key(&key) || p.is_symlink() {
+                return Err(missing("Unreadable course record not found"));
+            }
+            return Ok(p);
+        }
+        let v = lib
+            .get(&key)
+            .map_err(|_| missing("Local video not found"))?;
+        courses::video_path(&v, &lib.root).ok_or_else(|| {
+            missing(
+                if courses::external(&v) && v["local_video_path"].is_string() {
+                    "Linked video file is unavailable"
+                } else {
+                    "Local video not found"
+                },
+            )
+        })
+    })
+    .await;
+    match path {
+        Ok(p) => files::serve(&p, &h, name.as_deref())
+            .await
+            .unwrap_or_else(failure),
+        Err(e) => failure(e),
+    }
+}
+async fn web(State(s): State<Service>, method: Method, uri: Uri, h: HeaderMap) -> Response {
+    let err = || failure(missing("Not Found"));
+    let Some(root) = s.dist else { return err() };
+    let decoded = percent_encoding::percent_decode_str(uri.path()).decode_utf8_lossy();
+    if !matches!(method, Method::GET | Method::HEAD)
+        || decoded.starts_with("/api/")
+        || decoded == "/api"
+        || decoded.contains(['\\', ':', '\0'])
+        || decoded.split('/').any(|c| c == "..")
+    {
+        return err();
+    }
+    let mut p = root.join(decoded.trim_start_matches('/'));
+    if p.is_dir() {
+        p = p.join("index.html")
+    }
+    if !p.exists() && p.extension().is_none() {
+        p = root.join("index.html")
+    }
+    if !p.is_file() || !p.canonicalize().is_ok_and(|path| path.starts_with(&root)) {
+        return err();
+    }
+    files::serve(&p, &h, None).await.unwrap_or_else(failure)
+}
+fn decode(bytes: &Bytes, headers: &HeaderMap) -> Result<V> {
+    let content = header(headers, "content-type")
+        .split(';')
+        .next()
+        .unwrap()
+        .trim();
+    if !content.is_empty() && content != "application/json" && !content.ends_with("+json") {
+        return Ok(json!(String::from_utf8_lossy(bytes)));
+    }
+    if bytes.is_empty() {
+        return Ok(V::Null);
+    }
+    serde_json::from_slice(bytes).map_err(|e|{
+ let text=String::from_utf8_lossy(bytes);
+ let pos=text.split_inclusive('\n').take(e.line().saturating_sub(1)).map(|s|s.chars().count()).sum::<usize>()+e.column().saturating_sub(usize::from(!e.is_eof()));
+ let msg=if e.to_string().starts_with("key must")||text.trim_end().ends_with('{'){"Expecting property name enclosed in double quotes"}else{"Expecting value"};
+ Error(422,json!([{"type":"json_invalid","loc":["body",pos],"msg":"JSON decode error","input":{},"ctx":{"error":msg}}]))
+ })
+}
+async fn write(
+    State(s): State<Service>,
+    route: MatchedPath,
+    Path(params): Path<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
+    let model = match kind.as_str() {
+        "text" => "CookieTextRequest",
+        "import" => "CourseSharePackage",
+        "{id}" => "CourseItemUpdate",
+        "transcript" => "TranscriptUpdateRequest",
+        "library-state" => "LibraryState",
+        "model" => "ModelSettingsUpdate",
+        "models" => "ModelListRequest",
+        "asr-search" => "AsrSearchSettingsUpdate",
+        "online-asr" => "OnlineAsrSettingsUpdate",
+        "asr-cache" => "AsrCacheSettingsUpdate",
+        _ => unreachable!(),
+    };
+    let lib = s.lib.clone();
+    let parsed = blocking(move || {
+        let raw = decode(&body, &headers)?;
+        if raw.is_null() {
+            return Err(Error(
+                422,
+                json!([{"type":"missing","loc":["body"],"msg":"Field required","input":null}]),
+            ));
+        }
+        let req = lib.lock().unwrap().models.validate(model, &raw)?;
+        Ok((raw, req))
+    })
+    .await;
+    let (raw, req) = match parsed {
+        Ok(pair) => pair,
+        Err(e) => return failure(e),
+    };
+    if kind == "models" {
+        let args = s.settings.lock().unwrap().model_request(&req);
+        return match args {
+            Err(e) => failure(e),
+            Ok((provider, url, key)) => fetch_models(provider, url, key)
+                .await
+                .unwrap_or_else(failure),
+        };
+    }
+    reply(move || match kind.as_str() {
+        "text" => {
+            let normalized = cookies::normalize(string(&req["text"]))?;
+            let path = s
+                .lib
+                .lock()
+                .unwrap()
+                .data
+                .join("cookies/manual.cookies.txt");
+            atomic(&path, &normalized).map_err(|_| bad("无法保存 Cookie 文件"))?;
+            Ok(json!({"path":path}))
+        }
+        "import" => s.lib.lock().unwrap().import(&req),
+        "library-state" => s.lib.lock().unwrap().save_state(req),
+        "{id}" | "transcript" => {
+            let item = s.lib.lock().unwrap().get(&params["id"])?;
+            let updates = if kind == "transcript" {
+                courses::edit_transcript(&item, &req, &raw)?
+            } else {
+                courses::edit(&item, &req, &raw)?
+            };
+            let mut lib = s.lib.lock().unwrap();
+            let next = lib.update(&item, updates, None)?;
+            Ok(courses::response(&next, &lib.root))
+        }
+        _ => s.settings.lock().unwrap().update(&kind, req, &raw),
+    })
+    .await
+}
+async fn fetch_models(provider: String, url: String, key: String) -> Result<Response> {
+    let fail = |_| bad("Unable to fetch models: request failed");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(fail)?;
+    let mut request = client.get(url);
+    if provider == "anthropic" {
+        request = request.header("anthropic-version", "2023-06-01");
+        if !key.is_empty() {
+            request = request.header("x-api-key", key);
+        }
+    } else if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.map_err(fail)?;
+    if !response.status().is_success() {
+        return Err(bad(&format!(
+            "Unable to fetch models: {}",
+            response.status()
+        )));
+    }
+    let v = response.json::<V>().await.map_err(fail)?;
+    let mut names = vec![];
+    for row in v["data"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .or_else(|| v["models"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        let name = if let Some(name) = row.as_str() {
+            name
+        } else {
+            let id = string(&row["id"]);
+            let name = if id.is_empty() {
+                string(&row["name"])
+            } else {
+                id
+            }
+            .trim();
+            if name.is_empty() {
+                continue;
+            }
+            name
+        };
+        if !names.contains(&name) {
+            names.push(name)
+        }
+    }
+    names.sort_by_cached_key(|n| n.to_lowercase());
+    Ok(Json(json!({"models":names})).into_response())
+}

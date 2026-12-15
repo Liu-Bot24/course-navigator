@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
 // Both codecs use the nearest shortest round-trip mantissa. CPython switches
-// at -4/16 and pads negative exponents. Pydantic doesn't pad them.
+// at -4/16 and pads negative exponents. Pydantic uses -5/16 and doesn't pad exponents.
 fn float(n: f64, python: bool) -> String {
     let mut buf = ryu::Buffer::new();
     let s = buf.format_finite(n);
@@ -14,7 +14,7 @@ fn float(n: f64, python: bool) -> String {
         + m.trim_start_matches('-').split('.').next().unwrap().len() as i32
         - first as i32
         - 1;
-    if n != 0. && !(-4..16).contains(&exp) {
+    if n != 0. && !(if python { -4..16 } else { -5..16 }).contains(&exp) {
         let d = digits.trim_matches('0');
         let sign = if n.is_sign_negative() { "-" } else { "" };
         let frac = if d.len() > 1 {
@@ -165,6 +165,8 @@ mod tests {
     }
     #[test]
     fn edges() {
+        assert_eq!(dumps(&json!(1e-5), true), "0.00001");
+        assert_eq!(dumps(&json!(1e-6), true), "1e-6");
         assert_eq!(
             dumps(
                 &json!([

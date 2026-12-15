@@ -8,8 +8,6 @@ publish = false
 navigator-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
-uuid.workspace = true
-chrono.workspace = true
 axum = "0.8"
 tokio = {version="1", features=["rt-multi-thread","macros","fs","signal","io-util","time","net","sync"]}
 tokio-util = { version="0.7", features=["io"] }

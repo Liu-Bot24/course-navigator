@@ -9,13 +9,19 @@ use std::{
     sync::Arc,
     time::SystemTime,
 };
-use tempfile::NamedTempFile;
+
 use uuid::Uuid;
 
 pub fn atomic(path: &Path, text: &str) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let mut tmp = NamedTempFile::new_in(parent)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(
+            ".{}.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ))
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
     #[cfg(windows)]
     let text = text.replace('\n', "\r\n");
     tmp.write_all(text.as_bytes())?;
@@ -259,7 +265,11 @@ impl Library {
                     updates["local_video_path"] = json!(path);
                 }
             }
-            let path = video_path(v, &self.root);
+            let path = if external(v) {
+                None
+            } else {
+                video_path(v, &self.root)
+            };
             updates["video_source_type"] = json!(if external(v) {
                 "external"
             } else if local(v) || path.is_some() || updates["local_video_path"].is_string() {
