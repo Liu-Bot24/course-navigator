@@ -64,7 +64,7 @@ fn status_error(status: StatusCode, url: &str) -> Error {
         if matches!(code, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504) {
             503
         } else {
-            400
+            500
         },
         json!(msg),
     )
@@ -102,6 +102,11 @@ async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    let location_header = r
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let after = r
         .headers()
         .get("retry-after")
@@ -111,7 +116,17 @@ async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
     let bytes = r.bytes().await.map_err(network)?;
     if !status.is_success() {
         *retry = after;
-        return Err(status_error(status, &url));
+        let mut error = status_error(status, &url);
+        if status.is_redirection() {
+            if let Some(to) = location_header {
+                error.1 = json!(string(&error.1).replacen(
+                    "\n",
+                    &format!("\nRedirect location: '{to}'\n"),
+                    1
+                ));
+            }
+        }
+        return Err(error);
     }
     let mut buf = vec![];
     let raw = match encoding.as_str() {
@@ -184,10 +199,11 @@ fn parse(text: &str) -> std::result::Result<V, ParseError> {
         .ok_or(("Expecting value", 1, 1))?
         .map_err(|e| location(body, &e))?;
     if !closing(body[stream.byte_offset()..].trim_start()) {
+        let before = &body[..body.len() - body[stream.byte_offset()..].trim_start().len()];
         return Err((
             "Extra data",
-            1,
-            body[..stream.byte_offset()].chars().count() + 1,
+            before.matches('\n').count() + 1,
+            before.rsplit('\n').next().unwrap().chars().count() + 1,
         ));
     }
     Ok(value)
@@ -346,6 +362,16 @@ impl Provider {
         parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))
     }
 }
+
+pub(super) async fn search(url: &str, key: &str, body: V, token: &CancellationToken) -> Result<V> {
+    check(token)?;
+    let req = auth(client(30)?.post(url), false, key)
+        .header("content-type", "application/json")
+        .body(compact(&body));
+    let mut retry = None;
+    tokio::select! {biased;_=token.cancelled()=>Err(bad("AI task was cancelled")),v=send(req,&mut retry)=>v}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,13 +423,4 @@ mod tests {
         };
         assert!(p.text(V::Null, 60).await.is_err())
     }
-}
-
-pub(super) async fn search(url: &str, key: &str, body: V, token: &CancellationToken) -> Result<V> {
-    check(token)?;
-    let req = auth(client(30)?.post(url), false, key)
-        .header("content-type", "application/json")
-        .body(compact(&body));
-    let mut retry = None;
-    tokio::select! {biased;_=token.cancelled()=>Err(bad("AI task was cancelled")),v=send(req,&mut retry)=>v}
 }

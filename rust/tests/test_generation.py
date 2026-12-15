@@ -17,7 +17,7 @@ from course_navigator.library import CourseLibrary
 from course_navigator.models import CourseItem
 from test_diff import course, python_client
 
-CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive".split()
+CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer".split()
 
 
 def encode(value):
@@ -27,7 +27,7 @@ def encode(value):
 def seed(root, case):
     item = course()
     n = {"long": 100, "excerpt": 72, "clipped": 1, "gaps": 10, "adaptive": 6}.get(case, 3)
-    chinese = case in ("same", "zh")
+    chinese = case in ("same", "zh", "zh_reuse")
     text = "今天介绍课程" if chinese else "A course on Pyton"
     if case == "excerpt":
         text *= 16
@@ -56,6 +56,8 @@ def configure(client, base, case):
 def answer(case, system, user, first):
     if system.startswith("Create"):
         return "{oops" if case in ("invalid", "corrupt") else {"summary": "Course summary"}
+    if system.startswith("You repair malformed JSON for") and case == "translation_json":
+        return {"translated_transcript": [dict(start=i*60, end=(i+1)*60, text="修复译文") for i in range(3)]}
     if system.startswith("You repair malformed JSON for"):
         return "{oops" if case == "corrupt" else {"summary": "Repaired"}
     if system.startswith("Translate the course"):
@@ -70,6 +72,8 @@ def answer(case, system, user, first):
                  for a, b, t in lines]
         if case == "missing" and first:
             items.pop(1)
+        if case == "translation_json" and first:
+            return '{"translated_transcript":'
         return dict(translated_transcript=items)
     if system.startswith("Segment"):
         end = {"long": 6000, "gaps": 600}.get(case, 180)
@@ -89,7 +93,7 @@ def answer(case, system, user, first):
     if system.startswith("Write the interpretation"):
         return dict(detailed_notes="解读")
     if system.startswith("Write the high"):
-        return dict(high_fidelity_text="详解")
+        return dict(high_fidelity_text=[] if case == "invalid_layer" else "详解")
     if system.startswith("Build"):
         return {"outline": [dict(id="block-1", start=1, end=2, title="标题", summary="小结")]}
     if system.startswith("You are an ASR candidate") or system.startswith("You repair malformed JSON."):
@@ -123,7 +127,24 @@ class Tape:
         key = dict(path=path, headers={k.lower(): v for k, v in headers.items() if k.lower() != "host"},
                    body=wire.decode())
         if self.recording is not None:
+            # Serial calls must arrive in order. Only chunk and block workers
+            # may exchange positions, within their respective phases.
+            def phase(req):
+                body = json.loads(req["body"])
+                if "messages" not in body:
+                    return None
+                prompt = body.get("system") or body["messages"][0]["content"]
+                if prompt.startswith("Translate video"):
+                    return "chunks"
+                if prompt.startswith(("Extract", "Translate only", "Write the")):
+                    return "blocks"
+                return None
+            parallel = phase(key)
             for i, row in enumerate(self.pending):
+                if i and (not parallel or phase(row["request"]) != parallel):
+                    break
+                if not i and parallel and phase(row["request"]) != parallel:
+                    break
                 if row["request"] == key:
                     self.seen.append(self.pending.pop(i))
                     return row
@@ -133,7 +154,8 @@ class Tape:
             return dict(status=400, response="{}")
         if path.endswith("/search"):
             row = dict(request=key, response=encode(dict(results=[dict(title="Language", link="local",
-                                                                      content="Python")])), status=200)
+                                                                      content="Python")])), status=503 if self.case == "search_error" else 200,
+                       hold=self.case == "search_cancel")
             self.seen.append(row)
             return row
         system = data.get("system") or data["messages"][0]["content"]
@@ -152,6 +174,7 @@ class Tape:
         hold = self.case in ("cancel", "changed") and system.startswith("Segment")
         if self.case == "adaptive" and system.startswith("Write the interpretation") and count == 0:
             status = 503
+        hold |= self.case == "asr_changed" and system.startswith("You are an ASR correction")
         row = dict(request=key, status=status, response=encode(response), hold=hold,
                    slow=self.case == "timeout" and system.startswith("Create") and not count)
         self.seen.append(row)
@@ -198,7 +221,7 @@ def run(client, case, tape, file):
     level = case if case in ("fast", "standard", "detailed", "faithful") else "standard"
     lang = "en" if case == "zh" else "zh-CN"
     endpoint = "translation-jobs" if case in ("echo", "missing", "same") else "study-jobs"
-    asr = case in ("asr", "firecrawl", "tavily", "asr_repair")
+    asr = case in ("asr", "firecrawl", "tavily", "asr_repair", "asr_changed", "search_cancel", "search_error")
     if asr:
         endpoint = "asr-correction-jobs"
     if case in ("layers", "cache"):
@@ -209,8 +232,8 @@ def run(client, case, tape, file):
         body = dict(output_language=lang, detail_level=level, section=section)
         if asr:
             body = dict(user_context="  Test reference ", output_language=lang)
-            if case in ("firecrawl", "tavily"):
-                body["search"] = dict(enabled=True, provider=case, result_limit=3)
+            if case in ("firecrawl", "tavily", "search_cancel", "search_error"):
+                body["search"] = dict(enabled=True, provider="tavily" if case == "tavily" else "firecrawl", result_limit=3)
         result = client.post("/api/items/a/" + endpoint, json=body)
         assert not tape.errors, tape.errors[0] if tape.errors else ""
         assert result.is_success, result.text[:400]
@@ -218,6 +241,13 @@ def run(client, case, tape, file):
             assert result.json()["learning_complete"]
             continue
         job = "/api/jobs/" + result.json()["job_id"]
+        if case in ("search_cancel", "asr_changed"):
+            assert tape.arrived.wait(6), tape.errors[:1]
+            if case == "search_cancel":
+                assert client.post(job + "/cancel").is_success
+            else:
+                assert client.patch("/api/items/a", json=dict(title="Changed")).is_success
+            tape.release.set()
         if case in ("cancel", "changed"):
             assert tape.arrived.wait(6), tape.errors[:1]
             assert not json.loads(file.read_bytes())["study"]
@@ -235,10 +265,13 @@ def run(client, case, tape, file):
                 break
             time.sleep(.015)
         assert not tape.errors, tape.errors[:1]
-        expect = {"cancel": "cancelled", "changed": "failed", "corrupt": "failed"}.get(case, "succeeded")
+        expect = {"invalid_layer": "failed", "search_error": "failed", "search_cancel": "cancelled", "asr_changed": "failed", "cancel": "cancelled", "changed": "failed", "corrupt": "failed"}.get(case, "succeeded")
         assert result["status"] == expect, result
         if expect != "succeeded":
             assert not client.get("/api/items/a").json()["study"]
+    if asr and expect != "succeeded":
+        assert client.get("/api/asr-correction-jobs/" + result["job_id"] + "/result").status_code == 404
+        return json.loads(file.read_bytes())
     if asr:
         result = client.get("/api/asr-correction-jobs/" + result["job_id"] + "/result").json()
         assert result["suggestions"][0]["corrected_text"] == "Python"
@@ -269,15 +302,25 @@ def test_record_replay(case, tmp_path, rust_client, monkeypatch):
                 search_port=int(base.split(":")[-1]))), encoding="utf8")
             client = python_client(root) if side == "python" else rust_client(root, fake=directory)
             configure(client, base, case)
-            if case in ("firecrawl", "tavily"):
-                config = {case: dict(base_url=base, api_key="synthetic")}
+            if case in ("firecrawl", "tavily", "search_cancel", "search_error"):
+                config = {"tavily" if case == "tavily" else "firecrawl": dict(base_url=base, api_key="synthetic")}
                 assert client.put("/api/settings/asr-search", json=config).is_success
             disk = run(client, case, tape, root / "items/a.json")
         if side == "python":
             path = tmp_path / "tape.json"
             path.write_text(encode(tape.seen), encoding="utf8")
             recording = json.loads(path.read_bytes())
-            assert recording or case == "same"
+            assert bool(recording) == (case != "same")
+            if case in ("timeout", "adaptive", "retry", "search_error"):
+                assert [r["status"] for r in recording if r["status"] != 200] == {
+                    "timeout": [], "adaptive": [503], "retry": [429, 503], "search_error": [503]}[case]
+            if case == "timeout":
+                assert recording[0]["slow"] and recording[0]["request"] == recording[1]["request"]
+            if case == "adaptive":
+                assert len([r for r in recording if "Write the high-fidelity" in r["request"]["body"]]) == 2
+            if case in ("excerpt", "clipped"):
+                assert "Transcript excerpt" in recording[0]["request"]["body"]
+                assert ("cut to fit" in recording[0]["request"]["body"]) == (case == "clipped")
             expected = disk
             if output := os.getenv("CN_RECORD_DIR"):
                 Path(output, case + ".json.gz").write_bytes(gzip.compress(path.read_bytes(), mtime=0))
@@ -285,3 +328,4 @@ def test_record_replay(case, tmp_path, rust_client, monkeypatch):
             assert not tape.errors, tape.errors[:1]
             assert not tape.pending, len(tape.pending)
             assert disk == expected
+            assert (root / "items/a.json").read_bytes() == (tmp_path / "python/items/a.json").read_bytes()

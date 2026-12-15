@@ -24,6 +24,21 @@ pub fn duration(_: &Path) -> Option<f64> {
     runner()?.values["duration"].as_f64()
 }
 impl Fake {
+    pub(crate) fn observe_write(&self, id: &str) {
+        if self.values["observe_write"] == true {
+            use std::io::Write;
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(self.root.join("writes"))
+                    .unwrap(),
+                "{id}"
+            )
+            .unwrap()
+        }
+    }
+
     fn record(&self, key: &str, v: V) {
         fs::write(self.root.join(key), v.to_string()).unwrap()
     }

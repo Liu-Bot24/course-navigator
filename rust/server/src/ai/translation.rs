@@ -458,6 +458,12 @@ impl Run<'_> {
                 s[k] = old[k].clone()
             }
         }
+        #[cfg(feature = "test-runner")]
+        if let Some(port) = fixture::port() {
+            let result = self.callback(port, "translation", &mut s).await?;
+            s["translated_transcript"] = result;
+            return self.complete_translation(s);
+        }
         if self.same() {
             self.publish(&s)?;
             self.partial(&mut s, self.lines())?
@@ -476,10 +482,21 @@ impl Run<'_> {
             }
             self.translate(&p, &summary, &[], &mut s).await?;
         }
+        self.complete_translation(s)
+    }
+    fn complete_translation(&self, mut s: V) -> Result<V> {
+        let old = &self.item["study"];
         if self.lines().is_empty()
+            || rows(&s["translated_transcript"]).len() != self.lines().len()
             || rows(&s["translated_transcript"])
                 .iter()
-                .any(|x| string(&x["text"]).trim().is_empty())
+                .zip(self.lines())
+                .any(|(x, y)| {
+                    string(&x["text"]).trim().is_empty()
+                        || ["start", "end"]
+                            .iter()
+                            .any(|k| (num(&x[*k]) - num(&y[*k])).abs() > 0.4)
+                })
         {
             return Err(bad("字幕翻译结果不完整，请重试。"));
         }

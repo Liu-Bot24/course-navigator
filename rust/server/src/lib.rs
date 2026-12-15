@@ -468,7 +468,13 @@ async fn write(
         return ai::handle(s, &params["id"], &kind, req)
             .await
             .map(|v| Json(v).into_response())
-            .unwrap_or_else(failure);
+            .unwrap_or_else(|e| {
+                if kind == "study" && matches!(e.0, 500 | 503) {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+                } else {
+                    failure(e)
+                }
+            });
     }
     if matches!(model, "ExtractRequest" | "DownloadRequest") {
         return media::handle(s, &kind, params.get("id").map_or("", String::as_str), req)

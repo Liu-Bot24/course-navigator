@@ -1,0 +1,366 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+fn service(dir: &tempfile::TempDir) -> Service {
+    Service::open(Config {
+        workspace: dir.path().join("workspace"),
+        data: dir.path().join("data"),
+        env: None,
+        dist: None,
+        web_host: "127.0.0.1".into(),
+        web_port: 15173,
+        probe: None,
+    })
+    .unwrap()
+}
+fn task<'s>(s: &'s Service, base: &str) -> Run<'s> {
+    let item = json!({"id":"a","title":"Course","transcript_language":"en","transcript":[{"start":0.,"end":60.,"text":"One line."}],"metadata":{"uploader":"Teacher"}});
+    let profile = |name: &str| json!({"id":name,"model":name,"base_url":base,"api_key":"synthetic","provider_type":"openai"});
+    let model = json!({"profiles":[profile("learn"),profile("main"),profile("translate")],"learning_model_id":"learn","global_model_id":"main","translation_model_id":"translate"});
+    Run {
+        service: s,
+        req: json!({"section":"all","output_language":"zh-CN","detail_level":"faithful"}),
+        model,
+        ctx: None,
+        token: Default::default(),
+        fingerprint: study_input(&item),
+        item: Arc::new(item),
+    }
+}
+
+#[test]
+fn legacy_evidence() {
+    for title in ["Lesson", "旧名\nLesson"] {
+        for translated in [V::Null, json!("课程")] {
+            for output in ["en", "zh-CN"] {
+                let mut placeholders = vec![format!("No transcript is available for {title} yet.")];
+                for suffix in [
+                    "已更新标题译文。",
+                    "正在翻译字幕...",
+                    "已生成字幕译文。",
+                    "暂时没有可用字幕。",
+                ] {
+                    placeholders.push(format!("{title} {suffix}"))
+                }
+                for summary in placeholders.iter().map(String::as_str).chain([
+                    "",
+                    "为什么需要复习？",
+                    "Lesson已更新标题译文。",
+                ]) {
+                    for guide in GUIDE.into_iter().map(Some).chain([None]) {
+                        let mut s = empty_study(summary);
+                        s["translated_title"] = translated.clone();
+                        s["translated_transcript"] = json!([{"text":"translated"}]);
+                        if let Some(k) = guide {
+                            s[k] = json!(["entry"])
+                        }
+                        assert_eq!(
+                            usable(&s, output, "new"),
+                            guide.is_some()
+                                || !summary.is_empty()
+                                    && !placeholders.iter().any(|x| x == summary)
+                        );
+                        assert!(!cached(&s, output, "new"))
+                    }
+                }
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn refusal_matrix() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir);
+    for blank in [true, false] {
+        for out in ["en", "zh-CN"] {
+            for section in ["all", "guide", "outline", "detailed", "high"] {
+                let mut r = task(&s, "");
+                r.model = V::Null;
+                let item = Arc::make_mut(&mut r.item);
+                item["study"] = empty_study("Existing guide");
+                if blank {
+                    item["transcript"] = json!([])
+                }
+                let old = r.item.clone();
+                r.req["output_language"] = json!(out);
+                r.req["section"] = json!(section);
+                let e = r.study().await.unwrap_err();
+                assert!(string(&e.1).contains(if blank {
+                    "没有字幕"
+                } else {
+                    "学习模型"
+                }));
+                assert_eq!(old, r.item)
+            }
+        }
+    }
+}
+#[test]
+fn context_sampling() {
+    for count in [1, 9, 61] {
+        for width in [3, 120] {
+            for window in [2048, 64000] {
+                let lines=(0..count).map(|i|json!({"start":i,"end":i+1,"text":format!("Line {i} {}","课".repeat(width))})).collect::<Vec<_>>();
+                let text = translation::whole(&lines, window, "");
+                let (header, data) = text.split_once('\n').unwrap();
+                let step: usize = if header == "Full transcript:" {
+                    1
+                } else {
+                    header
+                        .split("every ")
+                        .nth(1)
+                        .unwrap()
+                        .split(';')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                };
+                assert_eq!(
+                    data,
+                    translation::lines(&lines)
+                        .into_iter()
+                        .step_by(step)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn mixed_jobs_share_two_slots() {
+    let jobs = Jobs::default();
+    let mut ids = vec![];
+    for (i, kind) in [Kind::Study, Kind::Translation, Kind::Correction]
+        .into_iter()
+        .enumerate()
+    {
+        let p = jobs
+            .submit(kind, &i.to_string(), "x", |ctx| async move {
+                ctx.token.cancelled().await;
+                Ok(())
+            })
+            .unwrap();
+        ids.push(p.job_id)
+    }
+    assert_eq!(jobs.get(&ids[1]).unwrap().status, "running");
+    assert_eq!(jobs.get(&ids[2]).unwrap().status, "queued");
+    jobs.cancel(&ids[0]).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while jobs.get(&ids[2]).unwrap().status != "running" {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    jobs.shutdown().await
+}
+
+async fn local(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let h = tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+    (base, h)
+}
+fn reply_json(v: V) -> Json<V> {
+    Json(json!({"choices":[{"message":{"content":compact(&v)}}]}))
+}
+#[tokio::test]
+async fn full_generation_and_section_reuse() {
+    let calls = Arc::new(Mutex::new(vec![]));
+    let log = calls.clone();
+    let handler = move |Json(v): Json<V>| async move {
+        let system = string(&v["messages"][0]["content"]);
+        let user = string(&v["messages"][1]["content"]);
+        let result = if system.starts_with("Create") {
+            assert!(user.contains("Teacher"));
+            json!({"summary":"Lesson"})
+        } else if system.starts_with("Translate the") {
+            json!({"translated_title":"译名"})
+        } else if system.starts_with("Output") {
+            json!({"beginner_focus":"重点","experienced_guidance":["进阶"]})
+        } else if system.starts_with("Translate video") {
+            json!({"translated_transcript":[{"start":10,"end":15,"text":"译文"}]})
+        } else if system.starts_with("Segment") {
+            json!({"blocks":[{"start":0,"end":60}]})
+        } else if system.starts_with("Extract") {
+            json!({"title":"RAG","summary":"Test","key_points":[{"text":"Key"}]})
+        } else if system.starts_with("Translate only") {
+            json!({"title":"课程","summary":"摘要","key_points":["重点"]})
+        } else if system.starts_with("Write the interpretation") {
+            json!({"detailed_notes":"解读"})
+        } else if system.starts_with("Write the high") {
+            assert!(user.contains("课程"));
+            json!({"high_fidelity_text":"详解"})
+        } else {
+            assert!(system.starts_with("Build"));
+            json!({"outline":[]})
+        };
+        log.lock()
+            .unwrap()
+            .push((string(&v["model"]).to_owned(), system.to_owned()));
+        reply_json(result)
+    };
+    let (base, h) = local(Router::new().route("/chat/completions", post(handler))).await;
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let mut r = task(&s, &base);
+    let study = r.study().await.unwrap();
+    assert_eq!(study["one_line"], "这门课程围绕「Course」展开。");
+    assert_eq!(study["translated_transcript"][0]["start"], 0.);
+    assert_eq!(study["beginner_focus"], json!(["重点"]));
+    assert_eq!(study["experienced_guidance"], json!(["进阶"]));
+    assert_eq!(study["detailed_notes"], "00:00-01:00 课程\n解读");
+    assert_eq!(study["high_fidelity_text"], "[00:00-01:00] 课程\n详解");
+    assert_eq!(study["outline"][0]["children"][0]["title"], "重点");
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(x, _)| x.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "main",
+            "translate",
+            "main",
+            "translate",
+            "main",
+            "learn",
+            "learn",
+            "learn",
+            "learn",
+            "main"
+        ]
+    );
+    Arc::make_mut(&mut r.item)["study"] = study.clone();
+    for section in ["guide", "outline", "high", "detailed"] {
+        calls.lock().unwrap().clear();
+        r.req["section"] = json!(section);
+        let next = r.study().await.unwrap();
+        assert_eq!(next["time_map"], study["time_map"]);
+        assert_eq!(calls.lock().unwrap().len(), 1)
+    }
+    calls.lock().unwrap().clear();
+    r.req["section"] = json!("all");
+    r.study().await.unwrap();
+    assert!(!calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, s)| s.starts_with("Create") || s.starts_with("Translate video")));
+    Arc::make_mut(&mut r.item)["study"]["translated_transcript"][0]["text"] = json!("");
+    r.study().await.unwrap();
+    assert!(calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, s)| s.starts_with("Translate video")));
+    h.abort()
+}
+
+#[tokio::test]
+async fn learning_workers_keep_in_flight_successes() {
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let one = Arc::new(AtomicUsize::new(0));
+    let other = Arc::new(AtomicUsize::new(0));
+    let (a, b, c, d) = (live.clone(), peak.clone(), one.clone(), other.clone());
+    let handler = move |Json(v): Json<V>| {
+        let (live, peak, one, other) = (a.clone(), b.clone(), c.clone(), d.clone());
+        async move {
+            let user = string(&v["messages"][1]["content"]);
+            peak.fetch_max(live.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let fail = if user.contains("Block index: 1\n") {
+                one.fetch_add(1, Ordering::SeqCst) < 3
+            } else {
+                other.fetch_add(1, Ordering::SeqCst);
+                false
+            };
+            tokio::time::sleep(Duration::from_millis(if fail { 5 } else { 150 })).await;
+            live.fetch_sub(1, Ordering::SeqCst);
+            if fail {
+                (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]).into_response()
+            } else {
+                reply_json(json!({"detailed_notes":"ok"})).into_response()
+            }
+        }
+    };
+    let (base, h) = local(Router::new().route("/chat/completions", post(handler))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir);
+    let r = task(&s, &base);
+    let ranges =
+        vec![json!({"start":0.,"end":60.,"title":"Block","summary":"x","priority":"skim"}); 3];
+    let blocks = r
+        .blocks(
+            &r.provider(&["learning"]).unwrap(),
+            "context",
+            r.lines(),
+            &ranges,
+            "detailed",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(peak.load(Ordering::SeqCst), 3);
+    assert_eq!(one.load(Ordering::SeqCst), 4);
+    assert_eq!(other.load(Ordering::SeqCst), 2);
+    assert_eq!(blocks.len(), 3);
+    h.abort()
+}
+#[tokio::test]
+async fn cancel_pending_model_and_search() {
+    for search in [false, true] {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let arrived = notify.clone();
+        let handler = move || {
+            let arrived = arrived.clone();
+            async move {
+                arrived.notify_one();
+                std::future::pending::<String>().await
+            }
+        };
+        let (base, h) = local(Router::new().fallback(handler)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(&dir);
+        let r = task(&s, &base);
+        let token = r.token.clone();
+        let trigger = async {
+            notify.notified().await;
+            token.cancel()
+        };
+        let work = async {
+            if search {
+                transport::search(&base, "", json!({}), &r.token).await
+            } else {
+                r.translation().await
+            }
+        };
+        let (_, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(trigger, work)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        h.abort();
+    }
+}
+#[test]
+fn provenance() {
+    let mut s = empty_study("视频 已更新标题译文。");
+    assert!(!usable(&s, "en", "a"));
+    s["one_line"] = json!("A real summary");
+    assert!(usable(&s, "en", "a"));
+    assert!(!cached(&s, "en", "a"));
+    s["generation_version"] = json!(3);
+    s["input_fingerprint"] = json!("a");
+    s["output_language"] = json!("en");
+    assert!(!usable(&s, "en", "a"));
+    s["learning_complete"] = json!(true);
+    assert!(usable(&s, "en", "a"));
+    assert!(!usable(&s, "en", "b"));
+    assert!(!usable(&s, "ja", "a"))
+}

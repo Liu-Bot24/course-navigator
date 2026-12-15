@@ -113,7 +113,17 @@ def scenario(name, params, runner, spies):
     if case == "HlsRunner":
         meta["hls_manifest_url"] = spies["manifest"]
         fake["manifest"] = True
+    if case == "Changing":
+        field = params["field"]
+        fake["sequence"] = [{}, {field: "Teacher B" if field == "uploader" else "https://cdn.example.com/new.m3u8"}]
+    if case == "EnglishVideo":
+        meta.update(language="en")
+    if case == "ChineseTrack":
+        meta.update(language="en", subtitles=["zh-CN"])
+        fake["lines"] = [dict(start=0, end=3, text="这是所选中文字幕。")]
     if case == "TrackRunner":
+        if "text" in params:
+            fake["lines"] = [dict(start=0, end=4, text=params["text"])]
         meta.update(extractor="bilibili", subtitles=[params["track"]])
     return fake
 
@@ -124,6 +134,8 @@ def attach(client, directory, runner, spies, name):
 
     def capture(response):
         with lock:
+            if "partial_generation_writes" in name and (directory / "writes").exists():
+                spies["write_log"]()[:] = (directory / "writes").read_text().splitlines()
             for key in ("fetch", "asr", "picker", "subtitle"):
                 path = directory / key
                 if key in observed or not path.exists():

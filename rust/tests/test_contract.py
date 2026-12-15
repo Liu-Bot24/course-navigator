@@ -3,6 +3,8 @@ import functools
 import json
 import sys
 import runner_fixture
+import generation_fixture
+import test_track_languages
 import test_identity_races
 import test_interaction_regressions
 import test_source_and_queue_regressions
@@ -29,9 +31,10 @@ def backend(request, monkeypatch):
     name = request.node.originalname
     modules = (test_app, test_source_invalidation, test_data_integrity, test_malformed_urls,
                test_identity_races, test_interaction_regressions, test_source_and_queue_regressions,
-               test_source_provenance)
+               test_source_provenance, test_track_languages)
+    generation = name in GENERATION or name == "test_caching_text_work"
     for module in modules:
-        if hasattr(module, "Event"):
+        if not generation and hasattr(module, "Event"):
             monkeypatch.setattr(module, "Event", lambda: runner_fixture.Barrier(directory))
 
     def make_client(tmp_path, runner=None, env_path=None, settings=None, workspace_dir=None,
@@ -39,6 +42,8 @@ def backend(request, monkeypatch):
         # The old tests keep callback observations in local lists and dicts.
         spies = sys._getframe(1).f_locals.copy()
         values = runner_fixture.scenario(name, request.node.callspec.params, runner, spies)
+        if generation:
+            generation_fixture.setup(request, name, values)
         (directory / "scenario.json").write_text(json.dumps(values), encoding="utf8")
         tmp_path.mkdir(parents=True, exist_ok=True)
         workspace = workspace_dir or (settings and settings.workspace_dir) or tmp_path
@@ -48,6 +53,10 @@ def backend(request, monkeypatch):
         client = start(workspace, fake=directory, data=tmp_path, env_path=env_path, dist=web_dist_dir,
                        host=settings.web_host if settings else "127.0.0.1",
                        port=settings.web_port if settings else 15173)
+        if "partial_generation_writes" in name:
+            # The test allocates its write spy after creating the client.
+            frame = sys._getframe(1)
+            spies["write_log"] = lambda: frame.f_locals["writes"]
         runner_fixture.attach(client, directory, runner, spies, name)
         return client
 
@@ -62,9 +71,14 @@ def backend(request, monkeypatch):
         monkeypatch.setattr(module, "TestClient", from_options)
 
 
-def collect(module, names):
+GENERATION = set()
+
+
+def collect(module, names, *, generation=False):
     for suffix in names.split():
         name = "test_" + suffix
+        if generation:
+            GENERATION.add(name)
         original = getattr(module, name)
 
         @pytest.mark.usefixtures("backend")
@@ -318,7 +332,7 @@ def test_detach_record_write_failure(tmp_path, monkeypatch):
 @pytest.mark.parametrize("request_language", ["en", "auto"])
 @pytest.mark.parametrize("track_language", ["en", "zh", None])
 def test_hls_language_before_translation(tmp_path, monkeypatch, request_language, track_language):
-    """Run the P5 portion of the HLS + translation regression with a loopback origin."""
+    """HLS track provenance and translation with a loopback origin."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
     from types import SimpleNamespace
@@ -354,6 +368,10 @@ def test_hls_language_before_translation(tmp_path, monkeypatch, request_language
             assert response.status_code == 200
             assert response.json()["transcript_language"] == track_language
             assert response.json()["transcript"][0]["text"] == "A sentence"
+            from test_data_integrity import terminal
+            item = response.json()
+            job = client.post(f"/api/items/{item['id']}/translation-jobs", json={"output_language": "en"}).json()
+            assert terminal(client, job["job_id"])["status"] == ("succeeded" if track_language == "en" else "failed")
         finally:
             server.shutdown()
             thread.join()
@@ -370,3 +388,118 @@ def test_platform_language_before_translation(tmp_path, track, tag):
     result = client.post("/api/extract", json={"url": "https://www.bilibili.com/video/BVfixture"}).json()
     assert result["transcript_language"] == tag
     assert client.get("/api/items/" + result["id"]).json()["transcript_language"] == tag
+
+collect(test_app, """
+course_translated_title_can_be_edited_and_cleared_with_title_change
+generate_study_route_updates_item
+generate_study_without_a_model_says_why_and_keeps_the_material
+generate_study_route_passes_saved_metadata_to_ai
+generate_study_route_uses_request_detail_level
+study_job_passes_saved_metadata_to_ai
+study_job_uses_request_detail_level
+running_study_job_passes_cancel_signal_to_ai
+generate_study_route_accepts_chinese_output_language
+study_job_generates_in_background
+study_job_saves_partial_study_sections_before_completion
+study_job_partial_study_preserves_existing_time_map_until_new_ranges
+study_job_section_failure_marks_failed_and_keeps_existing_study
+study_job_full_provider_failure_marks_failed_and_keeps_existing_study
+study_job_full_failure_restores_existing_study_after_partial_save
+running_study_job_can_be_cancelled_and_restores_existing_study
+queued_study_job_can_be_cancelled_before_it_runs
+study_jobs_for_same_course_run_serially_without_old_failure_overwriting_new_success
+translation_job_writes_translated_transcript
+running_translation_job_can_be_cancelled_before_saving_translation
+running_translation_job_passes_cancel_signal_to_ai
+transcript_update_saves_corrected_source_and_clears_cached_translation
+study_generation_uses_saved_corrected_transcript
+asr_correction_job_uses_selected_profile_and_exposes_suggestions
+running_asr_correction_job_can_be_cancelled_before_storing_result
+running_asr_correction_job_passes_cancel_signal_to_ai
+asr_correction_job_uses_saved_search_credentials
+model_list_endpoint_uses_saved_profile_key
+model_list_endpoint_adds_v1_for_anthropic_base
+model_list_endpoint_adds_v1_for_anthropic_path_prefix
+""", generation=True)
+
+collect(test_data_integrity, """
+study_does_not_overwrite_edits_made_while_model_runs
+model_list_does_not_send_stored_key_to_another_service
+completed_jobs_are_bounded_but_running_jobs_are_kept
+full_queue_rejects_new_work_without_interrupting_active_job
+partial_generation_writes_course_only_at_final_commit
+""", generation=True)
+
+collect(test_interaction_regressions, """
+generation_and_cache_use_same_metadata_inputs
+""", generation=True)
+
+collect(test_identity_races, """
+profile_edit_and_generation_share_endpoint_rules
+""", generation=True)
+
+collect(test_source_and_queue_regressions, """
+invalid_asr_does_not_consume_queue_capacity
+asr_cancel_before_final_publication_prevents_result
+unknown_language_model_confirmed_echo_is_kept_by_api
+known_matching_source_is_not_hidden_from_api
+failed_translation_cannot_be_filled_with_source_as_success
+""", generation=True)
+
+collect(test_source_provenance, """
+manual_subtitle_replacement_does_not_inherit_video_language
+subtitle_edit_keeps_known_track_language
+selected_subtitle_track_language_takes_precedence_over_video_language
+explicit_language_on_manual_subtitles_allows_same_language_reuse
+""", generation=True)
+
+collect(test_track_languages, """
+platform_ai_track_language_survives_extraction
+echo_completion_respects_language_evidence
+previously_saved_ai_track_language_is_compatible
+""", generation=True)
+
+@pytest.mark.usefixtures("backend")
+@pytest.mark.parametrize("task", ["study", "translation"])
+def test_caching_text_work(tmp_path, monkeypatch, task):
+    test_interaction_regressions.test_caching_same_video_does_not_invalidate_text_work(
+        tmp_path, monkeypatch, task)
+
+
+@pytest.mark.usefixtures("backend")
+def test_model_settings_default_env_path_does_not_follow_process_cwd(tmp_path, monkeypatch):
+    """Both hosts point at a fixed, synthetic configuration outside the changed cwd."""
+    import course_navigator.app as app
+
+    config = tmp_path / "host" / ".env"
+    config.parent.mkdir()
+    monkeypatch.setattr(app, "default_env_path", lambda: config)
+    if (tmp_path / ".runner").exists():
+        monkeypatch.setattr(test_app, "create_app", lambda **options: options)
+        monkeypatch.setattr(test_app, "TestClient", lambda options, **_: test_app.make_client(
+            options["data_dir"], settings=options["settings"], workspace_dir=options["workspace_dir"],
+            env_path=config))
+    test_app.test_model_settings_default_env_path_does_not_follow_process_cwd(tmp_path, monkeypatch)
+
+
+@pytest.mark.usefixtures("backend")
+def test_failed_settings_write_keeps_memory_and_disk_unchanged(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    if not (tmp_path / ".runner").exists():
+        return test_data_integrity.test_failed_settings_write_keeps_memory_and_disk_unchanged(tmp_path, monkeypatch)
+    config = tmp_path / "settings.env"
+    config.write_text("UNCHANGED=yes\n", encoding="utf8")
+    client = test_app.make_client(tmp_path, env_path=config)
+    before = client.get("/api/settings/asr-cache").json()
+    target = config if os.name == "nt" else config.parent
+    mode = target.stat().st_mode
+    target.chmod(stat.S_IREAD if os.name == "nt" else 0o555)
+    try:
+        result = client.put("/api/settings/asr-cache", json={"auto_cleanup_enabled": False})
+        assert result.status_code >= 400
+    finally:
+        target.chmod(mode)
+    assert client.get("/api/settings/asr-cache").json() == before
+    assert config.read_text(encoding="utf8") == "UNCHANGED=yes\n"

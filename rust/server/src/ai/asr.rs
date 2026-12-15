@@ -79,7 +79,7 @@ pub(super) fn truncate(s: &str, limit: usize) -> String {
         s.into()
     }
 }
-fn context(item: &V) -> V {
+pub(super) fn context(item: &V) -> V {
     let m = &item["metadata"];
     let mut v = json!({});
     for k in [
@@ -447,9 +447,16 @@ impl Run<'_> {
         let p = Provider::find(&self.model, string(&self.req["model_id"]), &self.token)
             .ok_or_else(|| bad("请先为 ASR 校正配置可用模型"))?;
         let search = self.req["search"]["enabled"] == true;
-        let suggestions = self
-            .suggestions(&p, rows(&self.req["transcript"]), search)
-            .await?;
+        let generate = || self.suggestions(&p, rows(&self.req["transcript"]), search);
+        #[cfg(not(feature = "test-runner"))]
+        let suggestions = generate().await?;
+        #[cfg(feature = "test-runner")]
+        let suggestions = if let Some(port) = fixture::port() {
+            let out = self.callback(port, "correction", &mut V::Null).await?;
+            rows(&out).to_vec()
+        } else {
+            generate().await?
+        };
         self.progress(96, "finalizing", "正在整理校正建议和置信度")?;
         let ctx = self.ctx.as_ref().unwrap();
         let id = string(&self.item["id"]);

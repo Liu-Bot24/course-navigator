@@ -28,6 +28,8 @@ fn check(token: &CancellationToken) -> Result<()> {
 
 mod asr;
 mod blocks;
+#[cfg(feature = "test-runner")]
+mod fixture;
 mod ranges;
 mod search;
 mod study;
@@ -287,39 +289,30 @@ async fn execute(
     let mut lib = s.lib.lock().unwrap();
     let study = lib.models.validate("StudyMaterial", &study)?;
     let mut write = || {
-        lib.update(
+        let result = lib.update(
             &run.item,
             json!({"study":study}),
             Some(|v| json!(study_input(v))),
-        )
+        );
+        #[cfg(feature = "test-runner")]
+        if result.is_ok() {
+            if let Some(f) = fake::runner() {
+                f.observe_write(id)
+            }
+        }
+        result
     };
     if let Some(c) = &run.ctx {
         c.publish(write)?;
+        if kind == Kind::Study && run.req["section"] != "all" {
+            c.section_complete()
+        }
     } else {
         write()?;
     }
     Ok(study)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn provenance() {
-        let mut s = empty_study("视频 已更新标题译文。");
-        assert!(!usable(&s, "en", "a"));
-        s["one_line"] = json!("A real summary");
-        assert!(usable(&s, "en", "a"));
-        assert!(!cached(&s, "en", "a"));
-        s["generation_version"] = json!(3);
-        s["input_fingerprint"] = json!("a");
-        s["output_language"] = json!("en");
-        assert!(!usable(&s, "en", "a"));
-        s["learning_complete"] = json!(true);
-        assert!(usable(&s, "en", "a"));
-        assert!(!usable(&s, "en", "b"));
-        assert!(!usable(&s, "ja", "a"))
-    }
-}
+
 fn list(v: &V) -> &[V] {
     if v.is_null() {
         &[]
@@ -328,3 +321,6 @@ fn list(v: &V) -> &[V] {
             .map_or_else(|| std::slice::from_ref(v), Vec::as_slice)
     }
 }
+
+#[cfg(test)]
+mod tests;

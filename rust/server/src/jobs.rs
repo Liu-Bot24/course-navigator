@@ -86,6 +86,11 @@ impl Context {
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
+    pub(crate) fn section_complete(&self) {
+        let mut state = self.jobs.inner.lock().unwrap();
+        let job = state.jobs.get_mut(&self.id).unwrap();
+        job.progress.message = "学习材料局部已更新".into();
+    }
     pub(crate) fn publish_result(&self, v: serde_json::Value) -> Result<()> {
         let mut state = self.jobs.inner.lock().unwrap();
         if self.token.is_cancelled() {
@@ -159,7 +164,12 @@ struct State {
 }
 impl State {
     fn prune(&mut self) {
-        while self.done.len() > 200
+        let retained = 200;
+        #[cfg(feature = "test-runner")]
+        let retained = crate::fake::runner()
+            .and_then(|f| f.values["retained"].as_u64())
+            .map_or(retained, |n| n as usize);
+        while self.done.len() > retained
             || self
                 .done
                 .front()
@@ -272,7 +282,12 @@ impl Jobs {
         if state.closed {
             return Err(Error(503, json!("服务正在退出，请稍后重试。")));
         }
-        if state.pending.len() + state.running.len() >= 64 {
+        let limit = 64;
+        #[cfg(feature = "test-runner")]
+        let limit = crate::fake::runner()
+            .and_then(|f| f.values["limit"].as_u64())
+            .map_or(limit, |n| n as usize);
+        if state.pending.len() + state.running.len() >= limit {
             return Err(Error(429, json!("后台任务队列已满，请等待已有任务完成。")));
         }
         let key = id();
@@ -323,7 +338,7 @@ impl Jobs {
                 ),
             );
             p.error = Some(e);
-        } else {
+        } else if p.status != "succeeded" {
             p.stage("succeeded", job.kind.done());
             p.phase = "complete".into();
         }
