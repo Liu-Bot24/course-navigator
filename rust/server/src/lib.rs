@@ -1,5 +1,10 @@
 //! Embeddable local service. Each instance owns its state, scheduler and listener.
+mod extractor;
 mod files;
+mod local;
+mod processes;
+mod sources;
+pub use local::EXTENSIONS;
 mod guard;
 pub mod jobs;
 use axum::{
@@ -41,6 +46,9 @@ pub struct Service {
     lib: Arc<Mutex<Library>>,
     settings: Arc<Mutex<Settings>>,
     pub jobs: Jobs,
+    sources: sources::Sources,
+    imports: Arc<tokio::sync::Mutex<()>>,
+    stop: tokio_util::sync::CancellationToken,
     dist: Option<PathBuf>,
     guard: guard::Guard,
 }
@@ -66,6 +74,9 @@ impl Service {
             lib: Arc::new(Mutex::new(lib)),
             settings: Arc::new(Mutex::new(settings)),
             jobs: Jobs::default(),
+            sources: Default::default(),
+            imports: Default::default(),
+            stop: Default::default(),
             dist: c
                 .dist
                 .and_then(|p| p.canonicalize().ok())
@@ -75,6 +86,12 @@ impl Service {
     }
     pub fn router(&self) -> Router {
         let writes = Router::new()
+            .route("/api/items/{id}/workspace-video-picker", post(write))
+            .route("/api/items/{id}/video-source-picker", post(write))
+            .route("/api/items/{id}/video-source", post(write))
+            .route("/api/local-video-file-picker", post(write))
+            .route("/api/local-video-paths", post(write))
+            .route("/api/local-videos", post(local::upload))
             .route("/api/import", post(write))
             .route("/api/cookies/text", post(write))
             .route(
@@ -110,15 +127,9 @@ impl Service {
             .route("/api/settings/asr-cache/cleanup", post(read))
             .route("/api/asr-correction-jobs/{id}/result", get(deferred));
         for route in [
-            "local-videos",
-            "local-video-paths",
-            "local-video-file-picker",
             "preview",
             "extract",
             "extract-jobs",
-            "items/{id}/video-source",
-            "items/{id}/video-source-picker",
-            "items/{id}/workspace-video-picker",
             "items/{id}/study",
             "items/{id}/study-jobs",
             "items/{id}/translation-jobs",
@@ -150,9 +161,11 @@ impl Service {
         stop: impl Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
         let jobs = self.jobs.clone();
+        let shutdown = self.stop.clone();
         let r = axum::serve(listener, self.router())
             .with_graceful_shutdown(async move {
                 stop.await;
+                shutdown.cancel();
                 jobs.shutdown().await;
             })
             .await;
@@ -238,6 +251,7 @@ async fn delete_item(
             Ok(courses::response(&next, &lib.root))
         } else {
             let old = lib.delete(&key)?;
+            s.sources.invalidate(&old);
             s.jobs.invalidate(&key, string(&old["instance_id"]));
             Ok(json!({"deleted":true}))
         }
@@ -337,6 +351,15 @@ async fn write(
 ) -> Response {
     let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
     let model = match kind.as_str() {
+        "local-video-paths" => "LocalVideoPathImportRequest",
+        "local-video-file-picker" => "LocalVideoFilePickerRequest",
+        "video-source" => "VideoSourceBindingRequest",
+        "video-source-picker" | "workspace-video-picker" => {
+            return local::bind(&s, &params["id"], &kind, V::Null)
+                .await
+                .map(|v| Json(v).into_response())
+                .unwrap_or_else(failure)
+        }
         "text" => "CookieTextRequest",
         "import" => "CourseSharePackage",
         "{id}" => "CourseItemUpdate",
@@ -365,6 +388,21 @@ async fn write(
     let (raw, req) = match parsed {
         Ok(pair) => pair,
         Err(e) => return failure(e),
+    };
+    if kind.starts_with("local-video-") || kind == "video-source" {
+        let result = if kind == "video-source" {
+            local::bind(&s, &params["id"], &kind, req).await
+        } else {
+            local::import(&s, req).await
+        };
+        return result
+            .map(|v| Json(v).into_response())
+            .unwrap_or_else(failure);
+    }
+    let _import = if kind == "import" {
+        Some(s.imports.clone().lock_owned().await)
+    } else {
+        None
     };
     if kind == "models" {
         let args = s.settings.lock().unwrap().model_request(&req);

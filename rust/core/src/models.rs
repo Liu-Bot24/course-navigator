@@ -311,7 +311,7 @@ impl Check<'_> {
     }
 }
 
-fn source_error(s: &str) -> Option<String> {
+pub fn source_error(s: &str) -> Option<String> {
     if s.starts_with('-') {
         return Some("Source URL cannot start with '-'".into());
     }

@@ -516,6 +516,35 @@ impl Library {
         )?;
         Ok(v)
     }
+    pub fn snapshots(&mut self) -> Result<Vec<Arc<V>>> {
+        let ids = self.scan()?;
+        ids.into_iter().map(|id| self.get(&id)).collect()
+    }
+    pub fn import_key(&self, preferred: &str) -> Result<String> {
+        let safe: String = preferred
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = safe.trim_matches(['-', '_']);
+        let base = if base.is_empty() { "course" } else { base };
+        let mut key = base.to_owned();
+        let mut i = 1;
+        while self.path(&key)?.exists() {
+            key = match i {
+                1 => format!("{base}-imported"),
+                2..=9999 => format!("{base}-imported-{i}"),
+                _ => format!("{base}-imported-{}", &id()[..8]),
+            };
+            i += 1;
+        }
+        Ok(key)
+    }
     pub fn import(&mut self, pkg: &V) -> Result<V> {
         if pkg["version"] != 1 {
             return Err(bad("Unsupported course package"));
@@ -539,28 +568,7 @@ impl Library {
             .map(string)
             .find(|s| !s.is_empty())
             .unwrap_or_default();
-            let safe: String = preferred
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                        c
-                    } else {
-                        '-'
-                    }
-                })
-                .collect();
-            let base = safe.trim_matches(['-', '_']);
-            let base = if base.is_empty() { "course" } else { base };
-            let mut key = base.to_owned();
-            let mut i = 1;
-            while self.path(&key)?.exists() {
-                key = match i {
-                    1 => format!("{base}-imported"),
-                    2..=9999 => format!("{base}-imported-{i}"),
-                    _ => format!("{base}-imported-{}", &id()[..8]),
-                };
-                i += 1;
-            }
+            let key = self.import_key(preferred)?;
             v["id"] = json!(key);
             let title = string(&v["title"]).trim();
             v["title"] = if title.is_empty() {

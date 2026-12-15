@@ -6,6 +6,19 @@ use tokio::net::TcpListener;
 async fn main() -> std::io::Result<()> {
     let args: Vec<_> = env::args().collect();
     let arg = |k: &str| args.windows(2).find(|a| a[0] == k).map(|a| a[1].clone());
+    if let Some(mode) = arg("--video-picker") {
+        let dialog = rfd::FileDialog::new()
+            .set_title("选择要导入的课程视频")
+            .add_filter("Video files", navigator_server::EXTENSIONS)
+            .add_filter("All files", &["*"]);
+        let paths = if mode == "multiple" {
+            dialog.pick_files().unwrap_or_default()
+        } else {
+            dialog.pick_file().into_iter().collect()
+        };
+        println!("{}", serde_json::json!(paths));
+        return Ok(());
+    }
     let workspace = PathBuf::from(arg("--workspace").expect("--workspace PATH is required"));
     let data = arg("--data").map_or_else(|| workspace.clone(), PathBuf::from);
     let dist = arg("--dist").map_or_else(|| PathBuf::from("frontend/dist"), PathBuf::from);

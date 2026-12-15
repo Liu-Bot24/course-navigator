@@ -413,7 +413,10 @@ impl Settings {
             .filter_map(|p| p.metadata().ok().map(|m| m.len()))
             .sum()
     }
-    fn auto_cleanup(&mut self) {
+    pub fn online_asr(&self) -> V {
+        self.values["online-asr"].clone()
+    }
+    pub fn auto_cleanup(&mut self) {
         if self.values["asr-cache"]["auto_cleanup_enabled"] == true && self.size() > THRESHOLD_BYTES
         {
             self.cleanup();

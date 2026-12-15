@@ -38,6 +38,33 @@ fn remove(path: &Path, active: &mut HashMap<PathBuf, Use>) -> io::Result<()> {
 }
 
 impl Artifacts {
+    pub fn prepare(&self, root: &Path, parts: &[&str]) -> io::Result<Operation> {
+        let mut active = self.0.lock().unwrap();
+        let mut parent = dunce::canonicalize(root)?;
+        for part in parts {
+            if !crate::library::safe_id(part) || matches!(*part, "." | "..") {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            parent.push(part);
+            if parent.is_symlink() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            fs::create_dir_all(&parent)?;
+            if dunce::canonicalize(&parent)? != parent {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+        }
+        let path = parent.join(crate::id());
+        fs::create_dir(&path)?;
+        active.entry(path.clone()).or_default().count += 1;
+        Ok(Operation {
+            lease: Lease {
+                artifacts: self.clone(),
+                path,
+            },
+            keep: false,
+        })
+    }
     pub fn lease(&self, path: &Path) -> io::Result<Lease> {
         let mut active = self.0.lock().unwrap();
         let path = dunce::canonicalize(path)?;
@@ -117,5 +144,25 @@ mod tests {
         drop(inner);
         assert!(!old.exists());
         assert!(new.join("next.wav").is_file());
+    }
+}
+
+pub struct Operation {
+    lease: Lease,
+    keep: bool,
+}
+impl Operation {
+    pub fn path(&self) -> &Path {
+        &self.lease.path
+    }
+    pub fn commit(mut self) {
+        self.keep = true
+    }
+}
+impl Drop for Operation {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = self.lease.artifacts.remove_tree(&self.lease.path);
+        }
     }
 }

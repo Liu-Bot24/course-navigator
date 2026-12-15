@@ -8,15 +8,20 @@ publish = false
 navigator-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
-axum = "0.8"
-tokio = {version="1", features=["rt-multi-thread","macros","fs","signal","io-util","time","net","sync"]}
+axum = {version="0.8",features=["multipart"]}
+tokio = {version="1", features=["rt-multi-thread","macros","fs","signal","io-util","time","net","sync","process"]}
 tokio-util = { version="0.7", features=["io"] }
 mime_guess = "2"
 httpdate = "1"
 md5 = "0.8"
 hostname = "0.4"
 percent-encoding = "2"
-reqwest = {version="0.12",default-features=false,features=["json","native-tls"]}
+reqwest = {version="0.12",default-features=false,features=["json","native-tls","multipart","stream"]}
 
-[dev-dependencies]
+process-wrap = {version="11",features=["tokio1"]}
+rfd = "0.18"
+sha2 = "0.10"
+regex.workspace = true
+dunce = "1"
+
 tempfile.workspace = true
