@@ -1,0 +1,346 @@
+[
+  {
+    "path": "/api/health",
+    "methods": [
+      "GET"
+    ],
+    "name": "health",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/cookies/text",
+    "methods": [
+      "POST"
+    ],
+    "name": "save_cookie_text",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items",
+    "methods": [
+      "GET"
+    ],
+    "name": "list_items",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_item",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/library-state",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_library_state",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/library-errors",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_library_errors",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/library-errors/{filename}",
+    "methods": [
+      "GET"
+    ],
+    "name": "download_unreadable_record",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/library-state",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_library_state",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/import",
+    "methods": [
+      "POST"
+    ],
+    "name": "import_course_package",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/local-videos",
+    "methods": [
+      "POST"
+    ],
+    "name": "import_local_video",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/local-video-paths",
+    "methods": [
+      "POST"
+    ],
+    "name": "import_local_video_paths",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/local-video-file-picker",
+    "methods": [
+      "POST"
+    ],
+    "name": "import_local_video_file_picker",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/video-source",
+    "methods": [
+      "POST"
+    ],
+    "name": "bind_video_source",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/video-source-picker",
+    "methods": [
+      "POST"
+    ],
+    "name": "bind_video_source_from_picker",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/workspace-video-picker",
+    "methods": [
+      "POST"
+    ],
+    "name": "import_workspace_video_from_picker",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/preview",
+    "methods": [
+      "POST"
+    ],
+    "name": "preview",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/extract",
+    "methods": [
+      "POST"
+    ],
+    "name": "extract",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "name": "update_item_title",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/transcript",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_transcript",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_item",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/local-video",
+    "methods": [
+      "DELETE"
+    ],
+    "name": "delete_local_video",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/study",
+    "methods": [
+      "POST"
+    ],
+    "name": "generate_study",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/study-jobs",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_study_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/translation-jobs",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_translation_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/download-jobs",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_download_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/extract-jobs",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_extract_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/asr-correction-jobs",
+    "methods": [
+      "POST"
+    ],
+    "name": "create_asr_correction_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/jobs/{job_id}",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_study_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/jobs/{job_id}/cancel",
+    "methods": [
+      "POST"
+    ],
+    "name": "cancel_study_job",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/asr-correction-jobs/{job_id}/result",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_asr_correction_result",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/model",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_model_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/asr-search",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_asr_search_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/asr-search",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_asr_search_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/online-asr",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_online_asr_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/online-asr",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_online_asr_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/asr-cache",
+    "methods": [
+      "GET"
+    ],
+    "name": "get_asr_cache_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/asr-cache",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_asr_cache_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/asr-cache/cleanup",
+    "methods": [
+      "POST"
+    ],
+    "name": "cleanup_asr_cache",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/model",
+    "methods": [
+      "PUT"
+    ],
+    "name": "update_model_settings",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/settings/models",
+    "methods": [
+      "POST"
+    ],
+    "name": "list_available_models",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/download",
+    "methods": [
+      "POST"
+    ],
+    "name": "download_video",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/playback-source",
+    "methods": [
+      "POST"
+    ],
+    "name": "resolve_playback_source",
+    "include_in_schema": true
+  },
+  {
+    "path": "/api/items/{item_id}/video",
+    "methods": [
+      "GET"
+    ],
+    "name": "serve_video",
+    "include_in_schema": true
+  }
+]

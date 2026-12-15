@@ -1,0 +1,99 @@
+[
+  {
+    "input": {
+      "title": "空",
+      "transcript": [],
+      "source_language": null,
+      "metadata": null
+    },
+    "serialized": "{\"metadata\": null, \"source_language\": null, \"title\": \"空\", \"transcript\": []}",
+    "sha256": "fcbb442d5e0e807b71d40b45bc22504b814352dc891ea5a7a1046b8fe374bbe5"
+  },
+  {
+    "input": {
+      "title": "第 1 讲 📚",
+      "transcript": [
+        {
+          "start": 0,
+          "end": 1,
+          "text": "中文 🧑‍💻"
+        },
+        {
+          "start": 1,
+          "end": 3.125,
+          "text": "\"\t\\\n\r\b\f\u0000\u001f /  "
+        }
+      ],
+      "source_language": "zh-Hans",
+      "metadata": {
+        "id": "synthetic",
+        "title": "🌍",
+        "extractor": "test",
+        "webpage_url": "https://example.org/1",
+        "stream_url": "ignored",
+        "hls_manifest_url": "ignored",
+        "playlist_index": 7,
+        "subtitles": [
+          "en",
+          "zh"
+        ],
+        "duration": 9
+      }
+    },
+    "serialized": "{\"metadata\": {\"automatic_captions\": [], \"channel\": null, \"creator\": null, \"description\": null, \"duration\": 9.0, \"extractor\": \"test\", \"id\": \"synthetic\", \"language\": null, \"playlist_index\": 7, \"playlist_title\": null, \"subtitles\": [\"en\", \"zh\"], \"title\": \"🌍\", \"uploader\": null, \"webpage_url\": \"https://example.org/1\"}, \"source_language\": \"zh-Hans\", \"title\": \"第 1 讲 📚\", \"transcript\": [{\"end\": 1.0, \"start\": 0.0, \"text\": \"中文 🧑‍💻\"}, {\"end\": 3.125, \"start\": 1.0, \"text\": \"\\\"\\t\\\\\\n\\r\\b\\f\\u0000\\u001f /  \"}]}",
+    "sha256": "2293c12e0a59aee6e2cc3e7041e6364f3831c554bdf9acdd89228bd48447e96b"
+  },
+  {
+    "input": {
+      "title": "float boundaries",
+      "transcript": [
+        {
+          "start": 1e-08,
+          "end": 1e-05,
+          "text": "tiny"
+        },
+        {
+          "start": 0.0001,
+          "end": 0.30000000000000004,
+          "text": "shortest"
+        },
+        {
+          "start": 1000000000000000.0,
+          "end": 1e+16,
+          "text": "large"
+        },
+        {
+          "start": 1e+19,
+          "end": 1.2345e+22,
+          "text": "huge"
+        }
+      ],
+      "source_language": "en",
+      "metadata": null
+    },
+    "serialized": "{\"metadata\": null, \"source_language\": \"en\", \"title\": \"float boundaries\", \"transcript\": [{\"end\": 1e-05, \"start\": 1e-08, \"text\": \"tiny\"}, {\"end\": 0.30000000000000004, \"start\": 0.0001, \"text\": \"shortest\"}, {\"end\": 1e+16, \"start\": 1000000000000000.0, \"text\": \"large\"}, {\"end\": 1.2345e+22, \"start\": 1e+19, \"text\": \"huge\"}]}",
+    "sha256": "a893862df03be81b1bb4759213d0cb450742192a36064d3dc6bb6c6675b0c472"
+  },
+  {
+    "input": {
+      "title": "é vs é",
+      "transcript": [
+        {
+          "start": -0.0,
+          "end": 0.0,
+          "text": ""
+        }
+      ],
+      "source_language": null,
+      "metadata": {
+        "id": "nulls",
+        "title": "test",
+        "webpage_url": "https://example.org/2",
+        "extractor": "synthetic",
+        "duration": null
+      }
+    },
+    "serialized": "{\"metadata\": {\"automatic_captions\": [], \"channel\": null, \"creator\": null, \"description\": null, \"duration\": null, \"extractor\": \"synthetic\", \"id\": \"nulls\", \"language\": null, \"playlist_index\": null, \"playlist_title\": null, \"subtitles\": [], \"title\": \"test\", \"uploader\": null, \"webpage_url\": \"https://example.org/2\"}, \"source_language\": null, \"title\": \"é vs é\", \"transcript\": [{\"end\": 0.0, \"start\": -0.0, \"text\": \"\"}]}",
+    "sha256": "46391ce9032305e441a6d87f0dabc02030f871ae46c2a60d5af66ca78753e879"
+  }
+]
