@@ -189,6 +189,9 @@ if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_PATH"
 fi
 
+# Inspect every architecture after signing, before replacing an existing DMG.
+node "$ROOT_DIR/scripts/check-mac-minos.mjs" "$APP_PATH"
+
 # Test the final signed copies and their loader paths before creating a DMG.
 TOOLS="$(dirname "$(dirname "$WORKER")")"
 "$TOOLS/ffmpeg/ffmpeg" -version >/dev/null

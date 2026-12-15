@@ -43,6 +43,7 @@ const excludedFiles = new Set([
   "scripts/components.json",
   "scripts/prepare-libclang.mjs",
   "scripts/build-mac-dmg.sh",
+  "scripts/check-mac-minos.mjs",
   "scripts/prepare-runtime-source.mjs",
   "scripts/runtime-source-files.mjs",
 ]);

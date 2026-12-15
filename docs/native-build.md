@@ -20,3 +20,13 @@ Mac 端 FFmpeg 和 LAME 均以 macOS 11.0 为部署目标。脚本校验官方 L
 两平台均可运行 `node scripts/build-ffmpeg.mjs`。源码与工具按 `scripts/components.json` 固定版本和 SHA-256，配置见 `scripts/build-ffmpeg.sh`。构建缓存位于 `output/ffmpeg`，按平台、架构、构建脚本、工具和输入文件版本区分，复用前重算产物散列。下载缓存在 `output/components`。可通过 `COURSE_NAVIGATOR_BUILD_JOBS` 调整并行数。
 
 Windows 在 PowerShell 运行 `npm run launcher:build:windows`，Mac 在原生终端运行 `npm run launcher:dmg`。打包会自动完成上述构建。Mac 交付前检查 DMG 内应用的工具目录，在未安装 Homebrew 的环境运行 ffmpeg、ffprobe、yt-dlp、qjs 和本地转写，尤其核对 dylib 加载和 Metal。
+
+### Mac 最低版本验收
+
+`npm run launcher:dmg` 会在应用签名后、制作磁盘映像前执行以下检查。也可在仓库根目录单独运行。
+
+```sh
+node scripts/check-mac-minos.mjs "launcher/src-tauri/target/release/bundle/macos/Course Navigator.app"
+```
+
+检查器递归按文件头识别 Mach-O，用 `otool -arch all -l` 检查每个架构的 `LC_BUILD_VERSION minos` 或旧式 `LC_VERSION_MIN_MACOSX version`。每项应不高于 11.0，SDK 版本可以更高。缺少版本、读不到全部架构或版本超限时构建会中止，旧 DMG 保留。成功时输出每个架构的版本和总数。重点核对启动器、asr-worker、uv、uvx、yt-dlp、qjs、ffmpeg、ffprobe 和每个 dylib。
