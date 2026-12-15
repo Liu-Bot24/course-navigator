@@ -207,6 +207,12 @@ def test_model_list_loopback(tmp_path, rust_client):
 
     class Local(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.startswith("/fault/"):
+                self.send_response(int(self.path.split("/")[2]))
+                self.send_header("location", "/do-not-follow")
+                self.end_headers()
+                self.wfile.write(b"not json")
+                return
             seen.append((self.path, "authorization" in self.headers, "x-api-key" in self.headers))
             self.send_response(200)
             self.end_headers()
@@ -219,7 +225,13 @@ def test_model_list_loopback(tmp_path, rust_client):
         t = threading.Thread(target=mock.serve_forever, daemon=True)
         t.start()
         try:
-            for c in [python_client(tmp_path / "left"), rust_client()]:
+            clients = [python_client(tmp_path / "left"), rust_client()]
+            for code in (200, 302, 401, 429, 503):
+                target = f"http://127.0.0.1:{mock.server_port}/fault/{code}"
+                py, rs = [c.post("/api/settings/models", json={"base_url": target}) for c in clients]
+                assert py.status_code == rs.status_code == 400
+                assert py.json() == rs.json()
+            for c in clients:
                 for kind in ["openai", "anthropic"]:
                     url = f"http://127.0.0.1:{mock.server_port}/anthropic"
                     profile = dict(id="x", name="x", base_url=url, model="x", provider_type=kind, api_key="fixture")

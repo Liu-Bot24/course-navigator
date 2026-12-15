@@ -17,7 +17,16 @@ from fastapi.encoders import jsonable_encoder
 from course_navigator import app, ai
 from course_navigator.models import AsrCorrectionSearchConfig, VideoMetadata, TranscriptSegment
 
-GET, POST = httpx.get, httpx.AsyncClient.post
+ORIGINALS = (httpx.get, httpx.AsyncClient.post, app.generate_study_material,
+             app.regenerate_study_section, app.translate_transcript_material,
+             app.suggest_asr_corrections, ai._generate_with_provider)
+
+
+def injected(function):
+    # A missed monkeypatch must never dispatch a model call from the fixture.
+    if function in ORIGINALS:
+        raise AssertionError("expected an injected offline callback")
+    return function
 
 
 class Transport(BaseHTTPRequestHandler):
@@ -29,12 +38,10 @@ class Transport(BaseHTTPRequestHandler):
         headers = {k: self.headers[k] for k in ("Authorization", "x-api-key", "anthropic-version")
                    if k in self.headers}
         if self.command == "GET":
-            assert httpx.get is not GET
-            response = httpx.get(url, headers=headers, timeout=30)
+            response = injected(httpx.get)(url, headers=headers, timeout=30)
         else:
-            assert httpx.AsyncClient.post is not POST
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-            response = asyncio.run(httpx.AsyncClient.post(None, url, headers=headers, json=body))
+            response = asyncio.run(injected(httpx.AsyncClient.post)(None, url, headers=headers, json=body))
         self.send_response(getattr(response, "status_code", 200))
         self.send_header("retry-after", "0")
         self.end_headers()
@@ -63,13 +70,13 @@ class Callback(StreamRequestHandler):
                 kwargs.update(provider=SimpleNamespace(model=data["model"]), context=data["context"],
                               min_confidence=req["min_confidence"] / 100,
                               search_config=AsrCorrectionSearchConfig(**req["search"]))
-                value = app.suggest_asr_corrections(**kwargs)
+                value = injected(app.suggest_asr_corrections)(**kwargs)
                 result = app._coerce_asr_suggestions(value, lines)
             else:
                 kwargs.update(metadata=VideoMetadata(**metadata) if metadata else None,
                               partial_translation=lambda v: self.send("translated_transcript", v))
                 if data["which"] == "translation":
-                    result = app.translate_transcript_material(
+                    result = injected(app.translate_transcript_material)(
                         **kwargs, title_translation=lambda v: self.send("translated_title", v),
                         context_summary_created=lambda v: self.send("context_summary", v))
                 else:
@@ -78,10 +85,10 @@ class Callback(StreamRequestHandler):
                         function = app.regenerate_study_section
                     elif self.server.provider_failure:
                         function = ai._generate_with_provider
-                    result = function(**kwargs, detail_level=req["detail_level"],
-                                      partial_study=lambda v: self.send("partial_study", v))
+                    result = injected(function)(**kwargs, detail_level=req["detail_level"],
+                                                partial_study=lambda v: self.send("partial_study", v))
             self.send("result", result)
-        except (ConnectionError, BrokenPipeError):
+        except ConnectionError:
             return
         except Exception as exc:
             if isinstance(exc, AssertionError):
@@ -116,4 +123,3 @@ def setup(request, name, values):
         values["callback_port"] = listen(server)
     values.update(retained=app.MAX_RETAINED_JOBS, limit=app.MAX_ACTIVE_JOBS,
                   observe_write="partial_generation_writes" in name)
-
