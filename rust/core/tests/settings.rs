@@ -123,3 +123,22 @@ fn model_lookup_checks_actual_endpoint() {
         assert_eq!(settings.model_request(&request).unwrap_err().0, 400);
     }
 }
+
+#[test]
+fn explicit_env_is_independent_of_current_working_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let path = p.join("project/.env");
+    let mut settings = Settings::load(
+        Some(path.clone()),
+        p.join("data"),
+        Some(p.join("workspace")),
+        &Models::default(),
+    )
+    .unwrap();
+    let v = json!({"auto_cleanup_enabled":false});
+    settings.update("asr-cache", v.clone(), &v).unwrap();
+    assert!(path.is_file());
+    assert!(!p.join(".env").exists());
+    assert!(!p.join("data/.env").exists());
+}

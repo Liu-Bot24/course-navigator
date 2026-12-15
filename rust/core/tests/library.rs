@@ -146,3 +146,71 @@ fn full_list_rechecks_availability_and_translations_after_cache_hits() {
         json!([])
     );
 }
+
+#[test]
+fn order_projection_and_title_translation_survive_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let mut lib = Library::open(p, p, None).unwrap();
+    for (id, idx, created) in [
+        ("old", None, "2023-01-01"),
+        ("new", None, "2025-01-01"),
+        ("number", Some(8.), "2022-01-01"),
+    ] {
+        let mut v = course();
+        v["source_url"] =
+            json!("https://learn.deeplearning.ai/courses/ai-example/lesson/123/intro-to-llm");
+        v["id"] = json!(id);
+        v["course_index"] = json!(idx);
+        v["created_at"] = json!(created);
+        lib.create(&v).unwrap();
+    }
+    let rows = lib.summaries().unwrap();
+    assert_eq!(rows[0]["id"], "number");
+    assert_eq!(rows[1]["id"], "new");
+    assert_eq!(rows[2]["id"], "old");
+    assert_eq!(rows[0]["title"], "Intro to LLM");
+    assert_eq!(rows[0]["collection_title"], "AI Example");
+    let old = lib.get("old").unwrap();
+    let patch = json!({"translated_title":"译名"});
+    let next = lib
+        .update(&old, edit(&old, &patch, &patch).unwrap(), None)
+        .unwrap();
+    assert_eq!(next["study"]["translated_title"], "译名");
+    let patch = json!({"title":"new title"});
+    lib.update(&next, edit(&next, &patch, &patch).unwrap(), None)
+        .unwrap();
+    let read = Library::open(p, p, None).unwrap().get("old").unwrap();
+    assert!(read["study"]["translated_title"].is_null());
+    assert_eq!(response(&read, p)["title"], "new title");
+}
+
+#[test]
+fn generation_snapshot_rejects_only_changed_inputs() {
+    use navigator_core::inputs::{media_input, study_input};
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let mut lib = Library::open(p, p, None).unwrap();
+    let mut v = course();
+    v["metadata"] = json!({"id":"k","webpage_url":"example","extractor":"demo","title":"Title","stream_url":"cached"});
+    let original = lib.create(&v).unwrap();
+    let mut m = original["metadata"].clone();
+    m["stream_url"] = json!("new");
+    let refreshed = lib.update(&original, json!({"metadata":m}), None).unwrap();
+    assert_eq!(study_input(&original), study_input(&refreshed));
+    m["channel"] = json!("new channel");
+    lib.update(&refreshed, json!({"metadata":m}), None).unwrap();
+    let guard = |item: &Value| json!(study_input(item));
+    assert_eq!(
+        lib.update(&original, json!({}), Some(guard)).unwrap_err().0,
+        409
+    );
+    lib.update(&original, json!({"media_revision":1}), Some(media_input))
+        .unwrap();
+    assert_eq!(
+        lib.update(&original, json!({}), Some(media_input))
+            .unwrap_err()
+            .0,
+        409
+    );
+}
