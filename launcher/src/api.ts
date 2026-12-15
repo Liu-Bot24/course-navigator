@@ -25,6 +25,10 @@ export async function checkDependencies(): Promise<DependencyStatus[]> {
   return invoke<DependencyStatus[]>("check_dependencies");
 }
 
+export async function changeExtractor(rollback: boolean): Promise<string> {
+  return invoke<string>("change_extractor", { rollback });
+}
+
 export async function getModelConfig(): Promise<ModelConfig> {
   return invoke<ModelConfig>("get_model_config");
 }

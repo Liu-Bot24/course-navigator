@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
 const apiMocks = vi.hoisted(() => ({
+  changeExtractor: vi.fn(async (rollback: boolean) => rollback ? "已回退到旧版" : "已更新到新版"),
   saveConfig: vi.fn(async (config) => config),
   saveModelConfig: vi.fn(async (input) => ({
     profiles: input.profiles.map((profile: any) => ({
@@ -74,6 +75,7 @@ vi.mock("./api", () => ({
     webUrl: "http://127.0.0.1:15173",
     message: "尚未启动",
   }),
+  changeExtractor: apiMocks.changeExtractor,
   checkDependencies: async () => [
     {
       name: "uv",
@@ -156,6 +158,16 @@ describe("App", () => {
     apiMocks.chooseWorkspaceDirectory.mockClear();
     apiMocks.planWorkspaceMigration.mockClear();
     apiMocks.setWorkspaceDirectory.mockClear();
+  });
+
+  it("updates and rolls back the extractor without restarting services", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "更新视频提取器" }));
+    await screen.findByText("已更新到新版");
+    expect(apiMocks.changeExtractor).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole("button", { name: "回退上一版本" }));
+    await screen.findByText("已回退到旧版");
+    expect(apiMocks.changeExtractor).toHaveBeenCalledWith(true);
   });
 
   it("renders launcher status and configured paths", async () => {

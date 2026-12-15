@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from .extractor import extractor_binary, pin_extractor
 from .http_requests import RequestCancelled, post_cancellable
 
 from .config import OnlineAsrServiceConfig, OnlineAsrSettings
@@ -27,7 +28,6 @@ from .ytdlp import (
     _terminate_process,
     build_auth_args,
     build_runtime_args,
-    extractor_binary,
 )
 
 
@@ -88,6 +88,7 @@ def _yt_dlp_command_prefix(yt_dlp_binary: str | None) -> list[str]:
     return [extractor_binary()]
 
 
+@pin_extractor()
 def _extract_audio(
     request: ExtractRequest,
     target_dir: Path,

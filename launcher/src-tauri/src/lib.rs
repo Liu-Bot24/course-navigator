@@ -103,6 +103,15 @@ async fn check_dependencies() -> Result<Vec<runtime::DependencyStatus>, String> 
 }
 
 #[tauri::command]
+async fn change_extractor(rollback: bool) -> Result<String, String> {
+    run_blocking(move || {
+        let config = config::load_config();
+        runtime::change_extractor(std::path::Path::new(&config.project_root), rollback)
+    })
+    .await?
+}
+
+#[tauri::command]
 async fn start_services(app: tauri::AppHandle) -> LauncherStatus {
     let fallback = app.clone();
     run_blocking(move || start_services_from_app(&app))
@@ -387,6 +396,7 @@ pub fn run() {
             save_config,
             get_status,
             check_dependencies,
+            change_extractor,
             get_model_config,
             save_model_config,
             start_services,

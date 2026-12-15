@@ -29,6 +29,7 @@ const PS_PATH: &str = "/bin/ps";
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x08000000;
 const DEPENDENCY_MARKER_FILE: &str = ".course-navigator-deps.json";
 const INSTALL_TARGET_MEDIA_TOOLS: &str = "media-tools";
+const EXTRACTOR_DIR_ENV: &str = "COURSE_NAVIGATOR_EXTRACTOR_DIR";
 const RUNTIME_TOOL_PATHS_ENV: &str = "COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS";
 #[cfg(windows)]
 const FFMPEG_DOWNLOAD_URL: &str =
@@ -326,8 +327,46 @@ pub fn check_dependencies(_project_root: &Path) -> Vec<DependencyStatus> {
     ]
 }
 
+fn extractor_dir() -> PathBuf {
+    crate::config::application_support_dir().join("extractors").join(platform_tool_dir())
+}
+
+fn active_extractor(root: &Path) -> Option<PathBuf> {
+    let state = fs::read(root.join("state.json")).ok()?;
+    let data: serde_json::Value = serde_json::from_slice(&state).ok()?;
+    let key = data.get("active")?.as_str()?;
+    let (version, id) = key.split_once('-')?;
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(root.join(key).join(tool_command_name("yt-dlp")))
+}
+
+pub fn change_extractor(project: &Path, rollback: bool) -> Result<String, String> {
+    let mut command = service_command("uv");
+    if let Some(paths) = runtime_tool_paths_env_value() {
+        command.env(RUNTIME_TOOL_PATHS_ENV, paths);
+    }
+    let action = if rollback { "rollback" } else { "update" };
+    let output = command
+        .current_dir(project)
+        .env(EXTRACTOR_DIR_ENV, extractor_dir())
+        .args(["run", "--frozen", "python", "-X", "utf8", "-m", "backend.course_navigator.extractor", action])
+        .output()
+        .map_err(|e| format!("无法启动视频提取器更新：{e}"))?;
+    if !output.status.success() {
+        return Err(last_lines(&String::from_utf8_lossy(&output.stderr), 2));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 fn ytdlp_available() -> bool {
-    let mut command = service_command("yt-dlp");
+    let exe = active_extractor(&extractor_dir())
+        .or_else(|| bundled_tool_program("yt-dlp"))
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+    let mut command = hidden_command(&exe.to_string_lossy());
     command
         .args(["--ignore-config", "--version"])
         .stdout(Stdio::null())
@@ -715,6 +754,7 @@ fn last_lines(text: &str, count: usize) -> String {
 
 fn apply_service_env(command: &mut Command, config: &LauncherConfig) {
     command
+        .env(EXTRACTOR_DIR_ENV, extractor_dir())
         .env("COURSE_NAVIGATOR_API_HOST", &config.api_host)
         .env("COURSE_NAVIGATOR_API_PORT", config.api_port.to_string())
         .env("COURSE_NAVIGATOR_WEB_HOST", &config.web_host)
@@ -2594,6 +2634,20 @@ mod tests {
         assert!(LEGACY_TOOL_DIRS.iter().all(|dir| !root.join(dir).exists()));
         assert!(root.join("ffmpeg/ffmpeg.exe").exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn extractor_probe_uses_only_a_version_directory() {
+        let root = temp_project_dir("extractor-probe");
+        let state = root.join("state.json");
+        for key in ["bundled", "../evil", "C:/fake", "2026.12.12-short"] {
+            fs::write(&state, serde_json::json!({"active": key}).to_string()).unwrap();
+            assert!(active_extractor(&root).is_none());
+        }
+        let key = "2026.12.12-0123456789abcdef0123456789abcdef";
+        fs::write(&state, serde_json::json!({"active": key}).to_string()).unwrap();
+        assert_eq!(active_extractor(&root), Some(root.join(key).join(tool_command_name("yt-dlp"))));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

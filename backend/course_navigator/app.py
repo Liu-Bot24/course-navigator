@@ -96,6 +96,7 @@ from .models import (
     TranscriptUpdateRequest,
     VideoSourceBindingRequest,
 )
+from .extractor import pin_extractor
 from .online_asr import extract_online_asr_transcript, _transcription_endpoint
 from .processes import run_hidden
 from .ytdlp import (
@@ -654,6 +655,7 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @_guard_source_operation
+    @pin_extractor()
     def _extract_and_save_course(
         request: ExtractRequest,
         progress: Callable[[str, int, str], None] | None = None,

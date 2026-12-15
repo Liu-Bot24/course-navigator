@@ -17,6 +17,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState, type ReactNode } from "react";
 
 import {
+  changeExtractor,
   checkDependencies,
   chooseWorkspaceDirectory,
   getConfig,
@@ -295,6 +296,7 @@ export function App() {
       modelBusy={modelBusy}
       modelMessage={modelMessage}
       onSaveModelConfig={handleSaveModelConfig}
+      onRefreshDependencies={refreshDependencies}
       onStart={handleStart}
       onStop={handleStop}
       onSavePorts={handleSavePorts}
@@ -316,6 +318,7 @@ type SharedLauncherProps = {
   modelBusy: boolean;
   modelMessage: string | null;
   onSaveModelConfig: (input: ModelConfigInput, successMessage: string) => Promise<boolean>;
+  onRefreshDependencies: () => Promise<void>;
   onStart: () => Promise<void>;
   onStop: () => Promise<void>;
   onSavePorts: (webPort: number) => Promise<boolean>;
@@ -335,6 +338,7 @@ function MainLauncher({
   modelBusy,
   modelMessage,
   onSaveModelConfig,
+  onRefreshDependencies,
   onStart,
   onStop,
   onSavePorts,
@@ -344,6 +348,21 @@ function MainLauncher({
   onConfirmWorkspaceMigration,
   onCancelWorkspaceMigration,
 }: SharedLauncherProps) {
+  const [extractorBusy, setExtractorBusy] = useState(false);
+  const [extractorMessage, setExtractorMessage] = useState("");
+  async function handleExtractor(rollback: boolean) {
+    setExtractorBusy(true);
+    setExtractorMessage(rollback ? "正在检查上一版本…" : "正在检查并校验官方版本…");
+    try {
+      setExtractorMessage(await changeExtractor(rollback));
+      await onRefreshDependencies();
+    } catch (error) {
+      setExtractorMessage(getErrorMessage(error));
+    } finally {
+      setExtractorBusy(false);
+    }
+  }
+
   const [portsEditing, setPortsEditing] = useState(false);
   const [modelArchiveOpen, setModelArchiveOpen] = useState(false);
 
@@ -449,7 +468,15 @@ function MainLauncher({
       <section className="dependency-panel" aria-label="运行环境">
         <div className="dependency-heading">
           <span>运行环境</span>
-          <p>这些组件用于打开课程、处理视频和提取字幕。</p>
+          <p role="status">{extractorMessage || "这些组件用于打开课程、处理视频和提取字幕。"}</p>
+          <div className="extractor-actions">
+            <button type="button" className="chip-action" disabled={extractorBusy} onClick={() => void handleExtractor(false)}>
+              更新视频提取器
+            </button>
+            <button type="button" className="chip-action" disabled={extractorBusy} onClick={() => void handleExtractor(true)}>
+              回退上一版本
+            </button>
+          </div>
         </div>
         <div className="dependency-list">
           {dependencies.map((dependency) => (

@@ -216,6 +216,8 @@ Course Navigator supports three extraction modes:
 
 Supported sites, subtitle languages, and automatic captions depend on `yt-dlp` and the source platform.
 
+If a site changes, select **更新视频提取器** (Update video extractor) in the desktop launcher’s **运行环境** section. New tasks use the verified update. Running tasks keep their original version. Select **回退上一版本** to roll back. Sites may still require sign-in.
+
 `Browser login` uses `chrome` by default; an empty `Cookie source` is also treated as `chrome`. To choose a specific source, use:
 
 | Cookie source | What it uses |

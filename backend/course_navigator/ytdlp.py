@@ -14,6 +14,7 @@ from threading import Event, Thread
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from .extractor import extractor_binary, pin_extractor
 from .whisper_model import ModelError, ensure_model
 from .models import DownloadRequest, ExtractRequest, TranscriptSegment, VideoMetadata
 from .processes import popen_hidden, resolve_tool, run_hidden, terminate_process_tree
@@ -79,10 +80,6 @@ def build_runtime_args() -> list[str]:
     return ["--no-js-runtimes", "--js-runtimes", runtime, "--no-playlist"]
 
 
-def extractor_binary() -> str:
-    return str(resolve_tool("yt-dlp") or "yt-dlp")
-
-
 def build_auth_args(request: ExtractRequest | DownloadRequest) -> list[str]:
     if request.mode == "normal":
         return []
@@ -110,6 +107,7 @@ class YtDlpRunner:
             return [self.binary]
         return [extractor_binary()]
 
+    @pin_extractor()
     def fetch_metadata(self, request: ExtractRequest) -> VideoMetadata:
         def metadata_command(active_request: ExtractRequest | DownloadRequest) -> list[str]:
             return [
@@ -161,6 +159,7 @@ class YtDlpRunner:
             automatic_captions=sorted((payload.get("automatic_captions") or {}).keys()),
         )
 
+    @pin_extractor()
     def extract_subtitles(
         self,
         request: ExtractRequest,
@@ -211,6 +210,7 @@ class YtDlpRunner:
             _subtitle_file_language(subtitle_file, metadata),
         )
 
+    @pin_extractor()
     def download_video(
         self,
         request: DownloadRequest,
@@ -291,6 +291,7 @@ class YtDlpRunner:
             raise YtDlpError("yt-dlp did not produce a video file")
         return max(candidates, key=lambda path: path.stat().st_mtime)
 
+    @pin_extractor()
     def extract_asr(
         self,
         request: ExtractRequest,
