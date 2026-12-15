@@ -148,3 +148,19 @@ async fn pipeline_reaps_children_and_only_publishes_success() {
         }
     }
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn worker_selection() {
+    use crate::whisper::select_worker;
+    let d = tempfile::tempdir().unwrap();
+    let cpu = build(d.path());
+    let token = CancellationToken::new();
+    assert_eq!(select_worker(cpu.clone(), &token).await, cpu);
+    let fast = d.path().join("asr-worker-avx2.exe");
+    fs::write(&fast, b"fixture").unwrap();
+    let slow = d.path().join("portable.exe");
+    fs::copy(&cpu, &slow).unwrap();
+    assert_eq!(select_worker(cpu, &token).await, fast);
+    assert_eq!(select_worker(slow.clone(), &token).await, slow);
+}

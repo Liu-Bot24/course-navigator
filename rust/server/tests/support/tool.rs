@@ -76,7 +76,11 @@ fn main() {
         return;
     }
     if args[0] == "--cpu" {
-        println!("avx2");
+        if env::current_exe().unwrap().file_stem().unwrap() == "portable" {
+            println!("portable")
+        } else {
+            println!("avx2")
+        }
         return;
     }
     if args[0] == "-nostdin" {

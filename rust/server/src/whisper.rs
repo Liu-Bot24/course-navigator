@@ -19,10 +19,9 @@ const URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggm
 fn env_value(name: &str) -> Option<String> {
     env::var(name).ok().filter(|s| !s.trim().is_empty())
 }
-fn root(ctx: &Run) -> PathBuf {
+fn root(data: &Path, configured: Option<String>) -> PathBuf {
     // Dev service never defaults to a production installation's model directory.
-    env_value("COURSE_NAVIGATOR_MODEL_DIR")
-        .map_or_else(|| ctx.data.join("models"), |p| processes::expand(p.trim()))
+    configured.map_or_else(|| data.join("models"), |p| processes::expand(p.trim()))
 }
 struct Model<'a> {
     url: &'a str,
@@ -36,7 +35,10 @@ async fn model(ctx: &Run) -> Result<PathBuf> {
         size: SIZE,
         hash: HASH,
     }
-    .ensure(ctx, root(ctx))
+    .ensure(
+        ctx,
+        root(&ctx.data, env_value("COURSE_NAVIGATOR_MODEL_DIR")),
+    )
     .await
 }
 impl Model<'_> {
@@ -185,8 +187,24 @@ fn language(s: &str) -> &str {
         _ => s,
     }
 }
+pub(crate) async fn select_worker(
+    worker: PathBuf,
+    token: &tokio_util::sync::CancellationToken,
+) -> PathBuf {
+    let optimized = worker.with_file_name("asr-worker-avx2.exe");
+    if cfg!(windows)
+        && optimized.is_file()
+        && processes::run(&worker, &["--cpu"], token, 5, |_| {})
+            .await
+            .is_ok_and(|o| o.success && o.stdout == "avx2")
+    {
+        optimized
+    } else {
+        worker
+    }
+}
 async fn pipe(ctx: &Run, source: &Path, subtitle: &Path, lang: &str) -> Result<()> {
-    let mut worker = tool("asr-worker")
+    let worker = tool("asr-worker")
         .or_else(|| {
             let p = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../target/bin")
@@ -197,15 +215,7 @@ async fn pipe(ctx: &Run, source: &Path, subtitle: &Path, lang: &str) -> Result<(
             bad("未找到本地 ASR 程序，请检查 asr-worker 或 COURSE_NAVIGATOR_WHISPER_BINARY")
         })?;
     let ffmpeg = tool("ffmpeg").ok_or_else(|| bad("本地 ASR 需要 ffmpeg"))?;
-    let optimized = worker.with_file_name("asr-worker-avx2.exe");
-    if cfg!(windows)
-        && optimized.is_file()
-        && processes::run(&worker, &["--cpu"], &ctx.token, 5, |_| {})
-            .await
-            .is_ok_and(|o| o.success && o.stdout == "avx2")
-    {
-        worker = optimized
-    }
+    let worker = select_worker(worker, &ctx.token).await;
     let model = model(ctx).await?;
     pipeline(ctx, source, subtitle, lang, &ffmpeg, &worker, &model).await
 }
@@ -546,6 +556,15 @@ mod tests {
         for mode in ["stale", "full", "prefix"] {
             exercise(mode).await
         }
+    }
+    #[test]
+    fn model_location() {
+        let data = Path::new("isolated");
+        assert_eq!(root(data, None), data.join("models"));
+        assert_eq!(
+            root(data, Some(" alternative ".into())),
+            Path::new("alternative")
+        );
     }
     #[test]
     fn virtualenv_fallback() {
