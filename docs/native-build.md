@@ -8,3 +8,13 @@
 单独测试工作进程前先运行 `node scripts/prepare-libclang.mjs`，再执行 `cargo test --manifest-path rust/Cargo.toml`。在 Windows 上脚本按 `scripts/components.json` 的 SHA-256 校验 PyPI 的 libclang 18.1.1 wheel，只提取 DLL。在 Mac 上使用 Xcode 的 libclang。Cargo 从本项目的 `output/libclang` 加载，若已显式设置 `LIBCLANG_PATH` 则优先使用指定位置。无需安装 Python clang 包。
 
 `node scripts/build-asr-worker.mjs` 与桌面打包都会自动准备 libclang。Windows 工作进程的通用版和 AVX2 版使用独立的构建目录，Mac 版启用 Metal。
+
+## 共享库 FFmpeg
+
+Windows x64 另需 Git for Windows（含 Git Bash，`git --exec-path` 可用）和支持 zstd 的 Windows tar。构建脚本从官方发布获取 LLVM-MinGW 和 MSYS2 的 make、pkgconf、LAME、libxml2、libiconv、zlib 包，校验后仅解压到工作树。不用安装 MSYS2。建议工作树使用短路径，避免空格和非 ASCII 字符。
+
+在原生 Apple Silicon Mac 上使用 arm64 Homebrew，执行 `brew install cmake pkgconf lame`。需要 Bash、make、tar、xcrun、otool、install_name_tool、codesign、hdiutil、Swift 或 Python 3。系统 TLS、zlib 和 libxml2 由 SDK 提供。打包时将 LAME 动态库复制进应用，修改加载路径并重新签名。
+
+两平台均可运行 `node scripts/build-ffmpeg.mjs`。源码与工具按 `scripts/components.json` 固定版本和 SHA-256，配置见 `scripts/build-ffmpeg.sh`。构建缓存位于 `output/ffmpeg`，按平台、架构、构建脚本、工具和输入文件版本区分，复用前重算产物散列。下载缓存在 `output/components`。可通过 `COURSE_NAVIGATOR_BUILD_JOBS` 调整并行数。
+
+Windows 在 PowerShell 运行 `npm run launcher:build:windows`，Mac 在原生终端运行 `npm run launcher:dmg`。打包会自动完成上述构建。Mac 交付前检查 DMG 内应用的工具目录，在未安装 Homebrew 的环境运行 ffmpeg、ffprobe、yt-dlp、qjs 和本地转写，尤其核对 dylib 加载和 Metal。
