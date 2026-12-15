@@ -370,4 +370,3 @@ def test_platform_language_before_translation(tmp_path, track, tag):
     result = client.post("/api/extract", json={"url": "https://www.bilibili.com/video/BVfixture"}).json()
     assert result["transcript_language"] == tag
     assert client.get("/api/items/" + result["id"]).json()["transcript_language"] == tag
-

@@ -25,6 +25,9 @@ fn main() {
         writeln!(f, "{}", args.join("|")).unwrap();
     }
     if args[0] == "-v" {
+        if last.ends_with("broken.mp4") {
+            exit(1)
+        }
         println!("100");
         return;
     }

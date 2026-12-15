@@ -157,4 +157,3 @@ def attach(client, directory, runner, spies, name):
                             spies["captured"][field] = Path(value[field]) if field == "source_video_path" else value[field]
 
     client.event_hooks["response"].append(capture)
-

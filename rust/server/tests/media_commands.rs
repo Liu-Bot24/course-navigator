@@ -27,16 +27,38 @@ async fn media_tool_paths_profiles_legacy_and_online_chunks() {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let route = post(|bytes: Bytes| async move {
-        let body = String::from_utf8_lossy(&bytes);
-        assert!(body.contains("mp3") && body.contains("audio/mpeg"));
-        let index = if body.contains("part-001.mp3") {
-            1
-        } else {
-            assert!(body.contains("part-002.mp3"));
-            2
-        };
-        Json(json!({"segments":[{"start":0,"end":2,"text":index.to_string()}]}))
+    let (received, mut signal) = tokio::sync::mpsc::channel(4);
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state = mode.clone();
+    let route = post(move |bytes: Bytes| {
+        let received = received.clone();
+        let wait = state.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            use axum::response::IntoResponse;
+            if wait != 0 {
+                received.send(wait).await.unwrap();
+                if wait == 1 {
+                    std::future::pending::<()>().await
+                }
+                let (mut tx, rx) = tokio::io::duplex(128);
+                tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    let _ = tx.write_all(b"{").await;
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                });
+                return axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(rx))
+                    .into_response();
+            }
+            let body = String::from_utf8_lossy(&bytes);
+            assert!(body.contains("mp3") && body.contains("audio/mpeg"));
+            let index = if body.contains("part-001.mp3") {
+                1
+            } else {
+                assert!(body.contains("part-002.mp3"));
+                2
+            };
+            Json(json!({"segments":[{"start":0,"end":2,"text":index.to_string()}]})).into_response()
+        }
     });
     let mock = tokio::spawn(async move {
         axum::serve(
@@ -130,6 +152,65 @@ async fn media_tool_paths_profiles_legacy_and_online_chunks() {
     assert!(workspace
         .join(Path::new(download["path"].as_str().unwrap()))
         .is_file());
+    let cached = workspace.join(download["path"].as_str().unwrap());
+    let failed = send(
+        "items/lesson/download",
+        json!({"url":"profile","mode":"browser","browser":"chrome:Bad"}),
+    )
+    .await;
+    assert!(failed["detail"].as_str().unwrap().contains("YouTube"));
+    assert_eq!(fs::read(&cached).unwrap(), b"video");
+    for wait in [1, 2] {
+        mode.store(wait, std::sync::atomic::Ordering::SeqCst);
+        let job=send("extract-jobs",json!({"url":"profile","subtitle_source":"online_asr","mode":"browser","browser":"chrome"})).await;
+        let id = job["job_id"].as_str().unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), signal.recv())
+                .await
+                .unwrap(),
+            Some(wait)
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let status = send(&format!("jobs/{id}/cancel"), json!({})).await;
+        assert_eq!(status["status"], "cancelling");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let job = client
+                    .get(format!("{url}/api/jobs/{id}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                if job["status"] == "cancelled" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let saved = client
+            .get(format!("{url}/api/items/lesson"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(saved["transcript"][1]["start"], 45.);
+        let folder = workspace
+            .join("subtitles/lesson")
+            .join(saved["instance_id"].as_str().unwrap());
+        let kept: Vec<_> = folder.read_dir().unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path().read_dir().unwrap().count(), 3);
+    }
+    let broken = root.join("broken.mp4");
+    fs::write(&broken, "invalid").unwrap();
+    let item = send("local-video-paths", json!({"paths":[broken]})).await;
+    assert!(item[0]["duration"].is_null());
     drop(child.stdin.take());
     assert!(tokio::time::timeout(Duration::from_secs(5), child.wait())
         .await
