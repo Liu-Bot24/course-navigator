@@ -1,0 +1,323 @@
+//! Admission counts both running jobs and jobs physically in the queue.
+//! Dispatch only runnable keys, so waiting for a course never occupies a worker.
+use navigator_core::{id, missing, now, Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Study,
+    Download,
+    Extract,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Progress {
+    pub job_id: String,
+    pub item_id: String,
+    pub status: String,
+    pub progress: u8,
+    pub phase: String,
+    pub message: String,
+    pub error: Option<String>,
+    pub started_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+impl Progress {
+    fn stage(&mut self, status: &str, message: &str) {
+        self.status = status.into();
+        self.phase = status.into();
+        self.message = message.into();
+        self.updated_at = Some(now());
+    }
+}
+#[derive(Clone)]
+pub struct Context {
+    pub token: CancellationToken,
+    id: String,
+    jobs: Jobs,
+}
+impl Context {
+    pub fn progress(&self, n: u8, phase: &str, message: &str) {
+        let mut state = self.jobs.inner.lock().unwrap();
+        if let Some(job) = state.jobs.get_mut(&self.id) {
+            if job.progress.status == "running" {
+                job.progress.progress = n.min(100);
+                job.progress.phase = phase.into();
+                job.progress.message = message.into();
+                job.progress.updated_at = Some(now());
+            }
+        }
+    }
+}
+type Work = Box<
+    dyn FnOnce(Context) -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>>
+        + Send,
+>;
+struct Job {
+    kind: Kind,
+    progress: Progress,
+    instance: String,
+    token: CancellationToken,
+    work: Option<Work>,
+}
+#[derive(Default)]
+struct State {
+    jobs: HashMap<String, Job>,
+    pending: VecDeque<String>,
+    running: Vec<String>,
+    done: VecDeque<(Instant, String)>,
+    closed: bool,
+}
+impl State {
+    fn prune(&mut self) {
+        while self.done.len() > 200
+            || self
+                .done
+                .front()
+                .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(3600))
+        {
+            let (_, id) = self.done.pop_front().unwrap();
+            self.jobs.remove(&id);
+        }
+    }
+    fn dispatch(&mut self, jobs: Jobs) {
+        while !self.closed {
+            let Some(i) = self.pending.iter().position(|key| {
+                let job = &self.jobs[key];
+                let active = self.running.iter().map(|k| &self.jobs[k]);
+                !active
+                    .clone()
+                    .any(|j| j.progress.item_id == job.progress.item_id)
+                    && active.filter(|j| j.kind == job.kind).count()
+                        < if job.kind == Kind::Study { 2 } else { 1 }
+            }) else {
+                break;
+            };
+            let key = self.pending.remove(i).unwrap();
+            self.running.push(key.clone());
+            let job = self.jobs.get_mut(&key).unwrap();
+            job.progress.started_at = Some(now());
+            job.progress.stage("running", "任务进行中");
+            let ctx = Context {
+                token: job.token.clone(),
+                id: key.clone(),
+                jobs: jobs.clone(),
+            };
+            let f = job.work.take().unwrap();
+            let owner = jobs.clone();
+            tokio::spawn(async move {
+                let result = tokio::spawn(async move { f(ctx).await })
+                    .await
+                    .unwrap_or_else(|_| Err("任务执行失败".into()));
+                owner.finish(key, result);
+            });
+        }
+    }
+    fn cancel(&mut self, key: &str) -> Result<Progress> {
+        let job = self
+            .jobs
+            .get_mut(key)
+            .ok_or_else(|| missing("Study job not found"))?;
+        match job.progress.status.as_str() {
+            "queued" => {
+                job.token.cancel();
+                job.work.take();
+                self.pending.retain(|k| k != key);
+                job.progress.stage("cancelled", "任务已取消");
+                job.progress.progress = 100;
+                self.done.push_back((Instant::now(), key.into()));
+            }
+            "running" => {
+                job.token.cancel();
+                job.progress.stage("cancelling", "正在取消任务");
+            }
+            _ => (),
+        }
+        Ok(job.progress.clone())
+    }
+}
+#[derive(Default, Clone)]
+pub struct Jobs {
+    inner: Arc<Mutex<State>>,
+    drain: Arc<Notify>,
+}
+impl Jobs {
+    pub fn submit<F, Fut>(
+        &self,
+        kind: Kind,
+        item: &str,
+        instance: &str,
+        work: F,
+    ) -> Result<Progress>
+    where
+        F: FnOnce(Context) -> Fut + Send + 'static,
+        Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
+        let mut state = self.inner.lock().unwrap();
+        state.prune();
+        if state.closed {
+            return Err(Error(503, json!("服务正在退出，请稍后重试。")));
+        }
+        if state.pending.len() + state.running.len() >= 64 {
+            return Err(Error(429, json!("后台任务队列已满，请等待已有任务完成。")));
+        }
+        let key = id();
+        let progress = Progress {
+            job_id: key.clone(),
+            item_id: item.into(),
+            status: "queued".into(),
+            progress: 0,
+            phase: "queued".into(),
+            message: "等待执行".into(),
+            error: None,
+            started_at: None,
+            updated_at: Some(now()),
+        };
+        state.jobs.insert(
+            key.clone(),
+            Job {
+                kind,
+                progress: progress.clone(),
+                instance: instance.into(),
+                token: CancellationToken::new(),
+                work: Some(Box::new(move |ctx| Box::pin(work(ctx)))),
+            },
+        );
+        state.pending.push_back(key);
+        state.dispatch(self.clone());
+        Ok(progress)
+    }
+    fn finish(&self, key: String, result: std::result::Result<(), String>) {
+        let mut state = self.inner.lock().unwrap();
+        state.running.retain(|k| k != &key);
+        let job = state.jobs.get_mut(&key).unwrap();
+        let p = &mut job.progress;
+        p.progress = 100;
+        if job.token.is_cancelled() {
+            p.stage("cancelled", "任务已取消");
+        } else if let Err(e) = result {
+            p.stage("failed", "任务失败");
+            p.error = Some(e);
+        } else {
+            p.stage("succeeded", "任务已完成");
+            p.phase = "complete".into();
+        }
+        let item = p.item_id.clone();
+        state.done.push_back((Instant::now(), key));
+        state.prune();
+        let (mut others, same): (VecDeque<_>, VecDeque<_>) = state
+            .pending
+            .drain(..)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .partition(|k| state.jobs[k].progress.item_id != item);
+        others.extend(same);
+        state.pending = others;
+        state.dispatch(self.clone());
+        if state.running.is_empty() {
+            self.drain.notify_waiters();
+        }
+    }
+    pub fn get(&self, key: &str) -> Result<Progress> {
+        let mut s = self.inner.lock().unwrap();
+        s.prune();
+        s.jobs
+            .get(key)
+            .map(|j| j.progress.clone())
+            .ok_or_else(|| missing("Study job not found"))
+    }
+    pub fn cancel(&self, key: &str) -> Result<Progress> {
+        self.inner.lock().unwrap().cancel(key)
+    }
+    pub fn invalidate(&self, item: &str, instance: &str) {
+        let mut s = self.inner.lock().unwrap();
+        let targets: Vec<_> = s
+            .jobs
+            .iter()
+            .filter(|(_, j)| j.progress.item_id == item && j.instance == instance)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in targets {
+            let _ = s.cancel(&key);
+        }
+    }
+    pub async fn shutdown(&self) {
+        let notified = self.drain.notified();
+        {
+            let mut s = self.inner.lock().unwrap();
+            s.closed = true;
+            let keys: Vec<_> = s.pending.iter().chain(s.running.iter()).cloned().collect();
+            for key in keys {
+                let _ = s.cancel(&key);
+            }
+            if s.running.is_empty() {
+                return;
+            }
+        }
+        notified.await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    async fn wait(c: Context) -> std::result::Result<(), String> {
+        c.progress(42, "test", "模拟任务");
+        c.token.cancelled().await;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn concurrency_capacity_shutdown() {
+        let jobs = Jobs::default();
+        let submit = |kind, id: &str| jobs.submit(kind, id, "original", wait);
+        let a = submit(Kind::Study, "a").unwrap();
+        let b = submit(Kind::Study, "a").unwrap();
+        let c = submit(Kind::Study, "b").unwrap();
+        let d = submit(Kind::Study, "c").unwrap();
+        for kind in [Kind::Extract, Kind::Download] {
+            let x = submit(kind, &format!("{kind:?}")).unwrap();
+            let y = submit(kind, "y").unwrap();
+            assert_eq!(jobs.get(&x.job_id).unwrap().status, "running");
+            assert_eq!(jobs.get(&y.job_id).unwrap().status, "queued");
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(jobs.get(&b.job_id).unwrap().status, "queued");
+        assert_eq!(jobs.get(&c.job_id).unwrap().status, "running");
+        assert_eq!(jobs.get(&d.job_id).unwrap().status, "queued");
+        for _ in 8..64 {
+            submit(Kind::Study, "c").unwrap();
+        }
+        assert_eq!(submit(Kind::Study, "a").unwrap_err().0, 429);
+        assert_eq!(jobs.cancel(&b.job_id).unwrap().status, "cancelled");
+        submit(Kind::Study, "c").unwrap();
+        assert_eq!(jobs.cancel(&a.job_id).unwrap().status, "cancelling");
+        jobs.shutdown().await;
+        assert_eq!(jobs.get(&a.job_id).unwrap().status, "cancelled");
+        assert_eq!(submit(Kind::Study, "a").unwrap_err().0, 503);
+    }
+    #[tokio::test]
+    async fn failures_release_slot_and_retention_is_bounded() {
+        let j = Jobs::default();
+        let first = j
+            .submit(Kind::Study, "a", "x", |_| async { Err("failed".into()) })
+            .unwrap();
+        for _ in 0..201 {
+            let p = j
+                .submit(Kind::Study, "a", "x", |_| async { Ok(()) })
+                .unwrap();
+            while j.get(&p.job_id).unwrap().status != "succeeded" {
+                tokio::task::yield_now().await;
+            }
+        }
+        assert_eq!(j.get(&first.job_id).unwrap_err().0, 404);
+        j.shutdown().await;
+    }
+}
