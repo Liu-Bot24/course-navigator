@@ -1,0 +1,19 @@
+[package]
+name = "navigator-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+navigator-shared = { path = "../shared" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tempfile.workspace = true
+regex.workspace = true
+sha2 = "0.10"
+ryu = "1"
+percent-encoding = "2"
+dunce = "1"
+unicode-casefold = "0.2"

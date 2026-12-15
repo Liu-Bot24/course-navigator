@@ -1,0 +1,24 @@
+[package]
+name = "navigator-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+navigator-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+axum = "0.8"
+tokio = {version="1", features=["rt-multi-thread","macros","fs","signal","io-util","time","net","sync"]}
+tokio-util = { version="0.7", features=["io"] }
+mime_guess = "2"
+httpdate = "1"
+md5 = "0.8"
+hostname = "0.4"
+percent-encoding = "2"
+reqwest = {version="0.12",default-features=false,features=["json","native-tls"]}
+
+[dev-dependencies]
+tempfile.workspace = true

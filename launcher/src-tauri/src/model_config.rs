@@ -1,3 +1,4 @@
+use navigator_shared::{llm_service_identity, preview_key, profile_name_from_model, transcription_endpoint};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -533,42 +534,6 @@ fn merge_custom_online_service(
     }
 }
 
-/// Mirrors the backend's `llm_service_identity`: two settings with the same
-/// identity send requests to the same endpoints.
-fn llm_service_identity(base_url: &str, provider_type: &str) -> (String, String) {
-    let mut base = base_url.trim().trim_end_matches('/').to_string();
-    let suffixes: &[&str] = if provider_type == "anthropic" {
-        &["/messages", "/models"]
-    } else {
-        &["/chat/completions", "/models"]
-    };
-    if let Some(suffix) = suffixes.iter().find(|suffix| base.ends_with(*suffix)) {
-        base.truncate(base.len() - suffix.len());
-        base = base.trim_end_matches('/').to_string();
-    } else if provider_type == "anthropic" {
-        let after_scheme = base.split_once("://").map_or(base.as_str(), |(_, rest)| rest);
-        let path_start = after_scheme.find(['/', '?', '#']);
-        let authority = &after_scheme[..path_start.unwrap_or(after_scheme.len())];
-        let host = authority.rsplit('@').next().unwrap_or(authority);
-        let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-        let has_path = path_start.is_some_and(|start| after_scheme[start..].starts_with('/'));
-        if (host == "api.anthropic.com" && !has_path) || base.ends_with("/anthropic") {
-            base.push_str("/v1");
-        }
-    }
-    (provider_type.to_string(), base)
-}
-
-/// Mirrors the backend's transcription endpoint for a custom online ASR.
-fn transcription_endpoint(base_url: &str) -> String {
-    let base = base_url.trim().trim_end_matches('/');
-    if base.ends_with("/audio/transcriptions") {
-        base.to_string()
-    } else {
-        format!("{base}/audio/transcriptions")
-    }
-}
-
 fn secret_or_current(input: Option<String>, current: Option<String>) -> Option<String> {
     match input {
         Some(value) if !value.trim().is_empty() => Some(value.trim().to_string()),
@@ -822,22 +787,6 @@ fn sync_backend_settings(config: &LauncherConfig, settings: &StoredModelSettings
     runtime::send_service_json(config, "PUT", "/api/settings/online-asr", Some(&online_body))
 }
 
-fn preview_key(api_key: Option<&str>) -> Option<String> {
-    let api_key = api_key?.trim();
-    if api_key.is_empty() {
-        return None;
-    }
-    if api_key.len() <= 10 {
-        return Some("*".repeat(api_key.len()));
-    }
-    Some(format!(
-        "{}{}{}",
-        &api_key[..4],
-        "*".repeat(8),
-        &api_key[api_key.len() - 4..]
-    ))
-}
-
 fn role_id_or_first(
     role_id: Option<&String>,
     profiles: &[StoredModelProfile],
@@ -850,21 +799,6 @@ fn role_id_or_first(
         role_id.clone()
     } else {
         first_id.to_string()
-    }
-}
-
-fn profile_name_from_model(model: &str) -> String {
-    let name = model
-        .rsplit('/')
-        .next()
-        .unwrap_or(model)
-        .replace(['-', '_'], " ")
-        .trim()
-        .to_string();
-    if name.is_empty() {
-        "Default Model".to_string()
-    } else {
-        name
     }
 }
 

@@ -16,8 +16,7 @@ const MANAGED_ENV_KEYS: &[&str] = &[
 ];
 const RUNTIME_RESOURCE_DIR: &str = "runtime-source";
 const RUNTIME_MANIFEST_FILE: &str = ".course-navigator-runtime.json";
-pub const DEFAULT_API_PORT: u16 = 18000;
-pub const DEFAULT_WEB_PORT: u16 = 15173;
+pub use navigator_shared::{DEFAULT_API_PORT, DEFAULT_WEB_PORT};
 const LEGACY_DEFAULT_API_PORT: u16 = 8000;
 const LEGACY_DEFAULT_WEB_PORT: u16 = 5173;
 const PRESERVED_RUNTIME_ENTRIES: &[&str] = &[

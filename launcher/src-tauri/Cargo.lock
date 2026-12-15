@@ -579,6 +579,7 @@ dependencies = [
 name = "course-navigator-launcher"
 version = "0.1.9"
 dependencies = [
+ "navigator-shared",
  "open",
  "rfd",
  "serde",
@@ -2121,6 +2122,10 @@ dependencies = [
  "thiserror 2.0.18",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "navigator-shared"
+version = "0.1.0"
 
 [[package]]
 name = "ndk"

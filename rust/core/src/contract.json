@@ -1,0 +1,368 @@
+{
+  "TranscriptSegment": {
+    "start": {"minimum": 0, "type": "number"},
+    "end": {"minimum": 0, "type": "number"},
+    "text": {"type": "string"}
+  },
+  "ExtractRequest": {
+    "url": {"type": "string", "source": true},
+    "mode": {"enum": ["normal", "browser", "cookies"], "type": "string", "default": "normal"},
+    "browser": {"type": "string", "default": "chrome"},
+    "cookies_path": {"type": "string", "nullable": true, "default": null},
+    "language": {"type": "string", "default": "auto"},
+    "subtitle_source": {"enum": ["subtitles", "asr", "online_asr", "imported"], "type": "string", "default": "subtitles"}
+  },
+  "DownloadRequest": {
+    "url": {"type": "string", "source": true},
+    "mode": {"enum": ["normal", "browser", "cookies"], "type": "string", "default": "normal"},
+    "browser": {"type": "string", "default": "chrome"},
+    "cookies_path": {"type": "string", "nullable": true, "default": null}
+  },
+  "CookieTextRequest": {
+    "text": {"minLength": 1, "type": "string"}
+  },
+  "CookieTextResponse": {
+    "path": {"type": "string"}
+  },
+  "LocalVideoPathImportRequest": {
+    "paths": {"items": {"type": "string"}, "minItems": 1, "type": "array"},
+    "mode": {"enum": ["workspace", "external"], "type": "string", "default": "external"}
+  },
+  "LocalVideoFilePickerRequest": {
+    "mode": {"enum": ["workspace", "external"], "type": "string", "default": "external"}
+  },
+  "VideoSourceBindingRequest": {
+    "source_type": {"enum": ["remote", "external"], "type": "string"},
+    "url": {"type": "string", "nullable": true, "default": null},
+    "path": {"type": "string", "nullable": true, "default": null}
+  },
+  "StudyRequest": {
+    "output_language": {"enum": ["zh-CN", "en", "ja"], "type": "string", "default": "zh-CN"},
+    "section": {"enum": ["all", "guide", "outline", "detailed", "high"], "type": "string", "default": "all"},
+    "detail_level": {"enum": ["fast", "standard", "detailed", "faithful"], "type": "string", "nullable": true, "default": null}
+  },
+  "TranscriptUpdateRequest": {
+    "transcript": {"items": {"model": "TranscriptSegment"}, "type": "array"},
+    "language": {"pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$", "type": "string", "nullable": true, "default": null}
+  },
+  "CourseItemUpdate": {
+    "title": {"maxLength": 200, "minLength": 1, "type": "string", "nullable": true, "default": null},
+    "translated_title": {"maxLength": 200, "type": "string", "nullable": true, "default": null},
+    "collection_group_title": {"maxLength": 200, "type": "string", "nullable": true, "default": null},
+    "collection_title": {"maxLength": 200, "type": "string", "nullable": true, "default": null},
+    "course_index": {"type": "number", "nullable": true, "default": null},
+    "sort_order": {"type": "number", "nullable": true, "default": null}
+  },
+  "LibraryState": {
+    "manual_collections": {"items": {"type": "string"}, "type": "array", "default": []},
+    "manual_collection_groups": {"items": {"type": "string"}, "type": "array", "default": []},
+    "collection_order": {"items": {"type": "string"}, "type": "array", "default": []},
+    "collection_group_order": {"items": {"type": "string"}, "type": "array", "default": []},
+    "collection_group_assignments": {"additionalProperties": {"type": "string"}, "type": "object", "default": {}}
+  },
+  "StudyJobStatus": {
+    "job_id": {"type": "string"},
+    "item_id": {"type": "string"},
+    "status": {"enum": ["queued", "running", "cancelling", "cancelled", "succeeded", "failed"], "type": "string"},
+    "progress": {"maximum": 100, "minimum": 0, "type": "integer"},
+    "phase": {"type": "string"},
+    "message": {"type": "string"},
+    "error": {"type": "string", "nullable": true, "default": null},
+    "started_at": {"type": "string", "nullable": true, "default": null},
+    "updated_at": {"type": "string", "nullable": true, "default": null}
+  },
+  "ModelProfileResponse": {
+    "id": {"type": "string"},
+    "name": {"type": "string"},
+    "provider_type": {"enum": ["openai", "anthropic"], "type": "string", "default": "openai"},
+    "base_url": {"type": "string"},
+    "model": {"type": "string"},
+    "context_window": {"minimum": 1, "type": "integer", "nullable": true, "default": null},
+    "max_tokens": {"minimum": 1, "type": "integer", "nullable": true, "default": null},
+    "has_api_key": {"type": "boolean"},
+    "api_key_preview": {"type": "string", "nullable": true, "default": null}
+  },
+  "ModelProfileUpdate": {
+    "id": {"type": "string"},
+    "name": {"type": "string"},
+    "provider_type": {"enum": ["openai", "anthropic"], "type": "string", "default": "openai"},
+    "base_url": {"type": "string"},
+    "model": {"type": "string"},
+    "context_window": {"minimum": 1, "type": "integer", "nullable": true, "default": null},
+    "max_tokens": {"minimum": 1, "type": "integer", "nullable": true, "default": null},
+    "api_key": {"type": "string", "nullable": true, "default": null}
+  },
+  "TaskParameterOverride": {
+    "temperature": {"maximum": 2, "minimum": 0, "type": "number", "nullable": true, "default": null},
+    "max_tokens": {"minimum": 1, "type": "integer", "nullable": true, "default": null}
+  },
+  "ModelSettingsResponse": {
+    "profiles": {"items": {"model": "ModelProfileResponse"}, "type": "array"},
+    "translation_model_id": {"type": "string"},
+    "learning_model_id": {"type": "string"},
+    "global_model_id": {"type": "string"},
+    "asr_model_id": {"type": "string", "default": "default"},
+    "study_detail_level": {"enum": ["fast", "standard", "detailed", "faithful"], "type": "string", "default": "faithful"},
+    "task_parameters": {"additionalProperties": {"model": "TaskParameterOverride"}, "propertyNames": {"enum": ["title_translation", "subtitle_translation", "asr_correction", "semantic_segmentation", "guide", "outline", "interpretation", "high_fidelity"]}, "type": "object", "default": {}}
+  },
+  "ModelSettingsUpdate": {
+    "profiles": {"items": {"model": "ModelProfileUpdate"}, "type": "array"},
+    "translation_model_id": {"type": "string"},
+    "learning_model_id": {"type": "string"},
+    "global_model_id": {"type": "string"},
+    "asr_model_id": {"type": "string", "default": "default"},
+    "study_detail_level": {"enum": ["fast", "standard", "detailed", "faithful"], "type": "string", "default": "faithful"},
+    "task_parameters": {"additionalProperties": {"model": "TaskParameterOverride"}, "propertyNames": {"enum": ["title_translation", "subtitle_translation", "asr_correction", "semantic_segmentation", "guide", "outline", "interpretation", "high_fidelity"]}, "type": "object", "default": {}}
+  },
+  "AsrCorrectionSearchConfig": {
+    "enabled": {"type": "boolean", "default": false},
+    "provider": {"enum": ["tavily", "firecrawl"], "type": "string", "default": "tavily"},
+    "api_key": {"type": "string", "nullable": true, "default": null},
+    "base_url": {"type": "string", "nullable": true, "default": null},
+    "result_limit": {"maximum": 10, "minimum": 1, "type": "integer", "default": 5}
+  },
+  "AsrSearchServiceSettingsResponse": {
+    "base_url": {"type": "string", "nullable": true, "default": null},
+    "has_api_key": {"type": "boolean", "default": false},
+    "api_key_preview": {"type": "string", "nullable": true, "default": null}
+  },
+  "AsrSearchSettingsResponse": {
+    "enabled": {"type": "boolean", "default": false},
+    "provider": {"enum": ["tavily", "firecrawl"], "type": "string", "default": "tavily"},
+    "result_limit": {"maximum": 10, "minimum": 1, "type": "integer", "default": 5},
+    "min_confidence": {"maximum": 100, "minimum": 0, "type": "integer", "default": 80},
+    "tavily": {"model": "AsrSearchServiceSettingsResponse", "default": {"base_url": null, "has_api_key": false, "api_key_preview": null}},
+    "firecrawl": {"model": "AsrSearchServiceSettingsResponse", "default": {"base_url": null, "has_api_key": false, "api_key_preview": null}}
+  },
+  "AsrSearchServiceSettingsUpdate": {
+    "base_url": {"type": "string", "nullable": true, "default": null},
+    "api_key": {"type": "string", "nullable": true, "default": null}
+  },
+  "AsrSearchSettingsUpdate": {
+    "enabled": {"type": "boolean", "nullable": true, "default": null},
+    "provider": {"enum": ["tavily", "firecrawl"], "type": "string", "nullable": true, "default": null},
+    "result_limit": {"maximum": 10, "minimum": 1, "type": "integer", "nullable": true, "default": null},
+    "min_confidence": {"maximum": 100, "minimum": 0, "type": "integer", "nullable": true, "default": null},
+    "tavily": {"model": "AsrSearchServiceSettingsUpdate", "nullable": true, "default": null},
+    "firecrawl": {"model": "AsrSearchServiceSettingsUpdate", "nullable": true, "default": null}
+  },
+  "OnlineAsrServiceSettingsResponse": {
+    "api_key_preview": {"type": "string", "nullable": true, "default": null},
+    "has_api_key": {"type": "boolean", "default": false}
+  },
+  "OnlineAsrCustomSettingsResponse": {
+    "base_url": {"type": "string", "nullable": true, "default": null},
+    "model": {"type": "string", "nullable": true, "default": null},
+    "api_key_preview": {"type": "string", "nullable": true, "default": null},
+    "has_api_key": {"type": "boolean", "default": false}
+  },
+  "OnlineAsrSettingsResponse": {
+    "provider": {"enum": ["none", "openai", "groq", "xai", "custom"], "type": "string", "default": "none"},
+    "openai": {"model": "OnlineAsrServiceSettingsResponse", "default": {"api_key_preview": null, "has_api_key": false}},
+    "groq": {"model": "OnlineAsrServiceSettingsResponse", "default": {"api_key_preview": null, "has_api_key": false}},
+    "xai": {"model": "OnlineAsrServiceSettingsResponse", "default": {"api_key_preview": null, "has_api_key": false}},
+    "custom": {"model": "OnlineAsrCustomSettingsResponse", "default": {"base_url": null, "model": null, "api_key_preview": null, "has_api_key": false}}
+  },
+  "OnlineAsrServiceSettingsUpdate": {
+    "model": {"type": "string", "nullable": true, "default": null},
+    "api_key": {"type": "string", "nullable": true, "default": null}
+  },
+  "OnlineAsrCustomSettingsUpdate": {
+    "base_url": {"type": "string", "nullable": true, "default": null},
+    "model": {"type": "string", "nullable": true, "default": null},
+    "api_key": {"type": "string", "nullable": true, "default": null}
+  },
+  "OnlineAsrSettingsUpdate": {
+    "provider": {"enum": ["none", "openai", "groq", "xai", "custom"], "type": "string", "nullable": true, "default": null},
+    "openai": {"model": "OnlineAsrServiceSettingsUpdate", "nullable": true, "default": null},
+    "groq": {"model": "OnlineAsrServiceSettingsUpdate", "nullable": true, "default": null},
+    "xai": {"model": "OnlineAsrServiceSettingsUpdate", "nullable": true, "default": null},
+    "custom": {"model": "OnlineAsrCustomSettingsUpdate", "nullable": true, "default": null}
+  },
+  "AsrCacheSettingsResponse": {
+    "size_bytes": {"minimum": 0, "type": "integer"},
+    "threshold_bytes": {"minimum": 1, "type": "integer"},
+    "auto_cleanup_enabled": {"type": "boolean", "default": true}
+  },
+  "AsrCacheSettingsUpdate": {
+    "auto_cleanup_enabled": {"type": "boolean"}
+  },
+  "AsrCacheCleanupResponse": {
+    "size_bytes": {"minimum": 0, "type": "integer"},
+    "threshold_bytes": {"minimum": 1, "type": "integer"},
+    "auto_cleanup_enabled": {"type": "boolean", "default": true},
+    "cleaned_bytes": {"minimum": 0, "type": "integer"}
+  },
+  "AsrCorrectionRequest": {
+    "output_language": {"enum": ["zh-CN", "en", "ja"], "type": "string", "default": "zh-CN"},
+    "transcript": {"items": {"model": "TranscriptSegment"}, "type": "array", "nullable": true, "default": null},
+    "model_id": {"type": "string", "nullable": true, "default": null},
+    "user_context": {"maxLength": 8000, "type": "string", "nullable": true, "default": null},
+    "search": {"model": "AsrCorrectionSearchConfig", "default": {"enabled": false, "provider": "tavily", "api_key": null, "base_url": null, "result_limit": 5}},
+    "min_confidence": {"maximum": 100, "minimum": 0, "type": "integer", "nullable": true, "default": null}
+  },
+  "AsrCorrectionSuggestion": {
+    "id": {"type": "string"},
+    "segment_index": {"minimum": 0, "type": "integer"},
+    "start": {"minimum": 0, "type": "number"},
+    "end": {"minimum": 0, "type": "number"},
+    "original_text": {"type": "string"},
+    "corrected_text": {"type": "string"},
+    "confidence": {"maximum": 1, "minimum": 0, "type": "number"},
+    "reason": {"type": "string"},
+    "evidence": {"type": "string", "nullable": true, "default": null},
+    "status": {"enum": ["pending", "accepted", "rejected"], "type": "string", "default": "pending"},
+    "source": {"enum": ["model", "search"], "type": "string", "default": "model"}
+  },
+  "AsrCorrectionResult": {
+    "job_id": {"type": "string"},
+    "item_id": {"type": "string"},
+    "generated_at": {"type": "string"},
+    "search_enabled": {"type": "boolean", "default": false},
+    "search_provider": {"enum": ["tavily", "firecrawl"], "type": "string", "nullable": true, "default": null},
+    "suggestions": {"items": {"model": "AsrCorrectionSuggestion"}, "type": "array", "default": []}
+  },
+  "ModelListRequest": {
+    "provider_type": {"enum": ["openai", "anthropic"], "type": "string", "default": "openai"},
+    "base_url": {"type": "string"},
+    "api_key": {"type": "string", "nullable": true, "default": null},
+    "profile_id": {"type": "string", "nullable": true, "default": null}
+  },
+  "ModelListResponse": {
+    "models": {"items": {"type": "string"}, "type": "array"}
+  },
+  "DownloadResponse": {
+    "path": {"type": "string"}
+  },
+  "VideoMetadata": {
+    "id": {"type": "string"},
+    "title": {"type": "string"},
+    "duration": {"type": "number", "nullable": true, "default": null},
+    "uploader": {"type": "string", "nullable": true, "default": null},
+    "channel": {"type": "string", "nullable": true, "default": null},
+    "creator": {"type": "string", "nullable": true, "default": null},
+    "description": {"type": "string", "nullable": true, "default": null},
+    "playlist_title": {"type": "string", "nullable": true, "default": null},
+    "playlist_index": {"type": "integer", "nullable": true, "default": null},
+    "webpage_url": {"type": "string"},
+    "extractor": {"type": "string"},
+    "stream_url": {"type": "string", "nullable": true, "default": null},
+    "hls_manifest_url": {"type": "string", "nullable": true, "default": null},
+    "language": {"type": "string", "nullable": true, "default": null},
+    "subtitles": {"items": {"type": "string"}, "type": "array", "default": []},
+    "automatic_captions": {"items": {"type": "string"}, "type": "array", "default": []}
+  },
+  "CourseItem": {
+    "id": {"type": "string"},
+    "instance_id": {"pattern": "^[0-9a-f]{32}$", "type": "string", "uuid": true},
+    "source_identity": {"type": "string", "nullable": true, "default": null},
+    "media_revision": {"minimum": 0, "type": "integer", "default": 0},
+    "source_url": {"type": "string"},
+    "title": {"type": "string"},
+    "custom_title": {"type": "boolean", "default": false},
+    "video_source_type": {"enum": ["remote", "workspace", "external"], "type": "string", "default": "remote"},
+    "collection_group_title": {"type": "string", "nullable": true, "default": null},
+    "collection_title": {"type": "string", "nullable": true, "default": null},
+    "course_index": {"type": "number", "nullable": true, "default": null},
+    "sort_order": {"type": "number", "nullable": true, "default": null},
+    "duration": {"type": "number", "nullable": true, "default": null},
+    "created_at": {"type": "string"},
+    "transcript": {"items": {"model": "TranscriptSegment"}, "type": "array", "default": []},
+    "transcript_source": {"enum": ["subtitles", "asr", "online_asr", "imported"], "type": "string", "nullable": true, "default": null},
+    "transcript_language": {"type": "string", "nullable": true, "default": null},
+    "metadata": {"model": "VideoMetadata", "nullable": true, "default": null},
+    "study": {"model": "StudyMaterial", "nullable": true, "default": null},
+    "local_video_path": {"format": "path", "type": "string", "nullable": true, "default": null}
+  },
+  "CourseSummary": {
+    "id": {"type": "string"},
+    "instance_id": {"type": "string"},
+    "media_revision": {"type": "integer"},
+    "source_url": {"type": "string"},
+    "title": {"type": "string"},
+    "translated_title": {"type": "string", "nullable": true},
+    "collection_group_title": {"type": "string", "nullable": true},
+    "collection_title": {"type": "string", "nullable": true},
+    "course_index": {"type": "number", "nullable": true},
+    "sort_order": {"type": "number", "nullable": true},
+    "duration": {"type": "number", "nullable": true},
+    "created_at": {"type": "string"},
+    "video_source_type": {"enum": ["remote", "workspace", "external"], "type": "string"},
+    "local_video_path": {"type": "string", "nullable": true},
+    "has_transcript": {"type": "boolean"},
+    "has_metadata": {"type": "boolean"}
+  },
+  "TimeRange": {
+    "start": {"type": "number"},
+    "end": {"type": "number"},
+    "title": {"type": "string"},
+    "summary": {"type": "string"},
+    "priority": {"enum": ["focus", "skim", "skip", "review"], "type": "string", "default": "skim"}
+  },
+  "OutlineNode": {
+    "id": {"type": "string"},
+    "start": {"type": "number"},
+    "end": {"type": "number"},
+    "title": {"type": "string"},
+    "summary": {"type": "string"},
+    "children": {"items": {"model": "OutlineNode"}, "type": "array", "default": []}
+  },
+  "StudyMaterial": {
+    "output_language": {"enum": ["zh-CN", "en", "ja"], "type": "string", "nullable": true, "default": null},
+    "input_fingerprint": {"type": "string", "nullable": true, "default": null},
+    "generation_version": {"type": "integer", "nullable": true, "default": null},
+    "learning_complete": {"type": "boolean", "default": false},
+    "translation_complete": {"type": "boolean", "default": false},
+    "one_line": {"type": "string"},
+    "translated_title": {"type": "string", "nullable": true, "default": null},
+    "context_summary": {"type": "string", "nullable": true, "default": null},
+    "time_map": {"items": {"model": "TimeRange"}, "type": "array"},
+    "outline": {"items": {"model": "OutlineNode"}, "type": "array"},
+    "detailed_notes": {"type": "string"},
+    "high_fidelity_text": {"type": "string"},
+    "translated_transcript": {"items": {"model": "TranscriptSegment"}, "type": "array", "default": []},
+    "prerequisites": {"items": {"type": "string"}, "type": "array", "default": []},
+    "thought_prompts": {"items": {"type": "string"}, "type": "array", "default": []},
+    "review_suggestions": {"items": {"type": "string"}, "type": "array", "default": []},
+    "beginner_focus": {"items": {"type": "string"}, "type": "array", "default": []},
+    "experienced_guidance": {"items": {"type": "string"}, "type": "array", "default": []}
+  },
+  "CourseShareItem": {
+    "id": {"maxLength": 200, "type": "string", "nullable": true, "default": null},
+    "source_url": {"type": "string", "source": true},
+    "title": {"type": "string"},
+    "custom_title": {"type": "boolean", "default": false},
+    "collection_group_title": {"maxLength": 200, "type": "string", "nullable": true, "default": null},
+    "collection_title": {"maxLength": 200, "type": "string", "nullable": true, "default": null},
+    "course_index": {"type": "number", "nullable": true, "default": null},
+    "sort_order": {"type": "number", "nullable": true, "default": null},
+    "duration": {"type": "number", "nullable": true, "default": null},
+    "created_at": {"type": "string", "nullable": true, "default": null},
+    "transcript": {"items": {"model": "TranscriptSegment"}, "type": "array", "default": []},
+    "transcript_source": {"enum": ["subtitles", "asr", "online_asr", "imported"], "type": "string", "nullable": true, "default": null},
+    "transcript_language": {"type": "string", "nullable": true, "default": null},
+    "metadata": {"model": "VideoMetadata", "nullable": true, "default": null},
+    "study": {"model": "StudyMaterial", "nullable": true, "default": null}
+  },
+  "CourseSharePackage": {
+    "format": {"const": "course-navigator-share", "type": "string", "default": "course-navigator-share"},
+    "version": {"type": "integer", "default": 1},
+    "exported_at": {"type": "string", "nullable": true, "default": null},
+    "message": {"maxLength": 4000, "type": "string", "nullable": true, "default": null},
+    "items": {"items": {"model": "CourseShareItem"}, "type": "array"}
+  },
+  "CourseImportResponse": {
+    "items": {"items": {"model": "CourseItem"}, "type": "array"},
+    "message": {"type": "string", "nullable": true, "default": null}
+  },
+  "ModelProfileConfig": {
+    "id": {"type": "string"},
+    "name": {"type": "string"},
+    "provider_type": {"enum": ["openai", "anthropic"], "type": "string", "default": "openai"},
+    "base_url": {"type": "string"},
+    "model": {"type": "string"},
+    "context_window": {"type": "integer", "nullable": true, "default": null},
+    "max_tokens": {"type": "integer", "nullable": true, "default": null},
+    "api_key": {"type": "string", "nullable": true, "default": null}
+  }
+}

@@ -1,3 +1,4 @@
+use navigator_shared::{cache_files, prune_empty_dirs, THRESHOLD_BYTES};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,11 +11,6 @@ use crate::runtime::{self, ServiceState};
 
 const AUTO_CLEANUP_ENV_KEY: &str = "COURSE_NAVIGATOR_ASR_CACHE_AUTO_CLEANUP_ENABLED";
 const DATA_DIR_ENV_KEY: &str = "COURSE_NAVIGATOR_DATA_DIR";
-const THRESHOLD_BYTES: u64 = 500 * 1024 * 1024;
-const AUDIO_SUFFIXES: &[&str] = &[
-    "aac", "aiff", "alac", "flac", "m4a", "mka", "mp3", "ogg", "opus", "wav", "webm", "wma",
-];
-
 #[derive(Clone, Debug)]
 pub struct AsrCacheStatus {
     pub size_bytes: u64,
@@ -99,35 +95,6 @@ fn cache_size_bytes(config: &LauncherConfig, env: &BTreeMap<String, String>) -> 
         .sum()
 }
 
-fn cache_files(root: &Path) -> impl Iterator<Item = PathBuf> {
-    let mut files = Vec::new();
-    collect_cache_files(root, &mut files);
-    files.into_iter()
-}
-
-fn collect_cache_files(path: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_cache_files(&path, files);
-            continue;
-        }
-        let suffix = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| extension.to_ascii_lowercase());
-        if suffix
-            .as_deref()
-            .is_some_and(|extension| AUDIO_SUFFIXES.contains(&extension))
-        {
-            files.push(path);
-        }
-    }
-}
-
 fn cache_root(config: &LauncherConfig, env: &BTreeMap<String, String>) -> PathBuf {
     let project_root = Path::new(&config.project_root);
     let data_dir = env
@@ -141,29 +108,6 @@ fn cache_root(config: &LauncherConfig, env: &BTreeMap<String, String>) -> PathBu
         project_root.join(data_dir)
     };
     data_dir.join("subtitles")
-}
-
-fn prune_empty_dirs(root: &Path) {
-    let mut directories = Vec::new();
-    collect_dirs(root, &mut directories);
-    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    for directory in directories {
-        let _ = fs::remove_dir(directory);
-    }
-    let _ = fs::remove_dir(root);
-}
-
-fn collect_dirs(path: &Path, directories: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_dirs(&path, directories);
-            directories.push(path);
-        }
-    }
 }
 
 fn write_auto_cleanup_env(config: &LauncherConfig, enabled: bool) -> Result<(), String> {
