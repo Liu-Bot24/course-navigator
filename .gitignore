@@ -28,9 +28,9 @@ downloads/
 .internal-docs/
 launcher/src-tauri/gen/
 launcher/src-tauri/resources/runtime-source/**
-!launcher/src-tauri/resources/runtime-source/
-launcher/src-tauri/resources/runtime-source/.env.example
-!launcher/src-tauri/resources/runtime-source/.gitkeep
+launcher/src-tauri/resources/web/**
+!launcher/src-tauri/resources/web/
+!launcher/src-tauri/resources/web/.gitkeep
 launcher/src-tauri/resources/runtime-tools/**
 !launcher/src-tauri/resources/runtime-tools/
 !launcher/src-tauri/resources/runtime-tools/.gitkeep

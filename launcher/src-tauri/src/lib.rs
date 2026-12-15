@@ -1,7 +1,5 @@
 mod asr_cache;
 mod config;
-#[cfg(windows)]
-mod job;
 mod model_config;
 mod models;
 mod project_env;
@@ -9,15 +7,15 @@ mod runtime;
 mod workspace;
 
 use models::{LauncherConfig, LauncherStatus};
+#[cfg(target_os = "macos")]
+use tauri::ActivationPolicy;
+use tauri::RunEvent;
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
     Emitter, LogicalSize, Manager, Size,
 };
-use tauri::RunEvent;
-#[cfg(target_os = "macos")]
-use tauri::ActivationPolicy;
 
 const TRAY_ID: &str = "course-navigator-tray";
 const LAUNCHER_STATUS_EVENT: &str = "launcher-status-changed";
@@ -40,7 +38,9 @@ fn save_config(app: tauri::AppHandle, config: LauncherConfig) -> Result<Launcher
 
 /// Runs slow work (process spawns, port probes, installs) off the main thread.
 /// Synchronous Tauri commands run on the main thread and freeze the window.
-async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|error| format!("后台任务异常结束: {error}"))
@@ -68,7 +68,7 @@ fn current_status(app: &tauri::AppHandle) -> LauncherStatus {
     {
         return status_for(&config, operation.state, operation.message);
     }
-    if runtime::configured_services_listening(&config) {
+    if app.state::<runtime::ServiceState>().ready(&config) {
         return status_for(&config, "running", "检测到本地服务已在运行。");
     }
     status_for(&config, "stopped", "尚未启动")
@@ -95,20 +95,12 @@ fn save_model_config(
 
 #[tauri::command]
 async fn check_dependencies() -> Result<Vec<runtime::DependencyStatus>, String> {
-    run_blocking(|| {
-        let config = config::load_config();
-        runtime::check_dependencies(std::path::Path::new(&config.project_root))
-    })
-    .await
+    run_blocking(runtime::check_dependencies).await
 }
 
 #[tauri::command]
 async fn change_extractor(rollback: bool) -> Result<String, String> {
-    run_blocking(move || {
-        let config = config::load_config();
-        runtime::change_extractor(std::path::Path::new(&config.project_root), rollback)
-    })
-    .await?
+    runtime::change_extractor(rollback).await
 }
 
 #[tauri::command]
@@ -129,10 +121,20 @@ fn start_services_from_app(app: &tauri::AppHandle) -> LauncherStatus {
     let Some(guard) = state.begin_operation("starting", "正在检查端口...") else {
         return busy_status(state, &initial_config);
     };
-    emit_launcher_status(app, &status_for(&initial_config, "starting", "正在检查端口..."));
+    emit_launcher_status(
+        app,
+        &status_for(&initial_config, "starting", "正在检查端口..."),
+    );
     runtime::launcher_log("开始启动服务");
 
-    let (config, port_messages) = state.config_for_start(initial_config, || start_config_with_available_ports(app));
+    let (config, port_messages, listener) = if state.has_live_service() {
+        (initial_config, Vec::new(), None)
+    } else {
+        match start_config_with_available_ports(app, initial_config) {
+            Ok((resolved, messages, listener)) => (resolved, messages, Some(listener)),
+            Err(error) => return status_for(&get_config(), "failed", error).with_emit(app),
+        }
+    };
     for message in &port_messages {
         runtime::launcher_log(message);
     }
@@ -141,8 +143,8 @@ fn start_services_from_app(app: &tauri::AppHandle) -> LauncherStatus {
         state.set_operation_message(message);
         emit_launcher_status(app, &status_for(&config, "starting", message));
     };
-    let existing_services_ready = runtime::configured_services_listening(&config);
-    let status = match runtime::start_project_services(state, &config, &report) {
+    let existing_services_ready = state.ready(&config);
+    let status = match runtime::start_project_services(state, &config, listener, &report) {
         Ok(()) => {
             if config.open_browser_on_start {
                 let _ = open::that(format!("http://{}:{}", config.web_host, config.web_port));
@@ -305,6 +307,7 @@ fn open_web_page() -> Result<(), String> {
 }
 
 pub fn run() {
+    runtime::prepare_environment();
     let app = tauri::Builder::default()
         // Must be the first plugin. Reopening a window must not create
         // another service owner, even when the tray is all that remains.
@@ -321,8 +324,19 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION")
             ));
 
-            config::prepare_bundled_runtime(app.handle()).map_err(std::io::Error::other)?;
-            tauri::async_runtime::spawn_blocking(runtime::remove_legacy_tool_files);
+            let handle = app.handle().clone();
+            app.state::<runtime::ServiceState>().on_failure(move || {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let failed = status_for(
+                        &get_config(),
+                        "failed",
+                        "本地服务异常结束，请重新启动服务。",
+                    );
+                    emit_launcher_status(&handle, &failed);
+                    let _ = refresh_tray_menu(&handle);
+                });
+            });
             let menu = build_tray_menu(app.handle())?;
             let tray_icon = platform_tray_icon();
             configure_main_window(app.handle());
@@ -418,7 +432,7 @@ pub fn run() {
             api.prevent_exit();
         }
         // Quitting from the Dock, the app menu or a logout skips the tray's
-        // quit item, and outside Windows no job object stops the services.
+        // quit item, so these paths also shut down the embedded runtime.
         RunEvent::Exit => stop_configured_from_app(app),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -433,13 +447,16 @@ pub fn run() {
     });
 }
 
-fn start_config_with_available_ports(app: &tauri::AppHandle) -> (LauncherConfig, Vec<String>) {
-    let config = config::load_config();
-    let (resolved, messages) = runtime::resolve_available_ports(&config);
-    if config::save_config(&resolved).is_ok() && resolved != config {
+fn start_config_with_available_ports(
+    app: &tauri::AppHandle,
+    config: LauncherConfig,
+) -> Result<(LauncherConfig, Vec<String>, std::net::TcpListener), String> {
+    let (resolved, messages, listener) = runtime::resolve_available_ports(&config)?;
+    if resolved != config || !config::config_exists() {
+        config::save_config(&resolved)?;
         let _ = refresh_tray_menu(app);
     }
-    (resolved, messages)
+    Ok((resolved, messages, listener))
 }
 
 #[cfg(target_os = "macos")]
@@ -459,7 +476,8 @@ fn platform_tray_icon() -> Image<'static> {
 /// Used on quit: abort a running start, give it time to clean up, then stop services.
 /// Runs once, whether the tray's quit item or the app's exit gets there first.
 fn stop_configured_from_app(app: &tauri::AppHandle) {
-    static STOPPED_FOR_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static STOPPED_FOR_QUIT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     if STOPPED_FOR_QUIT.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -469,7 +487,6 @@ fn stop_configured_from_app(app: &tauri::AppHandle) {
     };
     let state = state.inner();
     state.request_start_cancel();
-    // A cancelled start kills its install step and services within a few seconds.
     state.wait_for_idle(std::time::Duration::from_secs(15));
     let _ = runtime::stop_configured_services(state, &config::load_config());
 }
@@ -538,7 +555,7 @@ fn closing_the_last_panel_keeps_the_tray_but_allows_explicit_quit() {
 
 fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let config = config::load_config();
-    let status_label = tray_status_label(&config);
+    let status_label = tray_status_label(app, &config);
     let web_url = runtime::web_url(&config);
     let api_url = runtime::api_url(&config);
     let model_menu = build_model_submenu(app, &config)?;
@@ -770,8 +787,8 @@ fn refresh_tray_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn tray_status_label(config: &LauncherConfig) -> &'static str {
-    if runtime::configured_services_listening(config) {
+fn tray_status_label(app: &tauri::AppHandle, config: &LauncherConfig) -> &'static str {
+    if app.state::<runtime::ServiceState>().ready(config) {
         "状态: 运行中"
     } else if runtime::any_configured_service_listening(config) {
         "状态: 端口部分占用"

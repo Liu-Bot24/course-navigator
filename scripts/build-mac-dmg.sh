@@ -198,7 +198,9 @@ TOOLS="$(dirname "$(dirname "$WORKER")")"
 "$TOOLS/ffmpeg/ffprobe" -version >/dev/null
 "$TOOLS/extractor/yt-dlp" --ignore-config --version >/dev/null
 "$TOOLS/quickjs/qjs" -e '1+1'
-"$TOOLS/uv/uv" --version >/dev/null
+test -f "$APP_PATH/Contents/Resources/web/index.html"
+test ! -e "$TOOLS/uv"
+test ! -e "$APP_PATH/Contents/Resources/runtime-source"
 
 mkdir -p "$OUTPUT_DIR"
 rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$TMP_DMG_PATH"

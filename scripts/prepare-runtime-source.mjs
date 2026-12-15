@@ -1,5 +1,4 @@
-import { isExcluded, isLocalPackagingJunk, normalize, webBuildDir } from "./runtime-source-files.mjs";
-import { createHash } from "node:crypto";
+import { isWebAsset, isLocalPackagingJunk, webBuildDir } from "./runtime-source-files.mjs";
 import { promises as fs } from "node:fs";
 import { component, components } from "./components.mjs";
 import path from "node:path";
@@ -8,9 +7,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const resourceDir = path.join(rootDir, "launcher", "src-tauri", "resources", "runtime-source");
+const resourceDir = path.join(rootDir, "launcher", "src-tauri", "resources", "web");
 const runtimeToolsDir = path.join(rootDir, "launcher", "src-tauri", "resources", "runtime-tools");
-const manifestPath = path.join(resourceDir, ".course-navigator-runtime.json");
 const execFileAsync = promisify(execFile);
 async function purgeLocalPackagingJunk(dir) {
   let entries;
@@ -32,54 +30,20 @@ async function purgeLocalPackagingJunk(dir) {
   }
 }
 
-async function copyDir(source, target) {
-  await fs.mkdir(target, { recursive: true });
-  for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    const sourcePath = path.join(source, entry.name);
-    const relativePath = path.relative(rootDir, sourcePath);
-    if (isExcluded(relativePath, entry.isDirectory())) {
-      continue;
-    }
-    const targetPath = path.join(target, entry.name);
-    if (entry.isDirectory()) {
-      await copyDir(sourcePath, targetPath);
-    } else if (entry.isSymbolicLink()) {
-      const linkTarget = await fs.readlink(sourcePath);
-      await fs.symlink(linkTarget, targetPath);
-    } else if (entry.isFile()) {
-      await fs.copyFile(sourcePath, targetPath);
-    }
+async function prepareWebAssets() {
+  const dist = path.join(rootDir, webBuildDir);
+  await fs.rm(resourceDir, { recursive: true, force: true });
+  await fs.mkdir(resourceDir, { recursive: true });
+  await fs.writeFile(path.join(resourceDir, ".gitkeep"), "");
+  for (const file of await fs.readdir(dist, { recursive: true })) {
+    const source = path.join(dist, file);
+    const stat = await fs.lstat(source);
+    if (stat.isDirectory() || isLocalPackagingJunk(path.basename(file))) continue;
+    if (!stat.isFile() || !isWebAsset(file)) throw new Error("Unexpected web asset: " + file);
+    const target = path.join(resourceDir, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(source, target);
   }
-}
-
-async function collectFiles(dir) {
-  const files = [];
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    const filePath = path.join(dir, entry.name);
-    if (filePath === manifestPath) {
-      continue;
-    }
-    if (entry.isDirectory()) {
-      files.push(...(await collectFiles(filePath)));
-    } else if (entry.isFile()) {
-      files.push(filePath);
-    }
-  }
-  return files;
-}
-
-async function sourceHash() {
-  const files = await collectFiles(resourceDir);
-  files.sort((left, right) => normalize(path.relative(resourceDir, left)).localeCompare(normalize(path.relative(resourceDir, right))));
-  const hash = createHash("sha256");
-  for (const file of files) {
-    const relativePath = normalize(path.relative(resourceDir, file));
-    hash.update(relativePath);
-    hash.update("\0");
-    hash.update(await fs.readFile(file));
-    hash.update("\0");
-  }
-  return hash.digest("hex");
 }
 
 async function prepareRuntimeTools() {
@@ -93,12 +57,14 @@ async function prepareRuntimeTools() {
     throw new Error("Build on the target Mac architecture");
   const target = path.join(runtimeToolsDir, platform);
   await prepareAsrWorker(target);
+  const licenses = path.join(target, "licenses");
+  await fs.mkdir(licenses);
+  await fs.copyFile(path.join(rootDir, "LICENSE"), path.join(licenses, "Course-Navigator.txt"));
+  for (const file of ["NOTICE.txt", "LICENSE.txt"]) {
+    await fs.copyFile(path.join(rootDir, "rust/core/opencc", file), path.join(licenses, "OpenCC-" + file));
+  }
   const { ffmpegDir } = await import("./build-ffmpeg.mjs");
   await fs.cp(ffmpegDir, path.join(target, "ffmpeg"), { recursive: true });
-  const uv = path.join(target, "uv");
-  await fs.mkdir(uv);
-  await execFileAsync("tar", ["-xf", await component("uv-" + platform), "-C", uv,
-    ...(windows ? [] : ["--strip-components", "1"])]);
   await prepareExtractor(target, windows);
   await fs.writeFile(path.join(runtimeToolsDir, ".gitkeep"), "");
 }
@@ -127,11 +93,7 @@ async function prepareExtractor(target, windows) {
   const ytKey = windows ? "yt-windows" : "yt-mac";
   const yt = path.join(dir, windows ? "yt-dlp.exe" : "yt-dlp");
   const qjs = path.join(js, windows ? "qjs.exe" : "qjs");
-  if (windows) {
-    await execFileAsync("tar", ["-xf", await component(ytKey), "-C", dir]);
-  } else {
-    await copyExecutable(await component(ytKey), yt);
-  }
+  await copyExecutable(await component(ytKey), yt);
   if (windows) {
     await copyExecutable(await component("qjs-windows"), qjs);
   } else {
@@ -176,23 +138,9 @@ async function buildWebPages() {
 }
 
 await buildWebPages();
-await fs.rm(resourceDir, { recursive: true, force: true });
-await copyDir(rootDir, resourceDir);
-await purgeLocalPackagingJunk(resourceDir);
-await fs.writeFile(path.join(resourceDir, ".gitkeep"), "");
-await fs.writeFile(
-  manifestPath,
-  `${JSON.stringify(
-    {
-      name: "course-navigator-runtime-source",
-      sourceHash: await sourceHash(),
-    },
-    null,
-    2,
-  )}\n`,
-);
+await prepareWebAssets();
 await prepareRuntimeTools();
 await purgeLocalPackagingJunk(runtimeToolsDir);
 
-console.log(`Prepared runtime source at ${resourceDir}`);
+console.log(`Prepared web assets at ${resourceDir}`);
 console.log(`Prepared runtime tools at ${runtimeToolsDir}`);

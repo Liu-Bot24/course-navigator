@@ -1,16 +1,14 @@
 use navigator_shared::{cache_files, prune_empty_dirs, THRESHOLD_BYTES};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-
-use serde_json::json;
+use std::path::PathBuf;
 
 use crate::models::LauncherConfig;
 use crate::project_env::{read_project_env, update_env_text_with_values};
 use crate::runtime::{self, ServiceState};
 
 const AUTO_CLEANUP_ENV_KEY: &str = "COURSE_NAVIGATOR_ASR_CACHE_AUTO_CLEANUP_ENABLED";
-const DATA_DIR_ENV_KEY: &str = "COURSE_NAVIGATOR_DATA_DIR";
+
 #[derive(Clone, Debug)]
 pub struct AsrCacheStatus {
     pub size_bytes: u64,
@@ -33,15 +31,7 @@ pub fn set_auto_cleanup(
     config: &LauncherConfig,
     enabled: bool,
 ) -> Result<AsrCacheStatus, String> {
-    write_auto_cleanup_env(config, enabled)?;
-    if runtime::configured_services_listening(config) {
-        runtime::send_service_json(
-            config,
-            "PUT",
-            "/api/settings/asr-cache",
-            Some(&json!({"auto_cleanup_enabled": enabled})),
-        )?;
-    }
+    runtime::edit_settings(state, config, || write_auto_cleanup_env(config, enabled))?;
     if enabled {
         let env = read_project_env(config);
         if cache_size_bytes(config, &env) > THRESHOLD_BYTES {
@@ -51,11 +41,14 @@ pub fn set_auto_cleanup(
     Ok(load_status(config))
 }
 
-pub fn cleanup(state: Option<&ServiceState>, config: &LauncherConfig) -> Result<AsrCacheStatus, String> {
+pub fn cleanup(
+    state: Option<&ServiceState>,
+    config: &LauncherConfig,
+) -> Result<AsrCacheStatus, String> {
     // A running service may be transcribing from these files; it knows which
     // ones are in use, so the cleanup goes through it.
-    if runtime::configured_services_listening(config) {
-        runtime::send_service_json(config, "POST", "/api/settings/asr-cache/cleanup", None)?;
+    if let Some(service) = state.and_then(ServiceState::service) {
+        service.cleanup_cache()?;
         return Ok(load_status(config));
     }
     if runtime::service_may_be_running(state, config) {
@@ -96,26 +89,14 @@ fn cache_size_bytes(config: &LauncherConfig, env: &BTreeMap<String, String>) -> 
 }
 
 fn cache_root(config: &LauncherConfig, env: &BTreeMap<String, String>) -> PathBuf {
-    let project_root = Path::new(&config.project_root);
-    let data_dir = env
-        .get(DATA_DIR_ENV_KEY)
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| project_root.join(".course-navigator"));
-    let data_dir = if data_dir.is_absolute() {
-        data_dir
-    } else {
-        project_root.join(data_dir)
-    };
-    data_dir.join("subtitles")
+    crate::project_env::data_dir(config, env).join("subtitles")
 }
 
 fn write_auto_cleanup_env(config: &LauncherConfig, enabled: bool) -> Result<(), String> {
-    let env_path = Path::new(&config.project_root).join(".env");
-    let input = fs::read_to_string(&env_path).unwrap_or_default();
+    let input = crate::project_env::read_text(config)?;
     let updates = BTreeMap::from([(AUTO_CLEANUP_ENV_KEY, enabled.to_string())]);
     let updated = update_env_text_with_values(&input, &[AUTO_CLEANUP_ENV_KEY], &updates);
-    fs::write(&env_path, updated).map_err(|error| format!("无法写入项目 .env: {error}"))
+    crate::project_env::write_text(config, &updated)
 }
 
 fn env_bool(value: &str) -> bool {

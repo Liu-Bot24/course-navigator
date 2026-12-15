@@ -79,23 +79,19 @@ describe("Tauri app shell", () => {
 
     expect(hooks).toContain("NSIS_HOOK_PREINSTALL");
     expect(hooks).toContain("$INSTDIR");
-    expect(hooks).toContain("LOCALAPPDATA");
-    expect(hooks).toContain("APPDATA");
-    expect(hooks).toContain("Course Navigator");
-    expect(hooks).toContain("Win32_Process");
-    expect(hooks).toContain("Stop-Process");
-    expect(hooks).not.toContain("/IM node.exe");
-    expect(hooks).not.toContain("/IM python.exe");
-    // Resources are replaced as a whole, after services stopped using them.
-    expect(hooks).toContain('RMDir /r "$INSTDIR\\runtime-source"');
-    expect(hooks).toContain('RMDir /r "$INSTDIR\\runtime-tools"');
-    expect(hooks.indexOf("RMDir /r")).toBeGreaterThan(hooks.indexOf("Stop-Process"));
-    expect(hooks).not.toContain('RMDir /r "$INSTDIR"\n');
+    expect(hooks).toContain("$$_.Path -eq $$exe");
+    expect(hooks).not.toMatch(/RMDir \/r|APPDATA|\\models\\|\\Workspace\\|\\runtime\\project/);
+    expect(hooks).toContain('Delete "$INSTDIR\\runtime-tools\\windows\\uv\\uv.exe"');
+    expect(hooks).toContain('RMDir "$INSTDIR\\runtime-source"');
+    for (const line of hooks.matchAll(/^\s*(?:Delete|RMDir) (.+)$/gm)) {
+      expect(line[1]).toMatch(/^"\$INSTDIR\\runtime-(?:source|tools\\windows\\(?:uv|node))(?:\\[^*?"]+)?"$/);
+      expect(line[1]).not.toContain("..");
+    }
   });
 
-  it("bundles the runtime source and Windows portable tools needed by direct distribution", () => {
+  it("bundles the compiled web app and Windows portable tools needed by direct distribution", () => {
     expect(config.bundle.resources).toEqual({
-      "resources/runtime-source": "runtime-source",
+      "resources/web": "web",
       "resources/runtime-tools": "runtime-tools",
     });
   });
@@ -112,7 +108,7 @@ describe("Tauri app shell", () => {
     }
   });
 
-  it("uses a cross-platform runtime source preparation script for app bundles", async () => {
+  it("uses a cross-platform asset preparation script for app bundles", async () => {
     const packageJson = JSON.parse(await readFile(resolve(testDir, "../package.json"), "utf-8"));
 
     expect(packageJson.scripts["prepare:runtime"]).toBe("node ../scripts/prepare-runtime-source.mjs");
@@ -123,7 +119,7 @@ describe("Tauri app shell", () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
 
     expect(prepareScript).toContain('["run", "build"]');
-    expect(prepareScript.indexOf("await buildWebPages();")).toBeLessThan(prepareScript.indexOf("await copyDir(rootDir, resourceDir);"));
+    expect(prepareScript.indexOf("await buildWebPages();")).toBeLessThan(prepareScript.indexOf("await prepareWebAssets();"));
     expect(prepareScript).not.toContain("node.exe");
     expect(prepareScript).not.toContain("npm-cli.js");
   });
@@ -141,9 +137,9 @@ describe("Tauri app shell", () => {
     expect(mainSource).toContain('windows_subsystem = "windows"');
     expect(runtimeSource).toContain("CREATE_NO_WINDOW");
     expect(runtimeSource).toContain("creation_flags(CREATE_NO_WINDOW)");
-    // Setup steps spawn through service_command, which wraps hidden_command.
-    expect(runtimeSource).toContain("service_command(&command.program)");
-    expect(runtimeSource).toMatch(/fn service_command\(program: &str\) -> Command \{\s*let mut command = hidden_command\(program\);/);
+    expect(mainSource.indexOf("navigator_server::video_picker")).toBeLessThan(mainSource.indexOf("launcher_lib::run"));
+    expect(runtimeSource).not.toContain('Command::new("uv")');
+    expect(runtimeSource).toContain("Service::open(");
   });
 
   it("bundles Windows runtime tools with standalone yt-dlp, QuickJS and shared FFmpeg", async () => {
@@ -157,26 +153,18 @@ describe("Tauri app shell", () => {
     expect(prepareScript).toContain("build-ffmpeg.mjs");
     expect(prepareScript).not.toContain("ffmpeg-release-essentials");
     expect(runtimeSource).not.toContain('"yt_dlp"');
-    expect(runtimeSource).toContain('"extractor", "quickjs", "uv"');
+    expect(runtimeSource).toContain('"extractor", "quickjs", "ffmpeg", "asr"');
     expect(prepareScript).not.toContain("Expand-Archive");
-    expect(runtimeSource).toContain("bundled_tool_program");
     expect(runtimeSource).toContain("runtime-tools");
-    expect(runtimeSource).toContain("prepend_bundled_tool_paths");
-    // The legacy standalone yt-dlp folder is only ever named to delete it.
-    const cleanupStart = runtimeSource.indexOf("fn remove_legacy_tool_files_in");
-    const cleanupEnd = runtimeSource.indexOf("fn installed_tools_root");
-    expect(cleanupStart).toBeGreaterThan(-1);
-    expect(runtimeSource.slice(cleanupStart, cleanupEnd)).toContain('"ytdlp"');
-    expect(runtimeSource.slice(0, cleanupStart) + runtimeSource.slice(cleanupEnd)).not.toContain('"ytdlp"');
-    expect(runtimeSource).toContain('"ffmpeg"');
+    expect(runtimeSource).toContain("navigator_server::extractor::change_version");
   });
 
-  it("passes bundled runtime tool paths to spawned backend processes", async () => {
-    const runtimeSource = await import("../src-tauri/src/runtime.rs?raw").then((module) => module.default as string);
-
-    expect(runtimeSource).toContain('const RUNTIME_TOOL_PATHS_ENV: &str = "COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS"');
-    expect(runtimeSource).toContain("runtime_tool_paths_env_value()");
-    expect(runtimeSource).toContain("command.env(RUNTIME_TOOL_PATHS_ENV, tool_paths)");
+  it("initializes tool paths before Tauri and never launches a second HTTP service", async () => {
+    const runtime = await readFile(resolve(testDir, "../src-tauri/src/runtime.rs"), "utf8");
+    const lib = await readFile(resolve(testDir, "../src-tauri/src/lib.rs"), "utf8");
+    expect(runtime).toContain("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS");
+    expect(runtime).not.toMatch(/uvicorn|taskkill|netstat|uv sync/);
+    expect(lib.indexOf("runtime::prepare_environment()")).toBeLessThan(lib.indexOf("tauri::Builder::default()"));
   });
 
   it("bundles macOS runtime tools for direct DMG installs", async () => {
@@ -186,7 +174,7 @@ describe("Tauri app shell", () => {
     expect(prepareScript).toContain("yt-mac");
     expect(prepareScript).toContain("darwin-");
     expect(prepareScript).not.toContain("writeMacNodeCliWrappers");
-    expect(prepareScript).toContain('component("uv-" + platform)');
+    expect(prepareScript).not.toContain('component("uv-"');
     expect(prepareScript).not.toContain("ffmpeg-ffprobe-static");
     expect(runtimeSource).toContain("darwin-arm64");
     expect(runtimeSource).toContain("Contents");
@@ -197,13 +185,13 @@ describe("Tauri app shell", () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
 
     const components = JSON.parse(await readFile(resolve(testDir, "../../scripts/components.json"), "utf-8"));
-    expect(components["uv-windows"].version).toBe("0.11.19");
+    expect(Object.keys(components).some(name => name.startsWith("uv-"))).toBe(false);
     expect(components["qjs-mac-source"].version).toBe("v0.18.0");
     expect(components["qjs-windows"].url).toMatch(/qjs-windows-x86_64.exe$/);
     expect(prepareScript).toContain('component("qjs-windows")');
     expect(prepareScript).toContain('component("qjs-mac-source")');
     expect(prepareScript).toContain("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0");
-    expect(components["yt-windows"].url).toMatch(/yt-dlp_win.zip$/);
+    expect(components["yt-windows"].url).toMatch(/yt-dlp\.exe$/);
     expect(components["yt-mac"].url).toMatch(/yt-dlp_macos$/);
     for (const item of Object.values(components) as { url: string; sha256: string }[]) {
       expect(item.url).toMatch(/^https:/);
@@ -245,10 +233,10 @@ describe("Tauri app shell", () => {
     expect(cask).not.toContain('depends_on formula: "ffmpeg"');
   });
 
-  it("purges editor junk after preparing the runtime source", async () => {
+  it("rejects unexpected files when copying the web build", async () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
 
-    expect(prepareScript).toContain("purgeLocalPackagingJunk(resourceDir)");
+    expect(prepareScript).toContain("!isWebAsset(file)");
   });
 
   it("uses a compact default main window that can fit the full launcher", () => {

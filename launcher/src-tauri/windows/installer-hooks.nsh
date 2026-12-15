@@ -1,16 +1,102 @@
 ; Always show the language selector because older installers can cache English in HKCU.
 !define MUI_LANGDLL_ALWAYSSHOW
 
-; A process belongs to Course Navigator when its executable lives under one of
-; its directories, or its command line runs the course_navigator app from one.
-; Paths are matched with a trailing separator so sibling folders never match.
 !macro NSIS_HOOK_PREINSTALL
-  DetailPrint "Stopping running Course Navigator services..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$self=$$PID;$$roots=@(''$INSTDIR'',$$env:LOCALAPPDATA+''\Course Navigator'',$$env:APPDATA+''\Course Navigator'');Get-Process course-navigator-launcher -ErrorAction SilentlyContinue|%{Stop-Process -Id $$_.Id -Force -ErrorAction SilentlyContinue;Wait-Process -Id $$_.Id -Timeout 5 -ErrorAction SilentlyContinue};Get-CimInstance Win32_Process|?{if($$_.ProcessId -eq $$self){$$false}else{$$p=$$_.ExecutablePath;$$c=$$_.CommandLine;$$m=$$false;foreach($$r in $$roots){if([string]::IsNullOrWhiteSpace($$r)){continue};$$d=$$r.TrimEnd([char]92)+[char]92;if(($$p -and $$p.StartsWith($$d,[StringComparison]::OrdinalIgnoreCase))-or($$c -and $$c.IndexOf($$d,[StringComparison]::OrdinalIgnoreCase)-ge 0 -and $$c.IndexOf(''course_navigator'',[StringComparison]::OrdinalIgnoreCase)-ge 0)){$$m=$$true;break}};$$m}}|%{$$target=$$_.ProcessId;Stop-Process -Id $$target -Force -ErrorAction SilentlyContinue;Wait-Process -Id $$target -Timeout 5 -ErrorAction SilentlyContinue}"'
-  Sleep 1000
-  ; Bundled resources are replaced as a whole, so files a release no longer
-  ; ships (such as the former portable Node.js) do not linger after upgrades.
-  DetailPrint "Removing previous bundled runtime resources..."
-  RMDir /r "$INSTDIR\runtime-source"
-  RMDir /r "$INSTDIR\runtime-tools"
+  ; The old launcher owns its Python process tree through a Windows job.
+  ; Match the exact installed binary, never all processes with this name.
+  System::Call 'Kernel32::SetEnvironmentVariable(t "CN_INSTALL_ROOT", t "$INSTDIR")'
+  nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -Command "$$exe=Join-Path $$env:CN_INSTALL_ROOT ''course-navigator-launcher.exe''; Get-Process course-navigator-launcher -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$exe } | ForEach-Object { $$_.Kill(); $$_.WaitForExit(5000) }"'
+  Pop $0
+  System::Call 'Kernel32::SetEnvironmentVariable(t "CN_INSTALL_ROOT", p 0)'
+
+  ; Retire only 0.1.9 bundle files. Nonempty directories, user files,
+  ; Application Support, Workspace and model directories are never purged.
+  Delete "$INSTDIR\runtime-tools\windows\node\node.exe"
+  RMDir "$INSTDIR\runtime-tools\windows\node"
+  Delete "$INSTDIR\runtime-tools\windows\uv\uv.exe"
+  Delete "$INSTDIR\runtime-tools\windows\uv\uvw.exe"
+  Delete "$INSTDIR\runtime-tools\windows\uv\uvx.exe"
+  RMDir "$INSTDIR\runtime-tools\windows\uv"
+  IfFileExists "$INSTDIR\runtime-source\.course-navigator-runtime.json" 0 cn_cleanup_done
+  Delete "$INSTDIR\runtime-source\.course-navigator-runtime.json"
+  Delete "$INSTDIR\runtime-source\.env.example"
+  Delete "$INSTDIR\runtime-source\.gitkeep"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\__init__.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\ai.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\app.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\artifacts.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\asr.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\config.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\cookies.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\course_inputs.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\http_requests.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\jobs.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\languages.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\library.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\llm_endpoints.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\media_storage.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\models.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\online_asr.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\processes.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\source_operations.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\source_urls.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\subtitles.py"
+  Delete "$INSTDIR\runtime-source\backend\course_navigator\ytdlp.py"
+  Delete "$INSTDIR\runtime-source\docs\images\course-navigator-asr-correction.jpg"
+  Delete "$INSTDIR\runtime-source\docs\images\course-navigator-banner-en.jpg"
+  Delete "$INSTDIR\runtime-source\docs\images\course-navigator-banner.jpg"
+  Delete "$INSTDIR\runtime-source\docs\images\course-navigator-workspace.jpg"
+  Delete "$INSTDIR\runtime-source\docs\images\mac-gatekeeper-first-warning.jpg"
+  Delete "$INSTDIR\runtime-source\docs\images\mac-gatekeeper-open-anyway-confirm.jpg"
+  Delete "$INSTDIR\runtime-source\docs\images\mac-gatekeeper-open-anyway-settings.jpg"
+  Delete "$INSTDIR\runtime-source\docs\mac-install.en.md"
+  Delete "$INSTDIR\runtime-source\docs\mac-install.md"
+  Delete "$INSTDIR\runtime-source\docs\prompts.zh.md"
+  Delete "$INSTDIR\runtime-source\frontend\dist\apple-touch-icon.png"
+  Delete "$INSTDIR\runtime-source\frontend\dist\assets\hls-D1fSjlvU.js"
+  Delete "$INSTDIR\runtime-source\frontend\dist\assets\index-ibHhCB34.css"
+  Delete "$INSTDIR\runtime-source\frontend\dist\assets\index-VF2R5-SF.js"
+  Delete "$INSTDIR\runtime-source\frontend\dist\brand\course-navigator-learning-icon.png"
+  Delete "$INSTDIR\runtime-source\frontend\dist\favicon.png"
+  Delete "$INSTDIR\runtime-source\frontend\dist\index.html"
+  Delete "$INSTDIR\runtime-source\frontend\index.html"
+  Delete "$INSTDIR\runtime-source\frontend\public\apple-touch-icon.png"
+  Delete "$INSTDIR\runtime-source\frontend\public\brand\course-navigator-learning-icon.png"
+  Delete "$INSTDIR\runtime-source\frontend\public\favicon.png"
+  Delete "$INSTDIR\runtime-source\frontend\src\api.ts"
+  Delete "$INSTDIR\runtime-source\frontend\src\App.tsx"
+  Delete "$INSTDIR\runtime-source\frontend\src\asrWorkbench.ts"
+  Delete "$INSTDIR\runtime-source\frontend\src\main.tsx"
+  Delete "$INSTDIR\runtime-source\frontend\src\styles.css"
+  Delete "$INSTDIR\runtime-source\frontend\src\subtitleUpload.ts"
+  Delete "$INSTDIR\runtime-source\frontend\src\types.ts"
+  Delete "$INSTDIR\runtime-source\frontend\src\utils.ts"
+  Delete "$INSTDIR\runtime-source\frontend\src\vite-env.d.ts"
+  Delete "$INSTDIR\runtime-source\LICENSE"
+  Delete "$INSTDIR\runtime-source\package-lock.json"
+  Delete "$INSTDIR\runtime-source\package.json"
+  Delete "$INSTDIR\runtime-source\PRIVACY.md"
+  Delete "$INSTDIR\runtime-source\pyproject.toml"
+  Delete "$INSTDIR\runtime-source\README.en.md"
+  Delete "$INSTDIR\runtime-source\README.md"
+  Delete "$INSTDIR\runtime-source\scripts\start.sh"
+  Delete "$INSTDIR\runtime-source\SECURITY.md"
+  Delete "$INSTDIR\runtime-source\tsconfig.app.json"
+  Delete "$INSTDIR\runtime-source\tsconfig.json"
+  Delete "$INSTDIR\runtime-source\uv.lock"
+  Delete "$INSTDIR\runtime-source\vite.config.ts"
+  RMDir "$INSTDIR\runtime-source\scripts"
+  RMDir "$INSTDIR\runtime-source\frontend\src"
+  RMDir "$INSTDIR\runtime-source\frontend\public\brand"
+  RMDir "$INSTDIR\runtime-source\frontend\public"
+  RMDir "$INSTDIR\runtime-source\frontend\dist\brand"
+  RMDir "$INSTDIR\runtime-source\frontend\dist\assets"
+  RMDir "$INSTDIR\runtime-source\frontend\dist"
+  RMDir "$INSTDIR\runtime-source\frontend"
+  RMDir "$INSTDIR\runtime-source\docs\images"
+  RMDir "$INSTDIR\runtime-source\docs"
+  RMDir "$INSTDIR\runtime-source\backend\course_navigator"
+  RMDir "$INSTDIR\runtime-source\backend"
+  RMDir "$INSTDIR\runtime-source"
+  cn_cleanup_done:
 !macroend

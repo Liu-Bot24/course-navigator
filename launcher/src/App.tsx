@@ -172,7 +172,7 @@ export function App() {
     setStatus((current) => ({
       ...current,
       state: "starting",
-      message: "正在准备本地运行环境并启动服务，首次启动可能需要几分钟...",
+      message: "正在启动本地服务...",
     }));
     const nextStatus = await startServices();
     setStatus(nextStatus);

@@ -1,7 +1,5 @@
 use navigator_shared::{llm_service_identity, preview_key, profile_name_from_model, transcription_endpoint};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -181,19 +179,12 @@ pub fn save_model_config(
     config: &LauncherConfig,
     input: LauncherModelConfigInput,
 ) -> Result<LauncherModelConfig, String> {
-    let current = load_stored_settings(config)?;
-    let settings = input_to_stored_settings(input, current)?;
-    write_model_env(config, &settings)?;
-    // A stopped service reads the .env on its next start; a running one
-    // would keep the old settings without telling the user.
-    if runtime::configured_services_listening(config) {
-        sync_backend_settings(config, &settings).map_err(|error| {
-            format!("配置已写入，但同步到运行中的服务失败（{error}），重启服务后生效。")
-        })?;
-    } else if runtime::service_may_be_running(state, config) {
-        return Err("配置已写入，但服务没有响应，未能同步，重启服务后生效。".to_string());
-    }
-    Ok(public_model_config(settings))
+    runtime::edit_settings(state, config, || {
+        let current = load_stored_settings(config)?;
+        let settings = input_to_stored_settings(input, current)?;
+        write_model_env(config, &settings)?;
+        Ok(public_model_config(settings))
+    })
 }
 
 pub fn set_model_role(
@@ -630,10 +621,9 @@ fn public_online_service(service: StoredOnlineAsrService) -> OnlineAsrServiceVie
 }
 
 fn write_model_env(config: &LauncherConfig, settings: &StoredModelSettings) -> Result<(), String> {
-    let env_path = Path::new(&config.project_root).join(".env");
-    let input = fs::read_to_string(&env_path).unwrap_or_default();
+    let input = crate::project_env::read_text(config)?;
     let updated = update_model_env_text(&input, settings)?;
-    fs::write(&env_path, updated).map_err(|error| format!("无法写入项目 .env: {error}"))
+    crate::project_env::write_text(config, &updated)
 }
 
 fn update_model_env_text(input: &str, settings: &StoredModelSettings) -> Result<String, String> {
@@ -742,49 +732,6 @@ fn model_env_values(
             quote_env_value(settings.online_asr.custom.api_key.as_deref().unwrap_or("")),
         ),
     ]))
-}
-
-fn sync_backend_settings(config: &LauncherConfig, settings: &StoredModelSettings) -> Result<(), String> {
-    let model_body = json!({
-        "profiles": settings.profiles.iter().map(|profile| json!({
-            "id": profile.id,
-            "name": profile.name,
-            "provider_type": profile.provider_type,
-            "base_url": profile.base_url,
-            "model": profile.model,
-            "context_window": profile.context_window,
-            "max_tokens": profile.max_tokens,
-            "api_key": profile.api_key.clone().unwrap_or_default(),
-        })).collect::<Vec<_>>(),
-        "translation_model_id": settings.translation_model_id,
-        "learning_model_id": settings.learning_model_id,
-        "global_model_id": settings.global_model_id,
-        "asr_model_id": settings.asr_model_id,
-        "study_detail_level": settings.study_detail_level,
-        "task_parameters": settings.task_parameters,
-    });
-    let online_body = json!({
-        "provider": settings.online_asr.provider,
-        "openai": {
-            "model": settings.online_asr.openai.model,
-            "api_key": settings.online_asr.openai.api_key.clone().unwrap_or_default(),
-        },
-        "groq": {
-            "model": settings.online_asr.groq.model,
-            "api_key": settings.online_asr.groq.api_key.clone().unwrap_or_default(),
-        },
-        "xai": {
-            "model": settings.online_asr.xai.model,
-            "api_key": settings.online_asr.xai.api_key.clone().unwrap_or_default(),
-        },
-        "custom": {
-            "base_url": settings.online_asr.custom.base_url,
-            "model": settings.online_asr.custom.model,
-            "api_key": settings.online_asr.custom.api_key.clone().unwrap_or_default(),
-        },
-    });
-    runtime::send_service_json(config, "PUT", "/api/settings/model", Some(&model_body))?;
-    runtime::send_service_json(config, "PUT", "/api/settings/online-asr", Some(&online_body))
 }
 
 fn role_id_or_first(

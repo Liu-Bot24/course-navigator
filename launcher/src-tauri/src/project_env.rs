@@ -1,15 +1,70 @@
 pub(super) use navigator_shared::parse_env_text;
-pub(super) use navigator_shared::{quote_env_value,update_env_text_with_values};
+pub(super) use navigator_shared::{quote_env_value, update_env_text_with_values};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::models::LauncherConfig;
 
+static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn initialize(config: &LauncherConfig) {
+    let support = crate::config::application_support_dir();
+    let old = crate::config::runtime_project_dir_for_support(&support).join(".env");
+    let custom = Path::new(&config.project_root).join(".env");
+    let old = if custom.is_file() { custom } else { old };
+    let new = support.join("settings.env");
+    SETTINGS.get_or_init(
+        || match navigator_core::library::migrate_private_file(&old, &new) {
+            Ok(migrated) => {
+                if migrated {
+                    crate::runtime::launcher_log("已复制并校验设置，旧文件保留。");
+                }
+                new
+            }
+            Err(_) => {
+                crate::runtime::launcher_log("设置迁移失败，本次继续使用旧设置文件。");
+                old
+            }
+        },
+    );
+}
+
+pub fn path(config: &LauncherConfig) -> PathBuf {
+    SETTINGS
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Path::new(&config.project_root).join(".env"))
+}
+
+pub fn read_text(config: &LauncherConfig) -> Result<String, String> {
+    match fs::read_to_string(path(config)) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err("无法读取设置文件".into()),
+    }
+}
+
+pub fn write_text(config: &LauncherConfig, text: &str) -> Result<(), String> {
+    navigator_core::library::private_text(&path(config), text)
+        .map_err(|_| "无法写入设置文件".into())
+}
+
 pub(super) fn read_project_env(config: &LauncherConfig) -> BTreeMap<String, String> {
-    let env_path = Path::new(&config.project_root).join(".env");
-    let input = fs::read_to_string(env_path).unwrap_or_default();
-    parse_env_text(&input)
+    parse_env_text(&read_text(config).unwrap_or_default())
+}
+
+pub fn data_dir(config: &LauncherConfig, values: &BTreeMap<String, String>) -> PathBuf {
+    let key = "COURSE_NAVIGATOR_DATA_DIR";
+    if let Some(dir) = std::env::var(key)
+        .ok()
+        .or_else(|| values.get(key).cloned())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Path::new(&config.project_root).join(dir);
+    }
+    crate::config::application_support_dir().join("data")
 }
 
 #[cfg(test)]

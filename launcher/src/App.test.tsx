@@ -78,11 +78,6 @@ vi.mock("./api", () => ({
   changeExtractor: apiMocks.changeExtractor,
   checkDependencies: async () => [
     {
-      name: "uv",
-      available: true,
-      purpose: "提供本地课程服务",
-    },
-    {
       name: "yt-dlp",
       available: true,
       purpose: "提取在线视频信息和字幕",
@@ -184,7 +179,7 @@ describe("App", () => {
     expect(screen.getByRole("region", { name: "运行环境" })).toBeTruthy();
     expect(await screen.findByLabelText("字幕模型")).toBeTruthy();
     expect(screen.getByLabelText("在线 ASR 模型")).toBeTruthy();
-    expect(screen.getByText("uv")).toBeTruthy();
+    expect(screen.queryByText("uv")).toBeNull();
     expect(screen.getByText("yt-dlp")).toBeTruthy();
     expect(screen.getByText("这些组件用于打开课程、处理视频和提取字幕。")).toBeTruthy();
     expect(screen.queryByText("Workspace 迁移")).toBeNull();
