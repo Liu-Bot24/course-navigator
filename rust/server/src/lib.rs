@@ -102,6 +102,26 @@ impl Service {
             guard: guard::Guard::new(&c.web_host, c.web_port),
         })
     }
+    /// Serialize native edits with HTTP writes. Never send credentials to a
+    /// process just because it answers on a previously configured port.
+    pub fn edit_settings<T>(
+        &self,
+        edit: impl FnOnce() -> std::result::Result<T, String>,
+    ) -> std::result::Result<T, String> {
+        let mut settings = self.settings.lock().map_err(|_| "服务设置不可用")?;
+        let result = edit()?;
+        settings.reload().map_err(|_| "无法重新加载服务设置")?;
+        Ok(result)
+    }
+
+    pub fn cleanup_cache(&self) -> std::result::Result<(), String> {
+        self.settings
+            .lock()
+            .map_err(|_| "服务设置不可用")?
+            .cleanup();
+        Ok(())
+    }
+
     pub fn router(&self) -> Router {
         let writes = Router::new()
             .route("/api/items/{id}/playback-source", post(write))
@@ -570,3 +590,67 @@ async fn fetch_models(provider: String, url: String, key: String) -> Result<Resp
 
 #[cfg(test)]
 mod tool_tests;
+
+/// The host dispatches this helper before single-instance handling.
+pub fn video_picker(mode: &str) {
+    let dialog = rfd::FileDialog::new()
+        .set_title("选择要导入的课程视频")
+        .add_filter("Video files", EXTENSIONS)
+        .add_filter("All files", &["*"]);
+    let paths = if mode == "multiple" {
+        dialog.pick_files().unwrap_or_default()
+    } else {
+        dialog.pick_file().into_iter().collect()
+    };
+    println!("{}", serde_json::json!(paths));
+}
+
+pub fn probe_duration(path: &std::path::Path) -> Option<f64> {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let mut cmd = Command::new(tool("ffprobe")?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut proc = cmd
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match proc.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = proc.kill();
+                let _ = proc.wait();
+                return None;
+            }
+        }
+    }
+    let result = proc.wait_with_output().ok()?;
+    std::str::from_utf8(&result.stdout)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|d| d.is_finite() && *d > 0.)
+}

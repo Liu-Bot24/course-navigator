@@ -27,10 +27,7 @@ pub fn restrict_access(path: &Path) -> std::io::Result<()> {
         },
     };
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let acl: Vec<u16> = "D:P(A;;FA;;;OW)(A;;FA;;;SY)"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let acl: Vec<u16> = "D:P(A;;FA;;;OW)".encode_utf16().chain([0]).collect();
     let mut descriptor = ptr::null_mut();
     // SAFETY: both strings are NUL-terminated and live through the calls.
     // The descriptor is owned by LocalAlloc and freed once on either result.
@@ -58,6 +55,35 @@ pub fn restrict_access(path: &Path) -> std::io::Result<()> {
         result
     }
 }
+/// Copy the exact bytes, including line endings. A failed or interrupted
+/// migration must never leave a partial file that looks authoritative.
+pub fn migrate_private_file(old: &Path, new: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
+    match fs::symlink_metadata(new) {
+        Ok(m) if m.is_file() => return Ok(false),
+        Ok(_) => return Err(std::io::Error::other("Invalid settings destination")),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let bytes = match fs::read(old) {
+        Ok(b) => b,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let parent = new.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    #[cfg(windows)]
+    restrict_access(tmp.path())?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    if fs::read(tmp.path())? != bytes || fs::read(old)? != bytes {
+        return Err(std::io::Error::other("Settings verification failed"));
+    }
+    tmp.persist_noclobber(new).map_err(|e| e.error)?;
+    Ok(true)
+}
+
 pub fn private_text(path: &Path, text: &str) -> Result<()> {
     write_text(path, text, true)
 }

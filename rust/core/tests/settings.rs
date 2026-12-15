@@ -142,3 +142,33 @@ fn explicit_env_is_independent_of_current_working_directory() {
     assert!(!p.join(".env").exists());
     assert!(!p.join("data/.env").exists());
 }
+
+#[test]
+fn migration_is_exact_atomic_and_never_overwrites_changes() {
+    use navigator_core::library::{migrate_private_file, private_text};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("runtime/project/.env");
+    let dst = dir.path().join("settings.env");
+    assert!(!migrate_private_file(&src, &dst).unwrap());
+    assert!(!dst.exists());
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    let raw = b"# test\r\nEXAMPLE=\"quoted\"\nOTHER=1";
+    fs::write(&src, raw).unwrap();
+    assert!(migrate_private_file(&src, dir.path()).is_err());
+    assert_eq!(fs::read(&src).unwrap(), raw);
+    assert!(migrate_private_file(&src, &dst).unwrap());
+    assert_eq!(fs::read(&dst).unwrap(), raw);
+    private_text(&dst, "OTHER=2").unwrap();
+    assert!(!migrate_private_file(&src, &dst).unwrap());
+    assert_eq!(fs::read(&dst).unwrap(), b"OTHER=2");
+    assert_eq!(fs::read(&src).unwrap(), raw);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(dst).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}

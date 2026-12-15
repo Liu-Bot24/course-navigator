@@ -60,7 +60,11 @@ fn mask(profile: &mut V) {
 }
 fn read(path: Option<&Path>) -> Result<String> {
     match path {
-        Some(p) if p.exists() => Ok(fs::read_to_string(p)?),
+        Some(p) => match fs::read_to_string(p) {
+            Ok(text) => Ok(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e.into()),
+        },
         _ => Ok(String::new()),
     }
 }
@@ -77,6 +81,29 @@ impl Settings {
         data: PathBuf,
         workspace: Option<PathBuf>,
         models: &Models,
+    ) -> Result<Self> {
+        Self::read_file(path, data, workspace, models, Default::default())
+    }
+
+    // Launcher edits and HTTP updates share the service settings lock.
+    // Reload without replacing the file leases held by running jobs.
+    pub fn reload(&mut self) -> Result<()> {
+        *self = Self::read_file(
+            self.path.clone(),
+            self.data.clone(),
+            self.workspace.clone(),
+            &Models::default(),
+            self.artifacts.clone(),
+        )?;
+        Ok(())
+    }
+
+    fn read_file(
+        path: Option<PathBuf>,
+        data: PathBuf,
+        workspace: Option<PathBuf>,
+        models: &Models,
+        artifacts: crate::artifacts::Artifacts,
     ) -> Result<Self> {
         let map = parse_env_text(&read(path.as_deref())?);
         let get = |key: &str| {
@@ -172,7 +199,7 @@ impl Settings {
             path,
             data,
             workspace,
-            artifacts: Default::default(),
+            artifacts,
         };
         settings.auto_cleanup();
         Ok(settings)
