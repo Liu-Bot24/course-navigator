@@ -238,16 +238,13 @@ def test_model_list_loopback(tmp_path, rust_client):
 def test_routes(tmp_path, rust_client):
     routes = json.loads((Path(__file__).parents[2] / "fixtures/0.1.9/routes.json").read_text())
     client = rust_client()
-    deferred = 0
+    assert len(routes) == 43
     for route in routes:
         path = re.sub(r"{[^}]+}", "unknown", route["path"])
         response = client.request(route["methods"][0], path)
-        if not any(word in path for word in ("/study","/translation-jobs","/asr-correction-jobs")):
-            assert response.status_code in (200, 400, 404, 422),path
-        else:
-            assert response.status_code == 501 and response.json()["detail"]
-            deferred += 1
-    assert deferred == 5
+        assert response.status_code in (200, 400, 404, 422), path
+        if any(word in path for word in ("/study", "/translation-jobs", "/asr-correction-jobs")):
+            assert response.status_code == 404 and response.json()["detail"]
 
 
 @pytest.mark.skipif(not os.getenv("CN_COPIED_LIBRARY"), reason="requires a private ignored workspace copy")

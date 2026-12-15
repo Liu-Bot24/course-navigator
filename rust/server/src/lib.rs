@@ -128,13 +128,14 @@ impl Service {
             .route("/api/settings/asr-search", get(read).put(write))
             .route("/api/settings/online-asr", get(read).put(write))
             .route("/api/settings/asr-cache", get(read).put(write))
+            .route("/api/items/{id}/asr-correction-jobs", post(write))
             .route("/api/items/{id}/study", post(write))
             .route("/api/items/{id}/study-jobs", post(write))
             .route("/api/items/{id}/translation-jobs", post(write))
             .route("/api/settings/models", post(write))
             // FastAPI has no size ceiling on these JSON requests (including full share packages).
             .layer(DefaultBodyLimit::disable());
-        let mut routes = Router::new()
+        let routes = Router::new()
             .merge(writes)
             .route(
                 "/api/health",
@@ -152,10 +153,10 @@ impl Service {
             .route("/api/jobs/{id}", get(job))
             .route("/api/jobs/{id}/cancel", post(job))
             .route("/api/settings/asr-cache/cleanup", post(read))
-            .route("/api/asr-correction-jobs/{id}/result", get(deferred));
-        for route in ["items/{id}/asr-correction-jobs"] {
-            routes = routes.route(&format!("/api/{route}"), post(deferred));
-        }
+            .route(
+                "/api/asr-correction-jobs/{id}/result",
+                get(correction_result),
+            );
         let api = routes
             .method_not_allowed_fallback(|| async {
                 failure(Error(405, json!("Method Not Allowed")))
@@ -209,8 +210,11 @@ async fn reply(f: impl FnOnce() -> Result<V> + Send + 'static) -> Response {
         .await
         .unwrap_or_else(failure)
 }
-async fn deferred() -> Response {
-    failure(Error(501, json!("Generation is scheduled for P6")))
+async fn correction_result(State(s): State<Service>, Path(key): Path<String>) -> Response {
+    s.jobs
+        .result(&key)
+        .map(|v| Json(v).into_response())
+        .unwrap_or_else(failure)
 }
 async fn job(State(s): State<Service>, Path(key): Path<String>, method: Method) -> Response {
     let result = if method == Method::GET {
@@ -392,6 +396,7 @@ async fn write(
 ) -> Response {
     let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
     let model = match kind.as_str() {
+        "asr-correction-jobs" => "AsrCorrectionRequest",
         "study" | "study-jobs" | "translation-jobs" => "StudyRequest",
         "local-video-paths" => "LocalVideoPathImportRequest",
         "local-video-file-picker" => "LocalVideoFilePickerRequest",

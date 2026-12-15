@@ -4,11 +4,18 @@ use std::{io::Read, time::Duration};
 use tokio::time::sleep;
 
 fn client(timeout: u64) -> Result<Client> {
+    let read = Duration::from_secs(timeout.min(120));
+    #[cfg(feature = "test-runner")]
+    let read = if fake::runner().is_some_and(|f| f.values["short_read"] == true) {
+        Duration::from_millis(250)
+    } else {
+        read
+    };
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("python-httpx/0.28.1")
         .connect_timeout(Duration::from_secs(timeout.min(30)))
-        .read_timeout(Duration::from_secs(timeout.min(120)))
+        .read_timeout(read)
         .retry(reqwest::retry::never())
         .build()
         .map_err(network)
@@ -63,6 +70,29 @@ fn status_error(status: StatusCode, url: &str) -> Error {
     )
 }
 async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
+    #[cfg(feature = "test-runner")]
+    let request = if let Some(mock) = fake::runner() {
+        // Contract tests with fake credentials must never leave loopback.
+        let (client, built) = request.build_split();
+        let mut r = built.map_err(network)?;
+        let original = r.url().to_string();
+        if let Some(port) = mock.values["http_port"].as_u64() {
+            r.headers_mut()
+                .insert("x-fixture-url", original.parse().unwrap());
+            *r.url_mut() = format!("http://127.0.0.1:{port}/fixture").parse().unwrap();
+        } else if original == "https://api.tavily.com/search"
+            && mock.values["search_port"].is_number()
+        {
+            *r.url_mut() = format!("http://127.0.0.1:{}/search", mock.values["search_port"])
+                .parse()
+                .unwrap();
+        } else if r.url().host_str() != Some("127.0.0.1") {
+            return Err(bad("No loopback fixture"));
+        }
+        RequestBuilder::from_parts(client, r)
+    } else {
+        request
+    };
     let r = request.send().await.map_err(network)?;
     let status = r.status();
     let url = r.url().to_string();
@@ -367,4 +397,13 @@ mod tests {
         };
         assert!(p.text(V::Null, 60).await.is_err())
     }
+}
+
+pub(super) async fn search(url: &str, key: &str, body: V, token: &CancellationToken) -> Result<V> {
+    check(token)?;
+    let req = auth(client(30)?.post(url), false, key)
+        .header("content-type", "application/json")
+        .body(compact(&body));
+    let mut retry = None;
+    tokio::select! {biased;_=token.cancelled()=>Err(bad("AI task was cancelled")),v=send(req,&mut retry)=>v}
 }

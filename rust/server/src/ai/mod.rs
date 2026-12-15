@@ -26,8 +26,10 @@ fn check(token: &CancellationToken) -> Result<()> {
     }
 }
 
+mod asr;
 mod blocks;
 mod ranges;
+mod search;
 mod study;
 mod translation;
 use futures_util::{stream, StreamExt};
@@ -207,11 +209,15 @@ impl Run<'_> {
 }
 pub(super) async fn handle(s: Service, id: &str, route: &str, mut req: V) -> Result<V> {
     let item = s.lib.lock().unwrap().get(id)?;
-    if req["detail_level"].is_null() {
+    if route != "asr-correction-jobs" && req["detail_level"].is_null() {
         req["detail_level"] =
             s.settings.lock().unwrap().public("model")["study_detail_level"].clone()
     }
     let kind = match route {
+        "asr-correction-jobs" => {
+            asr::prepare(&s, &item, &mut req)?;
+            Kind::Correction
+        }
         "translation-jobs" => {
             if rows(&item["transcript"]).is_empty() {
                 return Err(bad("请先提取字幕，再翻译字幕"));
@@ -274,6 +280,7 @@ async fn execute(
     let study = match kind {
         Kind::Translation => run.translation().await?,
         Kind::Study => run.study().await?,
+        Kind::Correction => return run.correction(&expected).await,
         _ => unreachable!(),
     };
     check(&run.token)?;

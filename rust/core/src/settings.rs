@@ -34,7 +34,7 @@ fn prefix(s: &str) -> String {
 pub fn identity(p: &V) -> (String, String) {
     llm_service_identity(string(&p["base_url"]), string(&p["provider_type"]))
 }
-fn endpoint(name: &str, base: &str) -> String {
+pub fn endpoint(name: &str, base: &str) -> String {
     let s = base.trim().trim_end_matches('/');
     match name {
         "custom" => transcription_endpoint(s),
