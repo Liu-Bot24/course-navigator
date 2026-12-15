@@ -1,3 +1,4 @@
+pub mod artifacts;
 pub mod inputs;
 pub mod models;
 

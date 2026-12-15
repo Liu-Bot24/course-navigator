@@ -46,8 +46,9 @@ pub struct Service {
 }
 impl Service {
     pub fn open(c: Config) -> Result<Self> {
-        let lib = Library::open(&c.workspace, &c.data, c.probe)?;
+        let mut lib = Library::open(&c.workspace, &c.data, c.probe)?;
         let settings = Settings::load(c.env, c.data, Some(c.workspace), &lib.models)?;
+        lib.artifacts = settings.artifacts.clone();
         Ok(Self {
             lib: Arc::new(Mutex::new(lib)),
             settings: Arc::new(Mutex::new(settings)),

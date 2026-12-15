@@ -106,6 +106,7 @@ pub struct Library {
     pub root: PathBuf,
     pub data: PathBuf,
     pub models: Models,
+    pub artifacts: crate::artifacts::Artifacts,
     pub errors: BTreeMap<String, String>,
     records: HashMap<String, Record>,
 }
@@ -119,6 +120,7 @@ impl Library {
             root: dunce::canonicalize(workspace)?,
             data: dunce::canonicalize(data)?,
             models: Models::default(),
+            artifacts: Default::default(),
             errors: BTreeMap::new(),
             records: HashMap::new(),
         };
@@ -539,10 +541,10 @@ impl Library {
                 for p in matching_files(&downloads, key) {
                     fs::remove_file(p)?;
                 }
-                remove_child(&downloads, string(&item["instance_id"]))?;
+                self.remove_child(&downloads, string(&item["instance_id"]))?;
             }
         }
-        remove_child(&self.data.join("subtitles"), key)?;
+        self.remove_child(&self.data.join("subtitles"), key)?;
         Ok(item)
     }
     pub fn detach(&mut self, v: &V) -> Result<V> {
@@ -565,32 +567,41 @@ impl Library {
             .as_u64()
             .unwrap_or_default()
             .saturating_add(1));
+        self.commit_detach(v, &next, Self::write)?;
+        Ok(next)
+    }
+    fn commit_detach(
+        &mut self,
+        v: &V,
+        next: &V,
+        write: impl FnOnce(&mut Self, &V) -> Result<()>,
+    ) -> Result<()> {
         if let Some(path) = video_path(v, &self.root) {
             let retired = path.with_file_name(format!(".{}.retired", id()));
             fs::rename(&path, &retired)?;
-            if let Err(e) = self.write(&next) {
+            if let Err(e) = write(self, next) {
                 fs::rename(retired, path)?;
                 return Err(e);
             }
             fs::remove_file(retired)?;
         } else {
-            self.write(&next)?
+            write(self, next)?
         }
-        Ok(next)
+        Ok(())
     }
-}
-fn remove_child(root: &Path, name: &str) -> Result<()> {
-    let p = root.join(name);
-    if name != "."
-        && name != ".."
-        && !root.is_symlink()
-        && !p.is_symlink()
-        && p.is_dir()
-        && dunce::canonicalize(&p)?.parent() == Some(root)
-    {
-        fs::remove_dir_all(p)?
+    fn remove_child(&self, root: &Path, name: &str) -> Result<()> {
+        let p = root.join(name);
+        if name != "."
+            && name != ".."
+            && !root.is_symlink()
+            && !p.is_symlink()
+            && p.is_dir()
+            && dunce::canonicalize(&p)?.parent() == Some(root)
+        {
+            self.artifacts.remove_tree(&p)?
+        }
+        Ok(())
     }
-    Ok(())
 }
 fn json_failure(raw: &str, e: serde_json::Error) -> Error {
     let line = e.line().max(1);
@@ -618,4 +629,28 @@ fn json_failure(raw: &str, e: serde_json::Error) -> Error {
     bad(&format!(
         "JSONDecodeError: {reason}: line {line} column {col} (char {pos})"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_detach_restores_video_and_record() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let mut lib = Library::open(p, p, None).unwrap();
+        fs::create_dir(p.join("downloads")).unwrap();
+        let path = p.join("downloads/a.mp4");
+        fs::write(&path, b"video").unwrap();
+        let item=lib.create(&json!({"id":"a","source_url":"local-video://a","created_at":"now","title":"x","local_video_path":"downloads/a.mp4"})).unwrap();
+        let mut next = item.clone();
+        next["local_video_path"] = V::Null;
+        let result = lib.commit_detach(&item, &next, |_, _| {
+            assert!(!path.exists());
+            Err(bad("disk full"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), b"video");
+        assert_eq!(*lib.get("a").unwrap(), item);
+    }
 }

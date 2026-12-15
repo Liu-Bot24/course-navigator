@@ -1,11 +1,11 @@
 use crate::{bad, inputs::dumps, library::atomic, models::Models, string, Error, Result};
 use navigator_shared::{
     cache_files, llm_service_identity, parse_env_text, preview_key, profile_name_from_model,
-    prune_empty_dirs, transcription_endpoint, update_env_text_with_values, THRESHOLD_BYTES,
+    transcription_endpoint, update_env_text_with_values, THRESHOLD_BYTES,
 };
 use serde_json::{json, Value as V};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -69,7 +69,7 @@ pub struct Settings {
     data: PathBuf,
     workspace: Option<PathBuf>,
     values: V,
-    active: HashSet<PathBuf>,
+    pub artifacts: crate::artifacts::Artifacts,
 }
 impl Settings {
     pub fn load(
@@ -172,7 +172,7 @@ impl Settings {
             path,
             data,
             workspace,
-            active: HashSet::new(),
+            artifacts: Default::default(),
         };
         settings.auto_cleanup();
         Ok(settings)
@@ -413,13 +413,6 @@ impl Settings {
             .filter_map(|p| p.metadata().ok().map(|m| m.len()))
             .sum()
     }
-    pub fn set_active(&mut self, path: PathBuf, active: bool) {
-        if active {
-            self.active.insert(path);
-        } else {
-            self.active.remove(&path);
-        }
-    }
     fn auto_cleanup(&mut self) {
         if self.values["asr-cache"]["auto_cleanup_enabled"] == true && self.size() > THRESHOLD_BYTES
         {
@@ -427,17 +420,7 @@ impl Settings {
         }
     }
     pub fn cleanup(&self) -> V {
-        let mut n = 0;
-        for p in cache_files(&self.root()) {
-            if !self.active.contains(&p) {
-                if let Ok(meta) = p.metadata() {
-                    if fs::remove_file(p).is_ok() {
-                        n += meta.len();
-                    }
-                }
-            }
-        }
-        prune_empty_dirs(&self.root());
+        let n = self.artifacts.cleanup_audio(&self.root());
         let mut out = self.public("asr-cache");
         out["cleaned_bytes"] = json!(n);
         out

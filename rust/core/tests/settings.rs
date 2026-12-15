@@ -40,9 +40,86 @@ fn rollback_and_leases() {
     let file = root.join("a.MP3");
     fs::write(&file, b"123").unwrap();
     fs::write(root.join("a.vtt"), b"hi").unwrap();
-    s.set_active(file.clone(), true);
+    let lease = s.artifacts.lease(&root).unwrap();
     assert_eq!(s.cleanup()["cleaned_bytes"], 0);
-    s.set_active(file, false);
+    drop(lease);
     assert_eq!(s.cleanup()["cleaned_bytes"], 3);
     assert!(root.join("a.vtt").exists());
+}
+
+#[test]
+fn cache_formats_threshold_and_disabled_cleanup() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let root = p.join("subtitles");
+    fs::create_dir(&root).unwrap();
+    let env = p.join("settings.env");
+    let open = || Settings::load(Some(env.clone()), p.into(), None, &Models::default()).unwrap();
+    for ext in [
+        "aac", "aiff", "alac", "flac", "m4a", "mka", "mp3", "ogg", "opus", "wav", "wma", "webm",
+        "vtt", "bin", "mp4", "part",
+    ] {
+        fs::write(root.join(format!("a.{ext}")), b"x").unwrap();
+    }
+    assert_eq!(open().cleanup()["cleaned_bytes"], 12);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
+    let file = root.join("large.opus");
+    let n = 500 * 1024 * 1024;
+    fs::File::create(&file).unwrap().set_len(n).unwrap();
+    assert_eq!(open().public("asr-cache")["size_bytes"], n);
+    fs::File::create(&file).unwrap().set_len(n + 1).unwrap();
+    fs::write(
+        &env,
+        "COURSE_NAVIGATOR_ASR_CACHE_AUTO_CLEANUP_ENABLED=false",
+    )
+    .unwrap();
+    let mut s = open();
+    assert!(file.exists());
+    let req = json!({"auto_cleanup_enabled":true});
+    s.update("asr-cache", req.clone(), &req).unwrap();
+    assert!(!file.exists());
+}
+#[test]
+fn model_lookup_checks_actual_endpoint() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let m = Models::default();
+    let mut settings = Settings::load(None, p.into(), None, &m).unwrap();
+    for (provider, base, expected) in [
+        (
+            "anthropic",
+            "https://api.anthropic.com",
+            "https://api.anthropic.com/v1",
+        ),
+        (
+            "anthropic",
+            "https://fixture.test/anthropic",
+            "https://fixture.test/anthropic/v1",
+        ),
+        (
+            "anthropic",
+            "https://fixture.test/anthropic/messages",
+            "https://fixture.test/anthropic",
+        ),
+        (
+            "openai",
+            "https://fixture.test/v1/chat/completions",
+            "https://fixture.test/v1",
+        ),
+    ] {
+        let raw = json!({"profiles":[{"id":"x","name":"n","model":"m","base_url":base,"provider_type":provider,"api_key":"fixture"}],"translation_model_id":"x","learning_model_id":"x","global_model_id":"x"});
+        settings
+            .update(
+                "model",
+                m.validate("ModelSettingsUpdate", &raw).unwrap(),
+                &raw,
+            )
+            .unwrap();
+        let mut request = json!({"profile_id":"x","provider_type":provider,"base_url":base});
+        let (_, url, key) = settings.model_request(&request).unwrap();
+        assert_eq!(url, format!("{expected}/models"));
+        assert_eq!(key, "fixture");
+        request["base_url"] = json!("https://different.invalid");
+        assert_eq!(settings.model_request(&request).unwrap_err().0, 400);
+    }
 }
