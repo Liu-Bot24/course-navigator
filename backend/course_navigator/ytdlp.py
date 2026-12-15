@@ -58,7 +58,6 @@ DEFAULT_SUBTITLE_LANGUAGE_PRIORITY = (
     "en",
     "ja",
 )
-YTDLP_RUNTIME_ARGS = ("--remote-components", "ejs:github", "--no-playlist")
 # Metadata and subtitle queries only fetch pages; a stalled one must not block
 # the course task forever. Downloads stay unbounded and rely on cancellation.
 YTDLP_QUERY_TIMEOUT_SECONDS = 180
@@ -69,12 +68,19 @@ COOKIE_SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 
 
 def build_runtime_args() -> list[str]:
-    return ["--js-runtimes", _node_js_runtime(), *YTDLP_RUNTIME_ARGS]
+    # Official standalone distributions include yt_dlp_ejs. Disable the implicit
+    # Deno default so a system installation cannot shadow the chosen runtime.
+    value = os.environ.get("COURSE_NAVIGATOR_JS_RUNTIME", "").strip() or "quickjs"
+    name, _, supplied = value.partition(":")
+    if name not in {"quickjs", "node", "deno"}:
+        raise YtDlpError("COURSE_NAVIGATOR_JS_RUNTIME 仅支持 quickjs、node 或 deno")
+    binary = supplied or resolve_tool("qjs" if name == "quickjs" else name)
+    runtime = f"{name}:{binary}" if binary else name
+    return ["--no-js-runtimes", "--js-runtimes", runtime, "--no-playlist"]
 
 
-def _node_js_runtime() -> str:
-    node = resolve_tool("node")
-    return f"node:{node}" if node else "node"
+def extractor_binary() -> str:
+    return str(resolve_tool("yt-dlp") or "yt-dlp")
 
 
 def build_auth_args(request: ExtractRequest | DownloadRequest) -> list[str]:
@@ -102,7 +108,7 @@ class YtDlpRunner:
     def command_prefix(self) -> list[str]:
         if self.binary:
             return [self.binary]
-        return [sys.executable, "-m", "yt_dlp"]
+        return [extractor_binary()]
 
     def fetch_metadata(self, request: ExtractRequest) -> VideoMetadata:
         def metadata_command(active_request: ExtractRequest | DownloadRequest) -> list[str]:

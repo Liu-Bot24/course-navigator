@@ -285,7 +285,7 @@ pub fn app_command(config: &LauncherConfig) -> RuntimeCommand {
     }
 }
 
-pub fn check_dependencies(project_root: &Path) -> Vec<DependencyStatus> {
+pub fn check_dependencies(_project_root: &Path) -> Vec<DependencyStatus> {
     vec![
         DependencyStatus {
             name: "uv".into(),
@@ -296,7 +296,7 @@ pub fn check_dependencies(project_root: &Path) -> Vec<DependencyStatus> {
         },
         DependencyStatus {
             name: "yt-dlp".into(),
-            available: ytdlp_available(project_root),
+            available: ytdlp_available(),
             purpose: "提取在线视频信息和字幕".into(),
             install_target: None,
             install_label: None,
@@ -326,15 +326,10 @@ pub fn check_dependencies(project_root: &Path) -> Vec<DependencyStatus> {
     ]
 }
 
-fn ytdlp_available(project_root: &Path) -> bool {
-    ytdlp_module_available(project_root)
-}
-
-fn ytdlp_module_available(project_root: &Path) -> bool {
-    let mut command = service_command("uv");
+fn ytdlp_available() -> bool {
+    let mut command = service_command("yt-dlp");
     command
-        .args(["run", "--no-sync", "python", "-m", "yt_dlp", "--version"])
-        .current_dir(project_root)
+        .args(["--ignore-config", "--version"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command.output().is_ok_and(|output| output.status.success())
@@ -1274,6 +1269,7 @@ fn tool_command_name(name: &str) -> &str {
     if cfg!(windows) {
         match name {
             "uv" => "uv.exe",
+            "yt-dlp" => "yt-dlp.exe",
             "ffmpeg" => "ffmpeg.exe",
             "ffprobe" => "ffprobe.exe",
             other => other,
@@ -1502,20 +1498,10 @@ fn bundled_tool_paths() -> Vec<PathBuf> {
 }
 
 fn tool_path_entries_from_root(root: &Path) -> Vec<PathBuf> {
-    if cfg!(windows) {
-        // node is only the JavaScript runtime yt-dlp needs; npm is not shipped.
-        ["node", "uv", "ffmpeg", "asr"]
-            .into_iter()
-            .map(|name| root.join(name))
-            .collect()
-    } else {
-        vec![
-            root.join("node").join("bin"),
-            root.join("uv"),
-            root.join("ffmpeg"),
-            root.join("asr"),
-        ]
-    }
+    ["extractor", "quickjs", "uv", "ffmpeg", "asr"]
+        .into_iter()
+        .map(|name| root.join(name))
+        .collect()
 }
 
 fn bundled_tool_program(name: &str) -> Option<PathBuf> {
@@ -1557,7 +1543,7 @@ fn bundled_tools_root_from_exe(exe: &Path, platform_dir: &str) -> Option<PathBuf
 }
 
 /// Removes what older versions left in the user's tool folder: a standalone
-/// yt-dlp (now a Python dependency) and temp folders of interrupted downloads.
+/// yt-dlp (legacy location) and temp folders of interrupted downloads.
 pub fn remove_legacy_tool_files() {
     remove_legacy_tool_files_in(&installed_tools_root());
 }
@@ -2420,7 +2406,8 @@ mod tests {
         assert_eq!(
             tool_path_entries_from_root(root),
             vec![
-                root.join("node").join("bin"),
+                root.join("extractor"),
+                root.join("quickjs"),
                 root.join("uv"),
                 root.join("ffmpeg"),
                 root.join("asr"),

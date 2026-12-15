@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,7 @@ from .ytdlp import (
     _terminate_process,
     build_auth_args,
     build_runtime_args,
+    extractor_binary,
 )
 
 
@@ -85,7 +85,7 @@ def extract_online_asr_transcript(
 def _yt_dlp_command_prefix(yt_dlp_binary: str | None) -> list[str]:
     if yt_dlp_binary:
         return [yt_dlp_binary]
-    return [sys.executable, "-m", "yt_dlp"]
+    return [extractor_binary()]
 
 
 def _extract_audio(

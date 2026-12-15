@@ -66,7 +66,7 @@ echo "Installing Python dependencies..."
 uv sync
 
 echo "Checking yt-dlp..."
-uv run yt-dlp --version >/dev/null
+yt-dlp --version >/dev/null
 
 echo "Installing web dependencies..."
 if [[ -f package-lock.json ]]; then

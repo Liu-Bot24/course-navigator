@@ -1,7 +1,7 @@
 import { isExcluded, isLocalPackagingJunk, normalize, webBuildDir } from "./runtime-source-files.mjs";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
-import { createRequire } from "node:module";
+import { component, components } from "./components.mjs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -12,9 +12,6 @@ const resourceDir = path.join(rootDir, "launcher", "src-tauri", "resources", "ru
 const runtimeToolsDir = path.join(rootDir, "launcher", "src-tauri", "resources", "runtime-tools");
 const manifestPath = path.join(resourceDir, ".course-navigator-runtime.json");
 const execFileAsync = promisify(execFile);
-const DEFAULT_NODE_VERSION = "v24.16.0";
-const DEFAULT_UV_VERSION = "0.11.19";
-
 async function purgeLocalPackagingJunk(dir) {
   let entries;
   try {
@@ -88,12 +85,45 @@ async function sourceHash() {
 async function prepareRuntimeTools() {
   await fs.rm(runtimeToolsDir, { recursive: true, force: true });
   await fs.mkdir(runtimeToolsDir, { recursive: true });
-  if (process.platform === "win32") {
-    await prepareWindowsRuntimeTools();
-  } else if (process.platform === "darwin") {
-    await prepareMacRuntimeTools();
-  }
+  const windows = process.platform === "win32";
+  if (!windows && process.platform !== "darwin") return;
+  const platform = windows ? "windows" : "darwin-" + process.arch;
+  if (windows && process.arch !== "x64") throw new Error("Windows builds require x64");
+  if (!windows && process.env.COURSE_NAVIGATOR_MAC_ARCH && process.env.COURSE_NAVIGATOR_MAC_ARCH !== process.arch)
+    throw new Error("Build on the target Mac architecture");
+  const target = path.join(runtimeToolsDir, platform);
+  await prepareAsrWorker(target);
+  const { ffmpegDir } = await import("./build-ffmpeg.mjs");
+  await fs.cp(ffmpegDir, path.join(target, "ffmpeg"), { recursive: true });
+  const uv = path.join(target, "uv");
+  await fs.mkdir(uv);
+  await execFileAsync("tar", ["-xf", await component("uv-" + platform), "-C", uv,
+    ...(windows ? [] : ["--strip-components", "1"])]);
+  await prepareExtractor(target, platform, windows);
   await fs.writeFile(path.join(runtimeToolsDir, ".gitkeep"), "");
+}
+
+async function prepareExtractor(target, platform, windows) {
+  const dir = path.join(target, "extractor");
+  const js = path.join(target, "quickjs");
+  await fs.mkdir(dir);
+  await fs.mkdir(js);
+  const ytKey = windows ? "yt-windows" : "yt-mac";
+  const yt = path.join(dir, windows ? "yt-dlp.exe" : "yt-dlp");
+  const qjs = path.join(js, windows ? "qjs.exe" : "qjs");
+  if (windows) {
+    await execFileAsync("tar", ["-xf", await component(ytKey), "-C", dir]);
+  } else {
+    await copyExecutable(await component(ytKey), yt);
+  }
+  await copyExecutable(await component("qjs-" + platform), qjs);
+  await fs.copyFile(await component("qjs-license"), path.join(js, "LICENSE"));
+  await fs.copyFile(await component("yt-license"), path.join(dir, "LICENSE"));
+  await fs.copyFile(await component("yt-third-party"), path.join(dir, "THIRD_PARTY_LICENSES.txt"));
+  const { stdout } = await execFileAsync(yt, ["--ignore-config", "--version"]);
+  if (stdout.trim() !== components[ytKey].version) throw new Error("Unexpected yt-dlp version");
+  await execFileAsync(qjs, ["-e", "1+1"]);
+  await fs.writeFile(path.join(target, "components.json"), JSON.stringify(components, null, 2));
 }
 
 async function prepareAsrWorker(platformDir) {
@@ -108,223 +138,9 @@ async function prepareAsrWorker(platformDir) {
   await fs.copyFile(path.join(rootDir, "rust", "asr-worker", license), path.join(target, license));
 }
 
-async function prepareWindowsRuntimeTools() {
-  const windowsDir = path.join(runtimeToolsDir, "windows");
-  const tempDir = path.join(runtimeToolsDir, ".tmp");
-  await prepareAsrWorker(windowsDir);
-  await fs.mkdir(tempDir, { recursive: true });
-
-  const nodeVersion = process.env.COURSE_NAVIGATOR_WINDOWS_NODE_VERSION || DEFAULT_NODE_VERSION;
-  const nodeZip = path.join(tempDir, `node-${nodeVersion}-win-x64.zip`);
-  await downloadFile(`https://nodejs.org/dist/${nodeVersion}/node-${nodeVersion}-win-x64.zip`, nodeZip);
-  const nodeExtractDir = path.join(tempDir, "node");
-  await verifyNodeArchive(nodeZip, nodeVersion);
-  await expandArchive(nodeZip, nodeExtractDir);
-  await copyNodeExecutable(nodeExtractDir, "node.exe", path.join(windowsDir, "node", "node.exe"));
-
-  const uvVersion = process.env.COURSE_NAVIGATOR_UV_VERSION || DEFAULT_UV_VERSION;
-  const uvZip = path.join(tempDir, "uv-x86_64-pc-windows-msvc.zip");
-  await downloadFile(
-    `https://github.com/astral-sh/uv/releases/download/${uvVersion}/uv-x86_64-pc-windows-msvc.zip`,
-    uvZip,
-  );
-  await verifyUvArchive(uvZip, uvVersion);
-  await expandArchive(uvZip, path.join(windowsDir, "uv"));
-  await prepareWindowsMediaTools(windowsDir, tempDir);
-  await fs.rm(tempDir, { recursive: true, force: true });
-}
-
-async function prepareMacRuntimeTools() {
-  const arch = macRuntimeArch();
-  const macDir = path.join(runtimeToolsDir, `darwin-${arch}`);
-  const tempDir = path.join(runtimeToolsDir, ".tmp");
-  if (arch !== process.arch) throw new Error("Build the ASR worker on the target Mac architecture");
-  await prepareAsrWorker(macDir);
-  await fs.mkdir(tempDir, { recursive: true });
-
-  const nodeVersion = process.env.COURSE_NAVIGATOR_MAC_NODE_VERSION || DEFAULT_NODE_VERSION;
-  const nodeArchive = path.join(tempDir, `node-${nodeVersion}-darwin-${arch}.tar.gz`);
-  await downloadFile(`https://nodejs.org/dist/${nodeVersion}/node-${nodeVersion}-darwin-${arch}.tar.gz`, nodeArchive);
-  const nodeExtractDir = path.join(tempDir, "node");
-  await verifyNodeArchive(nodeArchive, nodeVersion);
-  await expandArchive(nodeArchive, nodeExtractDir);
-  await copyNodeExecutable(nodeExtractDir, path.join("bin", "node"), path.join(macDir, "node", "bin", "node"));
-
-  const uvArchiveName = macUvArchiveName(arch);
-  const uvVersion = process.env.COURSE_NAVIGATOR_UV_VERSION || DEFAULT_UV_VERSION;
-  const uvArchive = path.join(tempDir, uvArchiveName);
-  await downloadFile(
-    `https://github.com/astral-sh/uv/releases/download/${uvVersion}/${uvArchiveName}`,
-    uvArchive,
-  );
-  const uvExtractDir = path.join(tempDir, "uv");
-  await verifyUvArchive(uvArchive, uvVersion);
-  await expandArchive(uvArchive, uvExtractDir);
-  await renameOnlyChildDirectory(uvExtractDir, path.join(macDir, "uv"), "Downloaded uv archive did not contain a directory");
-
-  await prepareMacMediaTools(macDir, tempDir);
-  await fs.rm(tempDir, { recursive: true, force: true });
-}
-
-function macRuntimeArch() {
-  const requested = process.env.COURSE_NAVIGATOR_MAC_ARCH || process.arch;
-  if (requested === "arm64" || requested === "x64") {
-    return requested;
-  }
-  throw new Error(`Unsupported macOS runtime architecture: ${requested}`);
-}
-
-function macUvArchiveName(arch) {
-  if (arch === "arm64") {
-    return "uv-aarch64-apple-darwin.tar.gz";
-  }
-  if (arch === "x64") {
-    return "uv-x86_64-apple-darwin.tar.gz";
-  }
-  throw new Error(`Unsupported macOS uv architecture: ${arch}`);
-}
-
-async function prepareMacMediaTools(macDir, tempDir) {
-  const mediaDir = path.join(tempDir, "media");
-  await fs.mkdir(mediaDir, { recursive: true });
-  await execFileAsync("npm", [
-    "install",
-    "--prefix",
-    mediaDir,
-    "--no-save",
-    "--omit=dev",
-    "--no-audit",
-    "--no-fund",
-    "ffmpeg-ffprobe-static@6.1.2-rc.1",
-  ]);
-
-  const requireFromMedia = createRequire(path.join(mediaDir, "package.json"));
-  const media = requireFromMedia("ffmpeg-ffprobe-static");
-  const targetDir = path.join(macDir, "ffmpeg");
-  await fs.mkdir(targetDir, { recursive: true });
-  await copyExecutable(media.ffmpegPath, path.join(targetDir, "ffmpeg"));
-  await copyExecutable(media.ffprobePath, path.join(targetDir, "ffprobe"));
-}
-
-// yt-dlp solves YouTube challenges with an external JavaScript runtime, so the
-// app ships the Node.js executable alone; npm and the rest are not needed.
-async function copyNodeExecutable(extractDir, executable, target) {
-  const topDir = (await fs.readdir(extractDir, { withFileTypes: true })).find((entry) => entry.isDirectory());
-  if (!topDir) {
-    throw new Error("Downloaded Node archive did not contain a directory");
-  }
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await copyExecutable(path.join(extractDir, topDir.name, executable), target);
-}
-
 async function copyExecutable(source, target) {
   await fs.copyFile(source, target);
   await fs.chmod(target, 0o755);
-}
-
-async function prepareWindowsMediaTools(windowsDir, tempDir) {
-  const ffmpegZip = path.join(tempDir, "ffmpeg-release-essentials.zip");
-  const ffmpegArchive = process.env.COURSE_NAVIGATOR_WINDOWS_FFMPEG_ARCHIVE;
-  if (ffmpegArchive) {
-    await fs.copyFile(ffmpegArchive, ffmpegZip);
-  } else {
-    const ffmpegUrl =
-      process.env.COURSE_NAVIGATOR_WINDOWS_FFMPEG_URL ||
-      "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-    await downloadFile(ffmpegUrl, ffmpegZip);
-    if (!process.env.COURSE_NAVIGATOR_WINDOWS_FFMPEG_URL) {
-      await verifyArchive(ffmpegZip, await checksumText(ffmpegUrl + ".sha256"));
-    }
-  }
-  const ffmpegExtractDir = path.join(tempDir, "ffmpeg");
-  await expandArchive(ffmpegZip, ffmpegExtractDir);
-  const binDir = await findDirectoryContaining(ffmpegExtractDir, ["ffmpeg.exe", "ffprobe.exe"]);
-  const targetDir = path.join(windowsDir, "ffmpeg");
-  await fs.mkdir(targetDir, { recursive: true });
-  await fs.copyFile(path.join(binDir, "ffmpeg.exe"), path.join(targetDir, "ffmpeg.exe"));
-  await fs.copyFile(path.join(binDir, "ffprobe.exe"), path.join(targetDir, "ffprobe.exe"));
-}
-
-async function findDirectoryContaining(dir, filenames) {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
-  const names = new Set(entries.map((entry) => entry.name.toLowerCase()));
-  if (filenames.every((filename) => names.has(filename.toLowerCase()))) {
-    return dir;
-  }
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      try {
-        return await findDirectoryContaining(path.join(dir, entry.name), filenames);
-      } catch (error) {
-        if (error?.code !== "ENOENT") {
-          throw error;
-        }
-      }
-    }
-  }
-  const error = new Error(`Unable to find ${filenames.join(" and ")} in downloaded ffmpeg archive`);
-  error.code = "ENOENT";
-  throw error;
-}
-
-async function renameOnlyChildDirectory(source, target, errorMessage) {
-  const topDir = (await fs.readdir(source, { withFileTypes: true })).find((entry) => entry.isDirectory());
-  if (!topDir) {
-    throw new Error(errorMessage);
-  }
-  await fs.rm(target, { recursive: true, force: true });
-  await fs.rename(path.join(source, topDir.name), target);
-}
-
-async function checksumText(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error("Checksum download failed: " + response.status);
-  return (await response.text()).trim();
-}
-
-async function verifyArchive(file, expected) {
-  const actual = createHash("sha256").update(await fs.readFile(file)).digest("hex");
-  if (actual !== expected?.toLowerCase()) throw new Error("SHA-256 mismatch: " + path.basename(file));
-  console.log("SHA-256", actual, path.basename(file));
-}
-
-async function verifyNodeArchive(file, version) {
-  const sums = await checksumText("https://nodejs.org/dist/" + version + "/SHASUMS256.txt");
-  const line = sums.split("\n").find((row) => row.trim().endsWith("  " + path.basename(file)));
-  await verifyArchive(file, line?.split(" ")[0]);
-}
-
-async function verifyUvArchive(file, version) {
-  const url = "https://github.com/astral-sh/uv/releases/download/" + version + "/";
-  const sum = await checksumText(url + path.basename(file) + ".sha256");
-  await verifyArchive(file, sum.split(" ")[0]);
-}
-
-async function downloadFile(url, target) {
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      console.log(`Downloading ${url} (${attempt}/${maxAttempts})`);
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`status ${response.status}`);
-      }
-      await fs.writeFile(target, Buffer.from(await response.arrayBuffer()));
-      return;
-    } catch (error) {
-      await fs.rm(target, { force: true });
-      if (attempt === maxAttempts) {
-        throw new Error(`Unable to download ${url}: ${error.message}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
-    }
-  }
-}
-
-async function expandArchive(zipPath, destination) {
-  await fs.rm(destination, { recursive: true, force: true });
-  await fs.mkdir(destination, { recursive: true });
-  await execFileAsync("tar", ["-xf", zipPath, "-C", destination]);
 }
 
 async function buildWebPages() {

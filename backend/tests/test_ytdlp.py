@@ -103,25 +103,27 @@ def test_cookie_file_mode_requires_path():
         build_auth_args(request)
 
 
-def test_runtime_args_enable_node_for_youtube_challenge_solver(monkeypatch, tmp_path):
-    runtime_node_dir = tmp_path / "runtime-tools" / "node"
-    executable_name = "node.exe" if sys.platform == "win32" else "node"
-    node = _fake_executable(runtime_node_dir / executable_name)
+@pytest.mark.parametrize(("override", "name", "program"), [("", "quickjs", "qjs"), ("node", "node", "node"), ("deno", "deno", "deno")])
+def test_runtime_args_for_youtube_challenge_solver(monkeypatch, tmp_path, override, name, program):
+    monkeypatch.setenv("COURSE_NAVIGATOR_JS_RUNTIME", override)
+    runtime_dir = tmp_path / "runtime-tools" / "node"
+    executable_name = program + (".exe" if sys.platform == "win32" else "")
+    executable = _fake_executable(runtime_dir / executable_name)
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
-    monkeypatch.setenv("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS", str(runtime_node_dir))
+    monkeypatch.setenv("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS", str(runtime_dir))
 
     args = build_runtime_args()
 
     assert "--js-runtimes" in args
-    node_runtime = args[args.index("--js-runtimes") + 1]
-    assert node_runtime.startswith("node:")
-    assert Path(node_runtime.removeprefix("node:")).samefile(node)
-    assert "--remote-components" in args
-    assert args[args.index("--remote-components") + 1] == "ejs:github"
+    js_runtime = args[args.index("--js-runtimes") + 1]
+    assert js_runtime.startswith(name + ":")
+    assert Path(js_runtime.removeprefix(name + ":")).samefile(executable)
+    assert "--remote-components" not in args
+    assert "--no-js-runtimes" in args
     assert "--no-playlist" in args
 
 
-def test_default_ytdlp_runner_uses_current_python_module(monkeypatch):
+def test_default_ytdlp_runner_uses_standalone_binary(monkeypatch):
     calls = []
 
     class Result:
@@ -146,7 +148,7 @@ def test_default_ytdlp_runner_uses_current_python_module(monkeypatch):
 
     YtDlpRunner().fetch_metadata(ExtractRequest(url="https://www.youtube.com/watch?v=abc"))
 
-    assert calls[0][:3] == [sys.executable, "-m", "yt_dlp"]
+    assert Path(calls[0][0]).stem == "yt-dlp"
 
 
 @pytest.mark.parametrize("source", [
@@ -403,9 +405,8 @@ def test_ytdlp_commands_enable_youtube_challenge_solver_and_single_video_mode(mo
     assert len(yt_dlp_commands) == 4
     for cmd in yt_dlp_commands:
         assert "--js-runtimes" in cmd
-        assert cmd[cmd.index("--js-runtimes") + 1].startswith("node")
-        assert "--remote-components" in cmd
-        assert cmd[cmd.index("--remote-components") + 1] == "ejs:github"
+        assert cmd[cmd.index("--js-runtimes") + 1].startswith("quickjs")
+        assert "--remote-components" not in cmd
         assert "--no-playlist" in cmd
 
 
@@ -682,8 +683,7 @@ def test_fetch_metadata_snapshots_windows_chrome_cookies_before_ytdlp(monkeypatc
         return MetadataResult()
 
     monkeypatch.setattr(ytdlp_module.sys, "platform", "win32")
-    # Resolving node with a faked platform fails off Windows; the runtime is not under test.
-    monkeypatch.setattr(ytdlp_module, "_node_js_runtime", lambda: "node")
+    monkeypatch.setattr(ytdlp_module, "build_runtime_args", lambda: ["--no-playlist"])
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ytdlp_module.shutil, "copy2", fake_copy2)
     monkeypatch.setattr("subprocess.run", fake_run)
@@ -722,8 +722,7 @@ def test_fetch_metadata_leaves_windows_firefox_cookies_to_ytdlp(monkeypatch):
         return MetadataResult()
 
     monkeypatch.setattr(ytdlp_module.sys, "platform", "win32")
-    # Resolving node with a faked platform fails off Windows; the runtime is not under test.
-    monkeypatch.setattr(ytdlp_module, "_node_js_runtime", lambda: "node")
+    monkeypatch.setattr(ytdlp_module, "build_runtime_args", lambda: ["--no-playlist"])
     monkeypatch.setattr("subprocess.run", fake_run)
     runner = YtDlpRunner(binary="yt-dlp")
 
@@ -1129,8 +1128,7 @@ def test_download_video_snapshots_windows_chrome_cookies_before_ytdlp(monkeypatc
             return self.returncode
 
     monkeypatch.setattr(ytdlp_module.sys, "platform", "win32")
-    # Resolving node with a faked platform fails off Windows; the runtime is not under test.
-    monkeypatch.setattr(ytdlp_module, "_node_js_runtime", lambda: "node")
+    monkeypatch.setattr(ytdlp_module, "build_runtime_args", lambda: ["--no-playlist"])
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr("subprocess.Popen", FakeProcess)
     runner = YtDlpRunner(binary="yt-dlp")
@@ -1556,8 +1554,7 @@ def test_online_asr_extracts_and_compresses_audio_before_transcription(monkeypat
     )
 
     yt_dlp_cmd = next(cmd for cmd in calls if cmd[0] == "yt-dlp")
-    assert "--remote-components" in yt_dlp_cmd
-    assert yt_dlp_cmd[yt_dlp_cmd.index("--remote-components") + 1] == "ejs:github"
+    assert "--remote-components" not in yt_dlp_cmd
     assert "--no-playlist" in yt_dlp_cmd
     ffmpeg_cmd = next(cmd for cmd in calls if cmd[0] == "ffmpeg")
     assert "-b:a" in ffmpeg_cmd
@@ -1662,7 +1659,7 @@ def test_online_asr_retries_plain_browser_with_profile_when_login_required(monke
     assert result[0].text == "online transcript"
 
 
-def test_online_asr_defaults_to_current_python_ytdlp_module(monkeypatch, tmp_path):
+def test_online_asr_defaults_to_standalone_ytdlp(monkeypatch, tmp_path):
     calls = []
 
     def fake_run(cmd, capture_output, text, check, **_kwargs):
@@ -1690,7 +1687,7 @@ def test_online_asr_defaults_to_current_python_ytdlp_module(monkeypatch, tmp_pat
         OnlineAsrSettings(provider="xai", xai={"api_key": "xai-test"}),
     )
 
-    assert calls[0][:3] == [sys.executable, "-m", "yt_dlp"]
+    assert Path(calls[0][0]).stem == "yt-dlp"
 
 
 def test_online_asr_turns_provider_http_errors_into_user_errors(monkeypatch, tmp_path):

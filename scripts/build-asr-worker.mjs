@@ -22,7 +22,7 @@ function build(variant) {
     env.CMAKE_C_FLAGS_RELEASE = "/O2 /DNDEBUG";
     env.CMAKE_CXX_FLAGS_RELEASE = "/O2 /DNDEBUG";
   }
-  const target = path.join(workspace, "target", "worker", variant);
+  const target = path.join(process.env.CARGO_TARGET_DIR || path.join(workspace, "target"), "worker", variant);
   execFileSync("cargo", ["build", "--locked", "--release", "-p", "asr-worker", "--target-dir", target],
     { cwd: workspace, env, stdio: "inherit" });
   const name = variant === "portable" ? "asr-worker" : "asr-worker-avx2";

@@ -72,7 +72,7 @@ These are the main improvements in 0.1.7 over 0.1.6.
 - `ffmpeg`, optional at startup but required for local video cache, audio extraction, and media conversion.
 - `curl`, used by the start script to check service readiness.
 
-`yt-dlp` is installed with the Python dependencies.
+To run from source, install standalone `yt-dlp` and QuickJS-NG (`qjs`). Set `COURSE_NAVIGATOR_JS_RUNTIME` to `node` or `deno` to use an installed alternative.
 
 The app can start without `ffmpeg`. Install it when you need media cache or local audio workflows:
 

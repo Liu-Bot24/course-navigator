@@ -103,12 +103,12 @@ describe("Tauri app shell", () => {
   it("ships native ASR workers without installing the Python Whisper stack", async () => {
     const read = (name: string) => readFile(resolve(testDir, "../..", name), "utf-8");
     const prepare = await read("scripts/prepare-runtime-source.mjs");
-    expect(prepare).toContain("await prepareAsrWorker(windowsDir)");
-    expect(prepare).toContain("await prepareAsrWorker(macDir)");
+    expect(prepare).toContain("await prepareAsrWorker(target)");
+    expect(prepare).toContain('windows ? "windows" : "darwin-" + process.arch');
     expect(prepare).toContain('"asr-worker-avx2.exe"');
     expect(await read("rust/asr-worker/Cargo.toml")).toContain("whisper-rs");
     for (const file of ["pyproject.toml", "uv.lock"]) {
-      expect(await read(file)).not.toMatch(/"(openai-whisper|torch)[>=<~!0-9., ]*"/);
+      expect(await read(file)).not.toMatch(/"(openai-whisper|torch|yt-dlp)[>=<~!0-9., ]*"/);
     }
   });
 
@@ -124,7 +124,7 @@ describe("Tauri app shell", () => {
 
     expect(prepareScript).toContain('["run", "build"]');
     expect(prepareScript.indexOf("await buildWebPages();")).toBeLessThan(prepareScript.indexOf("await copyDir(rootDir, resourceDir);"));
-    // Only the node executable ships, for yt-dlp; never npm.
+    expect(prepareScript).not.toContain("node.exe");
     expect(prepareScript).not.toContain("npm-cli.js");
   });
 
@@ -146,18 +146,18 @@ describe("Tauri app shell", () => {
     expect(runtimeSource).toMatch(/fn service_command\(program: &str\) -> Command \{\s*let mut command = hidden_command\(program\);/);
   });
 
-  it("bundles Windows runtime tools without a standalone yt-dlp executable", async () => {
+  it("bundles Windows runtime tools with standalone yt-dlp, QuickJS and shared FFmpeg", async () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
     const runtimeSource = await import("../src-tauri/src/runtime.rs?raw").then((module) => module.default as string);
 
     expect(prepareScript).toContain("runtime-tools");
-    expect(prepareScript).toContain("nodejs.org/dist");
-    expect(prepareScript).toContain('copyNodeExecutable(nodeExtractDir, "node.exe"');
-    expect(prepareScript).toContain("uv-x86_64-pc-windows-msvc");
-    expect(prepareScript).not.toContain("yt-dlp.exe");
-    expect(prepareScript).toContain("ffmpeg-release-essentials");
-    expect(prepareScript).toContain("COURSE_NAVIGATOR_WINDOWS_FFMPEG_ARCHIVE");
-    expect(prepareScript).toContain("ffprobe.exe");
+    expect(prepareScript).not.toContain("nodejs.org/dist");
+    expect(prepareScript).toContain("yt-dlp.exe");
+    expect(prepareScript).toContain("qjs.exe");
+    expect(prepareScript).toContain("build-ffmpeg.mjs");
+    expect(prepareScript).not.toContain("ffmpeg-release-essentials");
+    expect(runtimeSource).not.toContain('"yt_dlp"');
+    expect(runtimeSource).toContain('"extractor", "quickjs", "uv"');
     expect(prepareScript).not.toContain("Expand-Archive");
     expect(runtimeSource).toContain("bundled_tool_program");
     expect(runtimeSource).toContain("runtime-tools");
@@ -183,11 +183,11 @@ describe("Tauri app shell", () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
     const runtimeSource = await import("../src-tauri/src/runtime.rs?raw").then((module) => module.default as string);
 
-    expect(prepareScript).toContain("prepareMacRuntimeTools");
-    expect(prepareScript).toContain("node-${nodeVersion}-darwin-${arch}.tar.gz");
+    expect(prepareScript).toContain("yt-mac");
+    expect(prepareScript).toContain("darwin-");
     expect(prepareScript).not.toContain("writeMacNodeCliWrappers");
-    expect(prepareScript).toContain("uv-aarch64-apple-darwin.tar.gz");
-    expect(prepareScript).toContain("ffmpeg-ffprobe-static");
+    expect(prepareScript).toContain('component("uv-" + platform)');
+    expect(prepareScript).not.toContain("ffmpeg-ffprobe-static");
     expect(runtimeSource).toContain("darwin-arm64");
     expect(runtimeSource).toContain("Contents");
     expect(runtimeSource).toContain("Resources");
@@ -196,9 +196,15 @@ describe("Tauri app shell", () => {
   it("pins portable runtime tool versions instead of resolving moving latest releases", async () => {
     const prepareScript = await readFile(resolve(testDir, "../../scripts/prepare-runtime-source.mjs"), "utf-8");
 
-    expect(prepareScript).toContain('const DEFAULT_NODE_VERSION = "v24.16.0"');
-    expect(prepareScript).toContain('const DEFAULT_UV_VERSION = "0.11.19"');
-    expect(prepareScript).toContain("releases/download/${uvVersion}");
+    const components = JSON.parse(await readFile(resolve(testDir, "../../scripts/components.json"), "utf-8"));
+    expect(components["uv-windows"].version).toBe("0.11.19");
+    expect(components["qjs-darwin-arm64"].version).toBe("v0.18.0");
+    expect(components["yt-windows"].url).toMatch(/yt-dlp_win.zip$/);
+    expect(components["yt-mac"].url).toMatch(/yt-dlp_macos$/);
+    for (const item of Object.values(components) as { url: string; sha256: string }[]) {
+      expect(item.url).toMatch(/^https:/);
+      expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
     expect(prepareScript).not.toContain("releases/latest/download");
     expect(prepareScript).not.toContain("latestNodeLtsVersion");
   });

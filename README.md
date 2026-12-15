@@ -72,7 +72,7 @@ Course Navigator 是一个视频课程学习工作台。你可以粘贴视频链
 - `ffmpeg`，启动时可选，但本地视频缓存、音频提取和媒体转换需要它。
 - `curl`，启动脚本用于检查服务是否就绪。
 
-`yt-dlp` 会随 Python 依赖安装。
+从源码运行时，需另行安装官方独立版 `yt-dlp` 和 QuickJS-NG（`qjs`）。也可设置 `COURSE_NAVIGATOR_JS_RUNTIME=node` 或 `deno` 使用已安装的运行时。
 
 缺少 `ffmpeg` 时应用仍可启动。需要视频缓存或本地音频流程时，可用系统包管理器安装：
 
