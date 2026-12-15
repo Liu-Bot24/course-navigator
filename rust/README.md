@@ -1,6 +1,6 @@
 # Course Navigator Rust workspace
 
-P5 是可选的开发后端。生产启动器和打包流程仍使用 Python 0.1.9。以下命令从仓库根目录运行。
+P6 是可选的开发后端，已实现全部 43 个冻结接口。生产启动器和打包流程仍使用 Python 0.1.9。以下命令从仓库根目录运行。
 
 ## 组件
 
@@ -8,7 +8,7 @@ P5 是可选的开发后端。生产启动器和打包流程仍使用 Python 0.1
 | --- | --- |
 | `navigator-shared` | 无 Tauri 依赖。启动器与后端共用端口常量、.env 行处理、服务地址归一化、档案名称、密钥预览、音频缓存遍历和空目录清理。 |
 | `navigator-core` | 数据契约、学习输入指纹、课程快照与原子写回、共享包导入、设置、Cookie、活动文件租约、字幕解析及繁转简。 |
-| `navigator-server` | Axum 路由、Tokio 任务队列、媒体流程、原生选择器、静态前端和视频流。库与同名开发二进制共用一套服务。 |
+| `navigator-server` | Axum 路由、Tokio 任务队列、媒体流程、学习材料、翻译、ASR 校正与搜索、原生选择器、静态前端和视频流。库与同名开发二进制共用一套服务。 |
 | `asr-worker` | P1 本地转写工作进程，接收 FFmpeg 输出的单声道 PCM。 |
 
 核心库用 `Models::validate` 将输入变成按字段顺序排列的 serde_json 值。请求的原始对象只用于判断某个字段是否出现，显式 null 与省略不同。`rust/core/src/contract.json` 保存 47 个模型和 ModelProfileConfig 的字段、默认值、嵌套引用和校验规则。修改 Python 契约后可显式运行 `.venv\Scripts\python.exe rust/core/export_contract.py` 并审阅差异。Cargo 构建和服务运行均不调用 Python。
@@ -27,7 +27,13 @@ rust\target\service\navigator-server.exe --workspace output\p5-dev\workspace --d
 - 必须显式指定测试工作区。启动会创建目录、迁移旧数据、规范化课程、按设置清理缓存。测试真实资料时先复制到 `output/`。省略 `--data` 将使用工作区。
 - 仅从指定的 `--env` 文件读取应用设置。省略时不持久化设置。工作区、数据目录和端口由启动参数指定。`--web-host` 和 `--web-port` 配置允许的前端地址，不改变监听接口。
 - 默认托管 `frontend/dist`。开发时另开 PowerShell，设置 `$env:COURSE_NAVIGATOR_API_PORT="28000"` 和 `$env:COURSE_NAVIGATOR_WEB_PORT="25173"` 后执行 `npm run dev`。静态页面和 API 也能通过同一端口访问。
-- 学习、翻译和 ASR 校正的 5 个接口留到 P6，目前返回 501。模型清单查询和已配置的在线 ASR 会访问相应提供方。
+- 学习、翻译和 ASR 校正共用两个任务位置，同一课程串行。学习过程稿只在服务内存中保留，最终写入前核对课程实例、输入指纹与旧材料。模型清单查询、生成、搜索和在线 ASR 会访问已配置的提供方。
+
+## 模型调用
+
+服务用 reqwest 发送 OpenAI 兼容或 Anthropic 的非流式 JSON 请求。提示词位于 `server/src/ai/prompts/`，按 LF 保存并在编译时嵌入，花括号按 Rust 格式串转义。课程文本只作为参数插入。旧版没有来源指纹的有效学习材料仍能单独更新章节。整课复用要求输出语言、版本 3 与输入指纹都匹配。
+
+`COURSE_NAVIGATOR_LLM_RETRY_ATTEMPTS` 控制每次模型请求的尝试次数，默认 3，范围 1 至 6。`COURSE_NAVIGATOR_LEARNING_BLOCK_WORKERS` 控制每个生成任务内同时处理的学习块，默认 3，范围 1 至 3。搜索 POST 沿用单次发送。前端整页刷新可重新读取过程稿，已知任务 ID 仍能查询进度。刷新后页面不会自动恢复任务轮询。
 
 ## 媒体工具
 
@@ -57,6 +63,8 @@ $env:CN_TEST_SERVER="$PWD\rust\target\debug\navigator-server.exe"
 ```
 
 未指定 `CN_TEST_SERVER` 时夹具会自行构建带 `test-runner` 的 debug 二进制。普通 service 构建不含替身。Python 环境变量用于隔离 FastAPI 导入时创建的默认应用。可选 `CN_COPIED_LIBRARY` 只接受仓库 `output/` 下的私人副本，测试另建临时副本。未设置时仅跳过该项。
+
+`test_generation.py` 先对 Python 录制回环模拟请求，再由 Rust 消费同一份录制。逐项核对目标路径、除主机地址外的请求头、完整 UTF-8 请求体和课程文件字节。并发块允许按内容配对。设置 `CN_RECORD_DIR` 为已存在的隔离目录可保留各场景的 `.json.gz`。测试使用合成课程、模拟凭据和回环服务。只有测试构建支持缩短读超时、替换固定搜索地址和连接原测试的生成器替身。
 
 `test_contract.py` 重收集原 HTTP 测试，并为线程池、写入故障和轨道语言提供跨进程版本。Rust 轮次所有请求均交给 Rust 服务。原测试中的暂停信号、回调观测值和选择结果由本地夹具传递。另有独立的进程与命令集成测试，用 rustc 构建测试工具，验证真实子进程、管道和回环 HTTP 行为。
 
