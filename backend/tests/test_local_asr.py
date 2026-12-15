@@ -210,3 +210,20 @@ def test_pipeline_reaps_children_and_only_publishes_success(monkeypatch, tmp_pat
     assert any("42%" in msg for msg in messages)
     assert len(processes) == 2 and all(p.poll() is not None for p in processes)
     assert not list(tmp_path.rglob("*.wav"))
+
+
+def test_native_audio_formats_are_discovered_and_counted_in_cache(tmp_path):
+    from course_navigator.app import _iter_asr_cache_files
+
+    root = tmp_path / "subtitles" / "lesson"
+    root.mkdir(parents=True)
+    audio = set()
+    for ext in ("aiff", "alac", "flac", "m4a", "mka", "mp3", "ogg", "opus", "wav", "wma", "webm"):
+        path = root / f"{ext}.{ext}"
+        path.touch()
+        audio.add(path)
+        assert ytdlp._find_newest_audio(root, ext) == path
+    for ext in ("vtt", "mp4", "part", "bin"):
+        (root / f"lesson.{ext}").touch()
+    assert ytdlp._find_newest_audio(root, "lesson") is None
+    assert set(_iter_asr_cache_files(tmp_path)) == audio

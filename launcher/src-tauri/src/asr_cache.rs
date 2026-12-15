@@ -11,7 +11,9 @@ use crate::runtime::{self, ServiceState};
 const AUTO_CLEANUP_ENV_KEY: &str = "COURSE_NAVIGATOR_ASR_CACHE_AUTO_CLEANUP_ENABLED";
 const DATA_DIR_ENV_KEY: &str = "COURSE_NAVIGATOR_DATA_DIR";
 const THRESHOLD_BYTES: u64 = 500 * 1024 * 1024;
-const AUDIO_SUFFIXES: &[&str] = &["aac", "flac", "m4a", "mp3", "opus", "wav", "webm"];
+const AUDIO_SUFFIXES: &[&str] = &[
+    "aac", "aiff", "alac", "flac", "m4a", "mka", "mp3", "ogg", "opus", "wav", "webm", "wma",
+];
 
 #[derive(Clone, Debug)]
 pub struct AsrCacheStatus {

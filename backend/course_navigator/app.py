@@ -98,7 +98,10 @@ from .models import (
 )
 from .online_asr import extract_online_asr_transcript, _transcription_endpoint
 from .processes import run_hidden
-from .ytdlp import YtDlpCancelled, YtDlpError, YtDlpRunner, choose_source_subtitle_language, is_subtitle_unavailable_error
+from .ytdlp import (
+    ASR_CACHE_AUDIO_SUFFIXES, YtDlpCancelled, YtDlpError, YtDlpRunner,
+    choose_source_subtitle_language, is_subtitle_unavailable_error,
+)
 
 logger = logging.getLogger("course_navigator.app")
 
@@ -121,7 +124,6 @@ LOCAL_VIDEO_EXTENSIONS = {
     ".wmv",
 }
 ASR_CACHE_AUTO_CLEANUP_THRESHOLD_BYTES = 500 * 1024 * 1024
-ASR_CACHE_AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".opus", ".wav", ".webm"}
 MAX_ACTIVE_JOBS = 64
 MAX_RETAINED_JOBS = 200
 JOB_RETENTION_SECONDS = 3600

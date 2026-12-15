@@ -42,6 +42,11 @@ class SubtitleTranscript(list[TranscriptSegment]):
         self.language = transcript_language_tag(language)
 
 
+# yt-dlp can keep any common audio container with --audio-format best.
+# Keep discovery and cache cleanup in sync with the launcher's asr_cache.rs.
+ASR_CACHE_AUDIO_SUFFIXES = {
+    ".aac", ".aiff", ".alac", ".flac", ".m4a", ".mka", ".mp3", ".ogg", ".opus", ".wav", ".webm", ".wma",
+}
 NON_AUXILIARY_SUBTITLE_SELECTOR = "all,-danmaku,-live_chat,-comments,-rechat"
 DEFAULT_SUBTITLE_LANGUAGE_PRIORITY = (
     "zh-Hans",
@@ -1040,7 +1045,7 @@ def _find_newest_audio(target_dir: Path, item_id: str) -> Path | None:
     candidates = [
         path
         for path in target_dir.glob(f"{item_id}.*")
-        if path.is_file() and path.suffix.lower() in {".wav", ".m4a", ".mp3", ".aac", ".opus", ".webm", ".ogg", ".flac", ".mka", ".mp4", ".mkv", ".weba"}
+        if path.is_file() and path.suffix.lower() in ASR_CACHE_AUDIO_SUFFIXES
     ]
     if not candidates:
         return None
