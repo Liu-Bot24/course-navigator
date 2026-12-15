@@ -97,20 +97,26 @@ impl Drop for Pin {
         if !KEY.is_match(key) || dir.is_symlink() || v["active"] == key || v["previous"] == key {
             return;
         }
-        let Ok(files) = fs::read_dir(dir) else { return };
-        for entry in files {
-            let Ok(entry) = entry else { return };
-            if entry.file_name().to_string_lossy().starts_with(".using-") {
-                let Ok(f) = File::options().read(true).write(true).open(entry.path()) else {
-                    return;
-                };
-                if f.try_lock().is_err() {
-                    return;
-                }
+        retire(dir, key);
+    }
+}
+fn retire(dir: &Path, key: &str) {
+    if dir.is_symlink() || !KEY.is_match(key) {
+        return;
+    }
+    let Ok(files) = fs::read_dir(dir) else { return };
+    for entry in files {
+        let Ok(entry) = entry else { return };
+        if entry.file_name().to_string_lossy().starts_with(".using-") {
+            let Ok(f) = File::options().read(true).write(true).open(entry.path()) else {
+                return;
+            };
+            if f.try_lock().is_err() {
+                return;
             }
         }
-        let _ = fs::remove_dir_all(dir);
     }
+    let _ = fs::remove_dir_all(dir);
 }
 #[test]
 fn leases_survive_two_switches() {
@@ -131,4 +137,298 @@ fn leases_survive_two_switches() {
     assert!(!root.join(&key).exists());
     switch("../bad");
     assert!(Pin::at(Some(root)).is_err());
+}
+
+// Launcher-only. Never mount an administrative route on the course API.
+static VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(?:\.[0-9]+)?$").unwrap());
+fn program(root: &Path, key: &str) -> PathBuf {
+    if key == "bundled" {
+        tool("yt-dlp").unwrap_or_else(|| "yt-dlp".into())
+    } else {
+        root.join(key)
+            .join(format!("yt-dlp{}", env::consts::EXE_SUFFIX))
+    }
+}
+fn version_number(s: &str) -> Result<Vec<u64>> {
+    if !VERSION.is_match(s) {
+        return Err(bad("官方发布版本无效"));
+    }
+    s.split('.')
+        .map(|n| n.parse().map_err(|_| bad("官方发布版本无效")))
+        .collect()
+}
+fn switch(root: &Path, key: &str, previous: &str) -> Result<()> {
+    use std::io::Write;
+    let _guard = lock(root)?;
+    let mut pending = tempfile::NamedTempFile::new_in(root)?;
+    write!(
+        pending,
+        "{}",
+        serde_json::json!({"active":key,"previous":previous})
+    )?;
+    pending.as_file().sync_all()?;
+    pending
+        .persist(root.join("state.json"))
+        .map_err(|e| e.error)?;
+    if let Ok(entries) = fs::read_dir(root) {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if let Some(s) = name
+                .to_str()
+                .filter(|s| *s != key && *s != previous && KEY.is_match(s))
+            {
+                retire(&e.path(), s);
+            }
+        }
+    }
+    Ok(())
+}
+fn checksum(bytes: &[u8], sums: &[u8], asset: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let text = String::from_utf8_lossy(sums);
+    let mut values = text.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let hash = fields.next()?;
+        (fields.next()?.trim_start_matches('*') == asset
+            && fields.next().is_none()
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(hash)
+    });
+    let value = values
+        .next()
+        .filter(|_| values.next().is_none())
+        .ok_or_else(|| bad("官方校验清单缺失或重复"))?;
+    if !value.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(bytes))) {
+        return Err(bad("视频提取器 SHA-256 校验失败"));
+    }
+    Ok(())
+}
+fn unpack(dir: &Path, bytes: &[u8], windows: bool) -> Result<()> {
+    if windows {
+        let err = |_| bad("视频提取器压缩包无效");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(err)?;
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i).map_err(err)?;
+            let name = file
+                .enclosed_name()
+                .ok_or_else(|| bad("视频提取器压缩包无效"))?;
+            if file.is_symlink() {
+                return Err(bad("视频提取器压缩包无效"));
+            }
+            let path = dir.join(name);
+            if file.is_dir() {
+                fs::create_dir_all(path)?;
+                continue;
+            }
+            fs::create_dir_all(path.parent().unwrap())?;
+            std::io::copy(&mut file, &mut File::create_new(path)?)?;
+        }
+        if !dir
+            .join("_internal/yt_dlp_ejs/yt/solver/core.min.js")
+            .is_file()
+        {
+            return Err(bad("视频提取器缺少内置 EJS"));
+        }
+    } else {
+        let p = dir.join("yt-dlp");
+        fs::write(&p, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    Ok(())
+}
+async fn download(url: String, limit: usize) -> Result<Vec<u8>> {
+    let fail = |_| bad("视频提取器下载失败");
+    let mut r = reqwest::Client::builder()
+        .user_agent("Course-Navigator-Launcher")
+        .https_only(true)
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(fail)?
+        .get(url)
+        .send()
+        .await
+        .map_err(fail)?
+        .error_for_status()
+        .map_err(fail)?;
+    let mut bytes = vec![];
+    while let Some(chunk) = r.chunk().await.map_err(fail)? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(bad("下载文件过大"));
+        }
+        bytes.extend_from_slice(&chunk)
+    }
+    Ok(bytes)
+}
+async fn version(binary: PathBuf) -> Result<String> {
+    let out = crate::processes::run(
+        &binary,
+        &["--ignore-config", "--version"],
+        &Default::default(),
+        30,
+        |_| {},
+    )
+    .await?;
+    if !out.success || !VERSION.is_match(&out.stdout) {
+        return Err(bad("视频提取器自检失败"));
+    }
+    Ok(out.stdout)
+}
+pub async fn change_version(root: &Path, rollback: bool) -> Result<String> {
+    change(root, rollback, cfg!(windows), download, version).await
+}
+async fn change<D, F, C, G>(
+    root: &Path,
+    rollback: bool,
+    windows: bool,
+    fetch: D,
+    check: C,
+) -> Result<String>
+where
+    D: Fn(String, usize) -> F,
+    F: std::future::Future<Output = Result<Vec<u8>>>,
+    C: Fn(PathBuf) -> G,
+    G: std::future::Future<Output = Result<String>>,
+{
+    fs::create_dir_all(root)?;
+    let guard = File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join("update.lock"))?;
+    guard.try_lock().map_err(|_| bad("已有更新操作正在进行"))?;
+    let v = state(root)?;
+    let active = v["active"].as_str().unwrap();
+    if rollback {
+        let previous = v["previous"]
+            .as_str()
+            .ok_or_else(|| bad("暂无可回退的版本"))?;
+        let version = check(program(root, previous)).await?;
+        switch(root, previous, active)?;
+        return Ok(format!("已回退到 {version}"));
+    }
+    let latest = fetch(
+        "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest".into(),
+        1024 * 1024,
+    )
+    .await?;
+    let payload: Value = serde_json::from_slice(&latest).map_err(|_| bad("官方发布版本无效"))?;
+    let tag = navigator_core::string(&payload["tag_name"]);
+    let target = version_number(tag)?;
+    let current = check(program(root, active)).await?;
+    if version_number(&current)? >= target {
+        return Ok(format!("当前已是最新版本 {current}"));
+    }
+    let asset = if windows {
+        "yt-dlp_win.zip"
+    } else {
+        "yt-dlp_macos"
+    };
+    let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}/");
+    let sums = fetch(format!("{base}SHA2-256SUMS"), 1024 * 1024).await?;
+    let bytes = fetch(format!("{base}{asset}"), 128 * 1024 * 1024).await?;
+    checksum(&bytes, &sums, asset)?;
+    let dir = tempfile::Builder::new()
+        .prefix("pending-")
+        .tempdir_in(root)?;
+    unpack(dir.path(), &bytes, windows)?;
+    let exe = dir
+        .path()
+        .join(if windows { "yt-dlp.exe" } else { "yt-dlp" });
+    if check(exe).await? != tag {
+        return Err(bad("视频提取器版本与官方发布不一致"));
+    }
+    let key = format!("{tag}-{}", id());
+    fs::rename(dir.path(), root.join(&key))?;
+    switch(root, &key, active)?;
+    Ok(format!("已更新到 {tag}，新任务将使用此版本"))
+}
+#[cfg(test)]
+mod updates {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::{Cursor, Write};
+    async fn update(root: &Path, problem: &str, rollback: bool) -> Result<String> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("yt-dlp.exe", options).unwrap();
+        zip.write_all(if problem == "self-check" {
+            b"2026.12.01"
+        } else {
+            b"2026.12.12"
+        })
+        .unwrap();
+        if problem != "no-ejs" {
+            zip.start_file("_internal/yt_dlp_ejs/yt/solver/core.min.js", options)
+                .unwrap();
+            zip.write_all(b"x").unwrap()
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let name = if problem == "filename" {
+            "other"
+        } else {
+            "yt-dlp_win.zip"
+        };
+        let sum = format!("{:x}  {name}", Sha256::digest(&bytes));
+        let tag = if problem == "version" {
+            "../bad"
+        } else {
+            "2026.12.12"
+        };
+        change(
+            root,
+            rollback,
+            true,
+            |url, _| {
+                let data = if url.ends_with("latest") {
+                    serde_json::json!({"tag_name":tag}).to_string().into_bytes()
+                } else if url.ends_with("SUMS") {
+                    sum.as_bytes().to_vec()
+                } else if problem == "hash" {
+                    vec![0]
+                } else {
+                    bytes.clone()
+                };
+                std::future::ready(Ok(data))
+            },
+            |p| {
+                std::future::ready(if p.starts_with(root) {
+                    fs::read_to_string(p).map_err(Into::into)
+                } else {
+                    Ok("2026.12.06".to_string())
+                })
+            },
+        )
+        .await
+    }
+    #[tokio::test]
+    async fn first_update_self_check_and_rollback() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let pin = Pin::at(Some(root)).unwrap();
+        assert!(update(root, "", true).await.is_err());
+        assert!(update(root, "", false).await.unwrap().contains("已更新"));
+        assert!(!pin.path.starts_with(root));
+        assert!(update(root, "", false).await.unwrap().contains("最新"));
+        assert!(update(root, "", true).await.unwrap().contains("已回退"));
+        assert_eq!(state(root).unwrap()["active"], "bundled");
+    }
+    #[tokio::test]
+    async fn broken_release_cannot_switch() {
+        let d = tempfile::tempdir().unwrap();
+        for problem in ["hash", "filename", "self-check", "version", "no-ejs"] {
+            assert!(update(d.path(), problem, false).await.is_err(), "{problem}");
+            assert_eq!(state(d.path()).unwrap()["active"], "bundled");
+            assert!(!fs::read_dir(d.path())
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().is_dir()));
+        }
+    }
 }

@@ -1,5 +1,5 @@
 //! Embeddable local service. Each instance owns its state, scheduler and listener.
-mod extractor;
+pub mod extractor;
 #[cfg(feature = "test-runner")]
 mod fake;
 mod files;

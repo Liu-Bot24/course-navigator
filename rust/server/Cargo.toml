@@ -23,6 +23,7 @@ rfd = "0.18"
 sha2 = "0.10"
 regex.workspace = true
 dunce = "1"
+zip = {version="9.4",default-features=false,features=["deflate"]}
 
 tempfile.workspace = true
 
