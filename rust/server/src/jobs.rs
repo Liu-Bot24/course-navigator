@@ -103,6 +103,10 @@ impl State {
                 break;
             };
             let key = self.pending.remove(i).unwrap();
+            if self.jobs[&key].token.is_cancelled() {
+                self.done.push_back((Instant::now(), key));
+                continue;
+            }
             self.running.push(key.clone());
             let job = self.jobs.get_mut(&key).unwrap();
             job.progress.started_at = Some(now());
@@ -115,9 +119,18 @@ impl State {
             let f = job.work.take().unwrap();
             let owner = jobs.clone();
             tokio::spawn(async move {
-                let result = tokio::spawn(async move { f(ctx).await })
-                    .await
-                    .unwrap_or_else(|_| Err("任务执行失败".into()));
+                let cancel = ctx.token.clone();
+                let mut worker = tokio::spawn(async move { f(ctx).await });
+                let result = tokio::select! {
+                    finished=&mut worker=>finished,
+                    _=cancel.cancelled()=>{
+                        match tokio::time::timeout(Duration::from_secs(3),&mut worker).await{
+                            Ok(finished)=>finished,
+                            Err(_)=>{worker.abort();worker.await}
+                        }
+                    }
+                }
+                .unwrap_or_else(|_| Err("任务执行失败".into()));
                 owner.finish(key, result);
             });
         }
@@ -131,10 +144,10 @@ impl State {
             "queued" => {
                 job.token.cancel();
                 job.work.take();
-                self.pending.retain(|k| k != key);
+                // Keep a lightweight queue entry until the executor reaches it.
+                // Cancelling a queued task must not bypass global admission.
                 job.progress.stage("cancelled", "任务已取消");
                 job.progress.progress = 100;
-                self.done.push_back((Instant::now(), key.into()));
             }
             "running" => {
                 job.token.cancel();
@@ -259,6 +272,9 @@ impl Jobs {
             for key in keys {
                 let _ = s.cancel(&key);
             }
+            while let Some(id) = s.pending.pop_front() {
+                s.done.push_back((Instant::now(), id));
+            }
             if s.running.is_empty() {
                 return;
             }
@@ -297,11 +313,29 @@ mod tests {
         }
         assert_eq!(submit(Kind::Study, "a").unwrap_err().0, 429);
         assert_eq!(jobs.cancel(&b.job_id).unwrap().status, "cancelled");
-        submit(Kind::Study, "c").unwrap();
+        assert_eq!(submit(Kind::Study, "c").unwrap_err().0, 429);
         assert_eq!(jobs.cancel(&a.job_id).unwrap().status, "cancelling");
         jobs.shutdown().await;
         assert_eq!(jobs.get(&a.job_id).unwrap().status, "cancelled");
         assert_eq!(submit(Kind::Study, "a").unwrap_err().0, 503);
+    }
+    #[tokio::test]
+    async fn cancelled_tail_counts_until_the_worker_reaches_it() {
+        for kind in [Kind::Download, Kind::Extract] {
+            let j = Jobs::default();
+            let head = j.submit(kind, "a", "x", wait).unwrap();
+            for _ in 1..64 {
+                let tail = j.submit(kind, "a", "x", wait).unwrap();
+                assert_eq!(j.cancel(&tail.job_id).unwrap().status, "cancelled");
+            }
+            assert_eq!(j.submit(kind, "b", "x", wait).unwrap_err().0, 429);
+            j.cancel(&head.job_id).unwrap();
+            while j.get(&head.job_id).unwrap().status != "cancelled" {
+                tokio::task::yield_now().await;
+            }
+            j.submit(kind, "b", "x", wait).unwrap();
+            j.shutdown().await;
+        }
     }
     #[tokio::test]
     async fn failures_release_slot_and_retention_is_bounded() {
