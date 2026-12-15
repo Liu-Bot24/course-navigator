@@ -1530,8 +1530,8 @@ def test_online_asr_extracts_and_compresses_audio_before_transcription(monkeypat
 
     def fake_run(cmd, capture_output, text, check, **_kwargs):
         calls.append(cmd)
-        if "--extract-audio" in cmd:
-            (tmp_path / "abc.online-source.wav").write_text("audio", encoding="utf-8")
+        if "bestaudio/best" in cmd:
+            Path(cmd[cmd.index("--output") + 1] % {"ext": "m4a"}).write_text("audio", encoding="utf-8")
         elif cmd[0] == "ffmpeg":
             Path(cmd[-1]).write_bytes(b"mp3")
         return type("Result", (), {"returncode": 0, "stderr": "", "stdout": ""})()
@@ -1556,10 +1556,72 @@ def test_online_asr_extracts_and_compresses_audio_before_transcription(monkeypat
     yt_dlp_cmd = next(cmd for cmd in calls if cmd[0] == "yt-dlp")
     assert "--remote-components" not in yt_dlp_cmd
     assert "--no-playlist" in yt_dlp_cmd
+    assert "--extract-audio" not in yt_dlp_cmd
+    assert yt_dlp_cmd[yt_dlp_cmd.index("--format") + 1] == "bestaudio/best"
     ffmpeg_cmd = next(cmd for cmd in calls if cmd[0] == "ffmpeg")
+    download = Path(ffmpeg_cmd[ffmpeg_cmd.index("-i") + 1])
+    assert download.name == "abc.online-source.m4a"
+    assert not download.parent.exists()
     assert "-b:a" in ffmpeg_cmd
     assert ffmpeg_cmd[ffmpeg_cmd.index("-b:a") + 1] == "64k"
     assert result[0].text == "online transcript"
+
+
+def test_online_asr_local_source_encodes_once_then_offsets_chunks(monkeypatch, tmp_path):
+    from course_navigator import online_asr
+
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"original")
+    commands = []
+    requests = []
+
+    def run(cmd, should_cancel):
+        commands.append(cmd)
+        Path(cmd[-1]).write_bytes(b"encoded")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def transcribe(provider, service, audio_path, language, should_cancel):
+        requests.append(audio_path.name)
+        return {"segments": [{"start": 1, "end": 3, "text": audio_path.stem}]}
+
+    monkeypatch.setattr(online_asr, "resolve_tool", lambda name: name)
+    monkeypatch.setattr(online_asr, "_run_media_command", run)
+    monkeypatch.setattr(online_asr, "DEFAULT_CHUNK_LIMIT_BYTES", 4)
+    monkeypatch.setattr(online_asr, "_audio_duration", lambda path: 100)
+    monkeypatch.setattr(online_asr, "_transcribe_chunk", transcribe)
+    result = extract_online_asr_transcript(
+        ExtractRequest(url="https://example.org/lesson", subtitle_source="online_asr"),
+        tmp_path, "lesson", None, OnlineAsrSettings(provider="custom", custom={
+            "api_key": "mock", "base_url": "http://127.0.0.1", "model": "mock",
+        }), source_video_path=source,
+    )
+    assert len(commands) == 3
+    assert commands[0][commands[0].index("-i") + 1] == str(source)
+    assert all(cmd[-1].endswith(".mp3") for cmd in commands)
+    assert commands[0][commands[0].index("-map_metadata") + 1] == "-1"
+    assert commands[0][commands[0].index("-map_chapters") + 1] == "-1"
+    assert [cmd[cmd.index("-ss") + 1] for cmd in commands[1:]] == ["0.000", "45.000"]
+    assert [cmd[cmd.index("-t") + 1] for cmd in commands[1:]] == ["55.000", "55.000"]
+    assert requests == ["lesson.online-asr.part-001.mp3", "lesson.online-asr.part-002.mp3"]
+    assert [(s.start, s.end) for s in result] == [(1, 3), (46, 48)]
+    assert source.read_bytes() == b"original"
+
+
+def test_online_asr_cleans_combined_download_on_cancel(monkeypatch, tmp_path):
+    from course_navigator import online_asr
+
+    def download(request, target, *args, **kwargs):
+        (target / "source.mp4").write_bytes(b"combined")
+        (target / "source.part").write_bytes(b"incomplete")
+        raise YtDlpCancelled("cancelled")
+
+    monkeypatch.setattr(online_asr, "_extract_audio", download)
+    with pytest.raises(YtDlpCancelled):
+        extract_online_asr_transcript(
+            ExtractRequest(url="https://example.org/lesson", subtitle_source="online_asr"),
+            tmp_path, "lesson", None, OnlineAsrSettings(provider="xai", xai={"api_key": "mock"}),
+        )
+    assert not list(tmp_path.iterdir())
 
 
 def test_online_asr_stops_before_audio_work_when_cancel_requested(tmp_path):
@@ -1621,10 +1683,10 @@ def test_online_asr_retries_plain_browser_with_profile_when_login_required(monke
 
     def fake_run(cmd, capture_output, text, check, **_kwargs):
         calls.append(cmd)
-        if "--extract-audio" in cmd:
-            if len([call for call in calls if "--extract-audio" in call]) == 1:
+        if "bestaudio/best" in cmd:
+            if len([call for call in calls if "bestaudio/best" in call]) == 1:
                 return FailedLoginResult()
-            (tmp_path / "abc.online-source.wav").write_text("audio", encoding="utf-8")
+            Path(cmd[cmd.index("--output") + 1] % {"ext": "m4a"}).write_text("audio", encoding="utf-8")
             return SuccessResult()
         if cmd[0] == "ffmpeg":
             Path(cmd[-1]).write_bytes(b"mp3")
@@ -1653,7 +1715,7 @@ def test_online_asr_retries_plain_browser_with_profile_when_login_required(monke
         OnlineAsrSettings(provider="xai", xai={"api_key": "xai-test"}),
     )
 
-    yt_dlp_calls = [cmd for cmd in calls if "--extract-audio" in cmd]
+    yt_dlp_calls = [cmd for cmd in calls if "bestaudio/best" in cmd]
     assert yt_dlp_calls[0][yt_dlp_calls[0].index("--cookies-from-browser") + 1] == "chrome"
     assert yt_dlp_calls[1][yt_dlp_calls[1].index("--cookies-from-browser") + 1] == "chrome:Default"
     assert result[0].text == "online transcript"
@@ -1664,8 +1726,8 @@ def test_online_asr_defaults_to_standalone_ytdlp(monkeypatch, tmp_path):
 
     def fake_run(cmd, capture_output, text, check, **_kwargs):
         calls.append(cmd)
-        if "--extract-audio" in cmd:
-            (tmp_path / "abc.online-source.wav").write_text("audio", encoding="utf-8")
+        if "bestaudio/best" in cmd:
+            Path(cmd[cmd.index("--output") + 1] % {"ext": "m4a"}).write_text("audio", encoding="utf-8")
         elif cmd[0] == "ffmpeg":
             Path(cmd[-1]).write_bytes(b"mp3")
         return type("Result", (), {"returncode": 0, "stderr": "", "stdout": ""})()

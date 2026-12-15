@@ -3,7 +3,9 @@ from __future__ import annotations
 import math
 import subprocess
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import httpx
@@ -56,15 +58,19 @@ def extract_online_asr_transcript(
 
     target_dir.mkdir(parents=True, exist_ok=True)
     _raise_if_cancelled(should_cancel)
-    _report(progress, 5, "正在为在线 ASR 抽取音频")
-    source_audio = (
-        _extract_audio_from_file(source_video_path, target_dir, item_id, should_cancel=should_cancel)
-        if source_video_path
-        else _extract_audio(request, target_dir, item_id, yt_dlp_binary, should_cancel=should_cancel)
-    )
-    _raise_if_cancelled(should_cancel)
-    _report(progress, 28, "音频已抽取，正在压缩为在线 ASR 音频")
-    compressed_audio = _compress_audio(source_audio, target_dir / f"{item_id}.online-asr.mp3", should_cancel=should_cancel)
+    _report(progress, 5, "正在为在线 ASR 准备音频")
+    # A site may only offer combined video. Keep downloads (including
+    # partial files) separate from both user media and the audio cache.
+    download = nullcontext() if source_video_path else TemporaryDirectory(dir=target_dir)
+    with download as directory:
+        source_audio = source_video_path or _extract_audio(
+            request, Path(directory), item_id, yt_dlp_binary, should_cancel=should_cancel
+        )
+        _raise_if_cancelled(should_cancel)
+        _report(progress, 28, "正在压缩在线 ASR 音频")
+        compressed_audio = _compress_audio(
+            source_audio, target_dir / f"{item_id}.online-asr.mp3", should_cancel=should_cancel
+        )
     _raise_if_cancelled(should_cancel)
     _report(progress, 38, "正在检查在线 ASR 音频分块")
     chunks = _audio_chunks(compressed_audio, item_id, target_dir, DEFAULT_CHUNK_LIMIT_BYTES, should_cancel=should_cancel)
@@ -102,9 +108,10 @@ def _extract_audio(
     def audio_command(active_request: ExtractRequest | DownloadRequest) -> list[str]:
         return [
             *_yt_dlp_command_prefix(yt_dlp_binary),
-            "--extract-audio",
-            "--audio-format",
-            "wav",
+            # Download the native stream. Post-processing with -x would
+            # decode to WAV or transcode before our own FFmpeg pass.
+            "--format",
+            "bestaudio/best",
             "--output",
             output_template,
             *build_runtime_args(),
@@ -123,38 +130,14 @@ def _extract_audio(
     _raise_if_cancelled(should_cancel)
     if result.returncode != 0:
         raise YtDlpError(_friendly_error(result.stderr.strip(), active_request, "yt-dlp audio extraction failed"))
-    candidates = sorted(target_dir.glob(f"{item_id}.online-source.*"), key=lambda path: path.stat().st_mtime)
+    candidates = sorted(
+        (path for path in target_dir.glob(f"{item_id}.online-source.*")
+         if path.is_file() and path.suffix.lower() not in {".part", ".ytdl"}),
+        key=lambda path: path.stat().st_mtime,
+    )
     if not candidates:
         raise YtDlpError("yt-dlp did not produce an audio file for online ASR")
     return candidates[-1]
-
-
-def _extract_audio_from_file(
-    source_video_path: Path,
-    target_dir: Path,
-    item_id: str,
-    should_cancel: Callable[[], bool] | None = None,
-) -> Path:
-    if not resolve_tool("ffmpeg"):
-        raise YtDlpError("在线 ASR 需要 ffmpeg 来抽取并压缩音频")
-    _raise_if_cancelled(should_cancel)
-    target = target_dir / f"{item_id}.online-source.wav"
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(source_video_path),
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        str(target),
-    ]
-    result = _run_media_command(cmd, should_cancel)
-    if result.returncode != 0 or not target.exists():
-        raise YtDlpError(result.stderr.strip() or "ffmpeg failed to extract audio from local video")
-    return target
 
 
 def _compress_audio(source: Path, target: Path, should_cancel: Callable[[], bool] | None = None) -> Path:
@@ -167,10 +150,12 @@ def _compress_audio(source: Path, target: Path, should_cancel: Callable[[], bool
         "-i",
         str(source),
         "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
+        # The upload should not inherit container tags or chapter titles.
+        "-map_metadata", "-1",
+        "-map_chapters", "-1",
+        # Preserve the old mono 16 kHz signed PCM conversion in memory.
+        "-af",
+        "aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono",
         "-b:a",
         TARGET_AUDIO_BITRATE,
         str(target),
