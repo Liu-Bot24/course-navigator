@@ -64,15 +64,10 @@
     "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe",
     "sha256": "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7"
   },
-  "qjs-darwin-arm64": {
+  "qjs-mac-source": {
     "version": "v0.18.0",
-    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-darwin-arm64",
-    "sha256": "91fe89916d3b0a6c01c4dc8382a99c3c1fd91ecfc214aa81ca051902bcce590d"
-  },
-  "qjs-darwin-x64": {
-    "version": "v0.18.0",
-    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-darwin-x86_64",
-    "sha256": "fa2c5dc78095daff566b32fab995ced12927875253b84216b91b834af2ef2b74"
+    "url": "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
+    "sha256": "28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd"
   },
   "uv-windows": {
     "version": "0.11.19",

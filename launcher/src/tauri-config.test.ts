@@ -198,7 +198,11 @@ describe("Tauri app shell", () => {
 
     const components = JSON.parse(await readFile(resolve(testDir, "../../scripts/components.json"), "utf-8"));
     expect(components["uv-windows"].version).toBe("0.11.19");
-    expect(components["qjs-darwin-arm64"].version).toBe("v0.18.0");
+    expect(components["qjs-mac-source"].version).toBe("v0.18.0");
+    expect(components["qjs-windows"].url).toMatch(/qjs-windows-x86_64.exe$/);
+    expect(prepareScript).toContain('component("qjs-windows")');
+    expect(prepareScript).toContain('component("qjs-mac-source")');
+    expect(prepareScript).toContain("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0");
     expect(components["yt-windows"].url).toMatch(/yt-dlp_win.zip$/);
     expect(components["yt-mac"].url).toMatch(/yt-dlp_macos$/);
     for (const item of Object.values(components) as { url: string; sha256: string }[]) {

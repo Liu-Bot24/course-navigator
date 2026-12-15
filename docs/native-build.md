@@ -15,7 +15,7 @@ Windows x64 另需 Git for Windows（含 Git Bash，`git --exec-path` 可用）�
 
 在原生 Apple Silicon Mac 上需要 CMake、提供 `pkg-config` 命令的 pkgconf、Bash、make、tar、xcrun、otool、codesign、hdiutil 与 Python 3。可自行安装 CMake 和 pkgconf，使用 Homebrew 时只需 `brew install cmake pkgconf`。系统 TLS、zlib 和 libxml2 由 SDK 提供。
 
-Mac 端 FFmpeg 和 LAME 均以 macOS 11.0 为部署目标。脚本校验官方 LAME 3.100 源码，关闭解码器与命令行前端，把静态编码库链接进共享的 libavcodec。无需另装音频编解码库。
+Mac 端 FFmpeg 和 LAME 均以 macOS 11.0 为部署目标。脚本校验官方 LAME 3.100 源码，关闭解码器与命令行前端，把静态编码库链接进共享的 libavcodec。无需另装音频编解码库。QuickJS-NG v0.18.0 的官方 Mac 可执行文件要求 macOS 26.0，因此 Mac 端用同一版本的官方源码和 CMake 编译 qjs，部署目标也设为 11.0。Windows 继续使用官方预编译文件。
 
 两平台均可运行 `node scripts/build-ffmpeg.mjs`。源码与工具按 `scripts/components.json` 固定版本和 SHA-256，配置见 `scripts/build-ffmpeg.sh`。构建缓存位于 `output/ffmpeg`，按平台、架构、构建脚本、工具和输入文件版本区分，复用前重算产物散列。下载缓存在 `output/components`。可通过 `COURSE_NAVIGATOR_BUILD_JOBS` 调整并行数。
 

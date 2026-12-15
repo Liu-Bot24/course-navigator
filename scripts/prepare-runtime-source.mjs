@@ -99,11 +99,27 @@ async function prepareRuntimeTools() {
   await fs.mkdir(uv);
   await execFileAsync("tar", ["-xf", await component("uv-" + platform), "-C", uv,
     ...(windows ? [] : ["--strip-components", "1"])]);
-  await prepareExtractor(target, platform, windows);
+  await prepareExtractor(target, windows);
   await fs.writeFile(path.join(runtimeToolsDir, ".gitkeep"), "");
 }
 
-async function prepareExtractor(target, platform, windows) {
+// The upstream v0.18.0 Darwin executables require macOS 26 on both architectures.
+async function buildMacQuickJS(target) {
+  const archive = await component("qjs-mac-source");
+  const dir = await fs.mkdtemp(path.join(rootDir, "output", "quickjs-"));
+  const build = path.join(dir, "build");
+  const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: "11.0", BUILD_SHARED_LIBS: "OFF" };
+  await execFileAsync("tar", ["-xf", archive, "-C", dir, "--strip-components", "1"]);
+  await execFileAsync("cmake", [
+    "-S", dir, "-B", build, "-G", "Unix Makefiles",
+    "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
+  ], { env });
+  await execFileAsync("cmake", ["--build", build, "--target", "qjs_exe", "--parallel", "4"], { env });
+  await copyExecutable(path.join(build, "qjs"), target);
+  await fs.rm(dir, { recursive: true, force: true });
+}
+
+async function prepareExtractor(target, windows) {
   const dir = path.join(target, "extractor");
   const js = path.join(target, "quickjs");
   await fs.mkdir(dir);
@@ -116,7 +132,13 @@ async function prepareExtractor(target, platform, windows) {
   } else {
     await copyExecutable(await component(ytKey), yt);
   }
-  await copyExecutable(await component("qjs-" + platform), qjs);
+  if (windows) {
+    await copyExecutable(await component("qjs-windows"), qjs);
+  } else {
+    await buildMacQuickJS(qjs);
+    const { stdout } = await execFileAsync(qjs, ["--version"]);
+    if ("v" + stdout.trim() !== components["qjs-mac-source"].version) throw new Error("Unexpected QuickJS version");
+  }
   await fs.copyFile(await component("qjs-license"), path.join(js, "LICENSE"));
   await fs.copyFile(await component("yt-license"), path.join(dir, "LICENSE"));
   await fs.copyFile(await component("yt-third-party"), path.join(dir, "THIRD_PARTY_LICENSES.txt"));
