@@ -100,10 +100,16 @@ describe("Tauri app shell", () => {
     });
   });
 
-  it("declares the local Whisper runtime dependency used by local ASR", async () => {
-    const pyproject = await readFile(resolve(testDir, "../../pyproject.toml"), "utf-8");
-
-    expect(pyproject).toMatch(/"openai-whisper[>=<~!0-9., ]*"/);
+  it("ships native ASR workers without installing the Python Whisper stack", async () => {
+    const read = (name: string) => readFile(resolve(testDir, "../..", name), "utf-8");
+    const prepare = await read("scripts/prepare-runtime-source.mjs");
+    expect(prepare).toContain("await prepareAsrWorker(windowsDir)");
+    expect(prepare).toContain("await prepareAsrWorker(macDir)");
+    expect(prepare).toContain('"asr-worker-avx2.exe"');
+    expect(await read("rust/asr-worker/Cargo.toml")).toContain("whisper-rs");
+    for (const file of ["pyproject.toml", "uv.lock"]) {
+      expect(await read(file)).not.toMatch(/"(openai-whisper|torch)[>=<~!0-9., ]*"/);
+    }
   });
 
   it("uses a cross-platform runtime source preparation script for app bundles", async () => {

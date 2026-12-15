@@ -172,10 +172,20 @@ if [[ ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
+RUNTIME_ARCH="$ARCH"
+if [[ "$ARCH" == "x86_64" ]]; then RUNTIME_ARCH=x64; fi
+WORKER="$APP_PATH/Contents/Resources/runtime-tools/darwin-$RUNTIME_ARCH/asr/asr-worker"
+if [[ ! -x "$WORKER" ]]; then
+  echo "Missing executable ASR worker: $WORKER" >&2
+  exit 1
+fi
+"$WORKER" --cpu >/dev/null
+
 remove_packaging_junk "$ROOT_DIR/launcher/src-tauri/resources"
 remove_packaging_junk "$APP_PATH/Contents/Resources"
 
 if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - "$WORKER"
   codesign --force --deep --sign - "$APP_PATH"
 fi
 

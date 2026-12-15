@@ -36,7 +36,7 @@ const FFMPEG_DOWNLOAD_URL: &str =
 // The services themselves start in seconds; this covers slow disks and
 // antivirus scans. A process that exits is reported immediately instead.
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(90);
-// First-time installs download large Python wheels (torch via whisper).
+// First-time installs may need a Python interpreter and dependency downloads.
 const SETUP_COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const LOG_EXCERPT_LINES: usize = 8;
@@ -1504,7 +1504,7 @@ fn bundled_tool_paths() -> Vec<PathBuf> {
 fn tool_path_entries_from_root(root: &Path) -> Vec<PathBuf> {
     if cfg!(windows) {
         // node is only the JavaScript runtime yt-dlp needs; npm is not shipped.
-        ["node", "uv", "ffmpeg"]
+        ["node", "uv", "ffmpeg", "asr"]
             .into_iter()
             .map(|name| root.join(name))
             .collect()
@@ -1513,6 +1513,7 @@ fn tool_path_entries_from_root(root: &Path) -> Vec<PathBuf> {
             root.join("node").join("bin"),
             root.join("uv"),
             root.join("ffmpeg"),
+            root.join("asr"),
         ]
     }
 }
@@ -2422,6 +2423,7 @@ mod tests {
                 root.join("node").join("bin"),
                 root.join("uv"),
                 root.join("ffmpeg"),
+                root.join("asr"),
             ]
         );
     }
@@ -2583,6 +2585,12 @@ mod tests {
 
         assert!(args.iter().any(|arg| arg == "/T"));
         assert!(args.iter().any(|arg| arg == "/F"));
+    }
+
+    #[test]
+    fn packaged_asr_is_available_to_the_service() {
+        let root = Path::new("resources");
+        assert!(tool_path_entries_from_root(root).contains(&root.join("asr")));
     }
 
     #[test]

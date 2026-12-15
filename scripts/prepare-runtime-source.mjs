@@ -96,16 +96,29 @@ async function prepareRuntimeTools() {
   await fs.writeFile(path.join(runtimeToolsDir, ".gitkeep"), "");
 }
 
+async function prepareAsrWorker(platformDir) {
+  await import("./build-asr-worker.mjs");
+  const target = path.join(platformDir, "asr");
+  await fs.mkdir(target, { recursive: true });
+  const names = process.platform === "win32" ? ["asr-worker.exe", "asr-worker-avx2.exe"] : ["asr-worker"];
+  for (const name of names) {
+    await copyExecutable(path.join(rootDir, "rust", "target", "bin", name), path.join(target, name));
+  }
+  const license = "whisper.cpp-LICENSE";
+  await fs.copyFile(path.join(rootDir, "rust", "asr-worker", license), path.join(target, license));
+}
+
 async function prepareWindowsRuntimeTools() {
   const windowsDir = path.join(runtimeToolsDir, "windows");
   const tempDir = path.join(runtimeToolsDir, ".tmp");
-  await fs.mkdir(windowsDir, { recursive: true });
+  await prepareAsrWorker(windowsDir);
   await fs.mkdir(tempDir, { recursive: true });
 
   const nodeVersion = process.env.COURSE_NAVIGATOR_WINDOWS_NODE_VERSION || DEFAULT_NODE_VERSION;
   const nodeZip = path.join(tempDir, `node-${nodeVersion}-win-x64.zip`);
   await downloadFile(`https://nodejs.org/dist/${nodeVersion}/node-${nodeVersion}-win-x64.zip`, nodeZip);
   const nodeExtractDir = path.join(tempDir, "node");
+  await verifyNodeArchive(nodeZip, nodeVersion);
   await expandArchive(nodeZip, nodeExtractDir);
   await copyNodeExecutable(nodeExtractDir, "node.exe", path.join(windowsDir, "node", "node.exe"));
 
@@ -115,6 +128,7 @@ async function prepareWindowsRuntimeTools() {
     `https://github.com/astral-sh/uv/releases/download/${uvVersion}/uv-x86_64-pc-windows-msvc.zip`,
     uvZip,
   );
+  await verifyUvArchive(uvZip, uvVersion);
   await expandArchive(uvZip, path.join(windowsDir, "uv"));
   await prepareWindowsMediaTools(windowsDir, tempDir);
   await fs.rm(tempDir, { recursive: true, force: true });
@@ -124,13 +138,15 @@ async function prepareMacRuntimeTools() {
   const arch = macRuntimeArch();
   const macDir = path.join(runtimeToolsDir, `darwin-${arch}`);
   const tempDir = path.join(runtimeToolsDir, ".tmp");
-  await fs.mkdir(macDir, { recursive: true });
+  if (arch !== process.arch) throw new Error("Build the ASR worker on the target Mac architecture");
+  await prepareAsrWorker(macDir);
   await fs.mkdir(tempDir, { recursive: true });
 
   const nodeVersion = process.env.COURSE_NAVIGATOR_MAC_NODE_VERSION || DEFAULT_NODE_VERSION;
   const nodeArchive = path.join(tempDir, `node-${nodeVersion}-darwin-${arch}.tar.gz`);
   await downloadFile(`https://nodejs.org/dist/${nodeVersion}/node-${nodeVersion}-darwin-${arch}.tar.gz`, nodeArchive);
   const nodeExtractDir = path.join(tempDir, "node");
+  await verifyNodeArchive(nodeArchive, nodeVersion);
   await expandArchive(nodeArchive, nodeExtractDir);
   await copyNodeExecutable(nodeExtractDir, path.join("bin", "node"), path.join(macDir, "node", "bin", "node"));
 
@@ -142,6 +158,7 @@ async function prepareMacRuntimeTools() {
     uvArchive,
   );
   const uvExtractDir = path.join(tempDir, "uv");
+  await verifyUvArchive(uvArchive, uvVersion);
   await expandArchive(uvArchive, uvExtractDir);
   await renameOnlyChildDirectory(uvExtractDir, path.join(macDir, "uv"), "Downloaded uv archive did not contain a directory");
 
@@ -215,6 +232,9 @@ async function prepareWindowsMediaTools(windowsDir, tempDir) {
       process.env.COURSE_NAVIGATOR_WINDOWS_FFMPEG_URL ||
       "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
     await downloadFile(ffmpegUrl, ffmpegZip);
+    if (!process.env.COURSE_NAVIGATOR_WINDOWS_FFMPEG_URL) {
+      await verifyArchive(ffmpegZip, await checksumText(ffmpegUrl + ".sha256"));
+    }
   }
   const ffmpegExtractDir = path.join(tempDir, "ffmpeg");
   await expandArchive(ffmpegZip, ffmpegExtractDir);
@@ -254,6 +274,30 @@ async function renameOnlyChildDirectory(source, target, errorMessage) {
   }
   await fs.rm(target, { recursive: true, force: true });
   await fs.rename(path.join(source, topDir.name), target);
+}
+
+async function checksumText(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("Checksum download failed: " + response.status);
+  return (await response.text()).trim();
+}
+
+async function verifyArchive(file, expected) {
+  const actual = createHash("sha256").update(await fs.readFile(file)).digest("hex");
+  if (actual !== expected?.toLowerCase()) throw new Error("SHA-256 mismatch: " + path.basename(file));
+  console.log("SHA-256", actual, path.basename(file));
+}
+
+async function verifyNodeArchive(file, version) {
+  const sums = await checksumText("https://nodejs.org/dist/" + version + "/SHASUMS256.txt");
+  const line = sums.split("\n").find((row) => row.trim().endsWith("  " + path.basename(file)));
+  await verifyArchive(file, line?.split(" ")[0]);
+}
+
+async function verifyUvArchive(file, version) {
+  const url = "https://github.com/astral-sh/uv/releases/download/" + version + "/";
+  const sum = await checksumText(url + path.basename(file) + ".sha256");
+  await verifyArchive(file, sum.split(" ")[0]);
 }
 
 async function downloadFile(url, target) {

@@ -11,7 +11,7 @@ it("keeps build assets while excluding worktree pointers, local settings and edi
     }
     expect(isExcluded(prefix + ".env.example", false)).toBe(false);
   }
-  for (const name of ["DEVELOPMENT_LOG.md", ".internal-docs/notes.md", "output/audit/log", "scripts/runtime-source-files.mjs"]) {
+  for (const name of ["rust/target/bin/asr-worker.exe", "fixtures/0.1.9/openapi.json", "scripts/build-asr-worker.mjs", "DEVELOPMENT_LOG.md", ".internal-docs/notes.md", "output/audit/log", "scripts/runtime-source-files.mjs"]) {
     expect(isExcluded(name, false), name).toBe(true);
   }
   for (const name of ["frontend/dist/index.html", "frontend/dist/assets/lesson.js", "frontend/dist/assets/caption.css"]) {
