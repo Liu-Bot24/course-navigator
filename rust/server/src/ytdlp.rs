@@ -300,6 +300,19 @@ impl Run {
         if m["extractor"] == "ocw.mit.edu" && crate::ocw::matches(string(&r["url"])) {
             return crate::ocw::captions(self, string(&r["url"]), dir, lang).await;
         }
+        // A retry may reuse this operation, but not captions from an older attempt.
+        for entry in fs::read_dir(dir)? {
+            let file = entry?;
+            if file.file_type()?.is_file()
+                && file
+                    .path()
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| matches!(s.to_lowercase().as_str(), "srt" | "vtt"))
+            {
+                fs::remove_file(file.path())?
+            }
+        }
         let template = dir.join("%(id)s.%(ext)s");
         let actual = self.call(Action::Subs, r, &template, lang);
         #[cfg(feature = "test-runner")]
@@ -521,6 +534,11 @@ mod tests {
         }
         assert_eq!(percent(" [download] 42.6%"), Some(42));
         assert_eq!(percent("ETA"), None);
+    }
+    #[test]
+    fn missing_subtitle_directory() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(newest(&d.path().join("gone"), "", &["vtt"]).is_none());
     }
     #[test]
     fn split() {

@@ -15,6 +15,48 @@ fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let value = |key: &str| args.windows(2).find(|w| w[0] == key).map(|w| w[1].as_str());
     let last = args.last().unwrap();
+    if let Some(root) = env::var_os("FIXTURE_ROOT") {
+        let path = Path::new(&root);
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path.join("commands"))
+            .unwrap();
+        writeln!(f, "{}", args.join("|")).unwrap();
+    }
+    if args[0] == "-v" {
+        println!("100");
+        return;
+    }
+    if args[0] == "-y" {
+        if last.ends_with(".wav") {
+            fs::write(last, b"wav").unwrap();
+            return;
+        }
+        assert_eq!(value("-b:a"), Some("64k"));
+        if let Some(t) = value("-ss") {
+            assert!(t == "0.000" || t == "45.000");
+            assert_eq!(value("-t"), Some("55.000"));
+            fs::write(last, b"mp3").unwrap()
+        } else {
+            assert!(value("-af").unwrap().contains("sample_rates=16000"));
+            fs::File::create(last)
+                .unwrap()
+                .set_len(21 * 1024 * 1024)
+                .unwrap()
+        }
+        return;
+    }
+    if let Some(dir) = value("--output_dir") {
+        assert_eq!(value("--language"), Some("Chinese"));
+        assert_eq!(fs::read(&args[0]).unwrap(), b"wav");
+        fs::write(
+            Path::new(dir).join("sample.vtt"),
+            "WEBVTT\n\n00:00.000 --> 00:01.000\n語音",
+        )
+        .unwrap();
+        return;
+    }
     if args[0] == "tree" {
         let mut child = Command::new(env::current_exe().unwrap())
             .args(["grandchild", last])
@@ -65,7 +107,10 @@ fn main() {
     let browser = value("--cookies-from-browser");
     let output = value("--output");
     if let Some(b) = browser {
-        if last == "profile" && b != "chrome:Default" {
+        if last == "profile-lock" && b == "chrome:Default" {
+            fail("Could not copy cookie database")
+        }
+        if last == "profile-lock" || last == "profile" && b != "chrome:Default" {
             fail("Sign in to confirm")
         }
         if last == "lock" {
@@ -77,6 +122,9 @@ fn main() {
             }
             fail("Failed to decrypt with DPAPI")
         }
+    }
+    if last == "profile-lock" && browser.is_none() {
+        fail("Sign in to confirm")
     }
     if (last == "denied" || last == "cache" && value("--cookies").is_none()) && browser.is_none() {
         fail("Sign in to confirm")

@@ -14,8 +14,30 @@ use tokio_util::sync::CancellationToken;
 fn dirs() -> Vec<PathBuf> {
     let runtime = env::var_os("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS").unwrap_or_default();
     let path = env::var_os("PATH").unwrap_or_default();
+    let mut extra: Vec<_> = env::split_paths(&runtime).collect();
+    if runtime.is_empty() {
+        // Discover the prepared P2 resources only for a binary inside this worktree.
+        if let Some(root) = env::current_exe().ok().and_then(|exe| {
+            exe.ancestors()
+                .find(|p| p.ends_with("rust/target"))
+                .and_then(|p| p.parent()?.parent())
+                .map(Path::to_path_buf)
+        }) {
+            let platform = match (env::consts::OS, env::consts::ARCH) {
+                ("windows", _) => "windows",
+                ("macos", "aarch64") => "darwin-arm64",
+                ("macos", _) => "darwin-x64",
+                _ => "unix",
+            };
+            let dir = root
+                .join("launcher/src-tauri/resources/runtime-tools")
+                .join(platform);
+            extra.extend(["extractor", "quickjs", "ffmpeg", "asr"].map(|name| dir.join(name)));
+        }
+    }
     search_path(
-        env::split_paths(&runtime)
+        extra
+            .into_iter()
             .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)),
         env::split_paths(&path),
     )

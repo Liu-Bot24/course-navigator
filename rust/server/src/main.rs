@@ -73,7 +73,7 @@ fn probe_duration(path: &std::path::Path) -> Option<f64> {
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    let mut cmd = Command::new("ffprobe");
+    let mut cmd = Command::new(navigator_server::tool("ffprobe")?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

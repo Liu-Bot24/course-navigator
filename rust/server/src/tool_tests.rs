@@ -84,7 +84,9 @@ async fn standalone_commands_and_retries() {
     assert!(ctx.metadata(&request("cache")).await.is_ok());
     let dir = root.join("subs");
     fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("stale.vtt"), "stale").unwrap();
     let (lines, lang) = ctx.subtitles(&request("ok"), &m, &dir).await.unwrap();
+    assert!(!dir.join("stale.vtt").exists());
     assert_eq!(lang, "ja");
     assert_eq!(lines[0]["text"], "字幕");
     let video = ctx.video(&request("retry"), &dir, "lesson").await.unwrap();
