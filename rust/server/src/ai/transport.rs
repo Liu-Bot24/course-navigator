@@ -180,6 +180,7 @@ pub fn bounded_env(name: &str, default: usize, max: usize) -> usize {
         .and_then(|v| v.trim().parse::<i64>().ok())
         .map_or(default, |n| n.clamp(1, max as i64) as usize)
 }
+#[derive(Clone)]
 pub struct Provider {
     pub profile: V,
     tasks: V,

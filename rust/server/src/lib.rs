@@ -55,6 +55,7 @@ pub struct Service {
     lib: Arc<Mutex<Library>>,
     settings: Arc<Mutex<Settings>>,
     pub jobs: Jobs,
+    learning: ai::Learning,
     sources: sources::Sources,
     imports: Arc<tokio::sync::Mutex<()>>,
     stop: tokio_util::sync::CancellationToken,
@@ -90,6 +91,7 @@ impl Service {
             lib: Arc::new(Mutex::new(lib)),
             settings: Arc::new(Mutex::new(settings)),
             jobs: Jobs::default(),
+            learning: Default::default(),
             sources: Default::default(),
             imports: Default::default(),
             stop: Default::default(),
@@ -126,6 +128,7 @@ impl Service {
             .route("/api/settings/asr-search", get(read).put(write))
             .route("/api/settings/online-asr", get(read).put(write))
             .route("/api/settings/asr-cache", get(read).put(write))
+            .route("/api/items/{id}/translation-jobs", post(write))
             .route("/api/settings/models", post(write))
             // FastAPI has no size ceiling on these JSON requests (including full share packages).
             .layer(DefaultBodyLimit::disable());
@@ -151,7 +154,6 @@ impl Service {
         for route in [
             "items/{id}/study",
             "items/{id}/study-jobs",
-            "items/{id}/translation-jobs",
             "items/{id}/asr-correction-jobs",
         ] {
             routes = routes.route(&format!("/api/{route}"), post(deferred));
@@ -224,10 +226,14 @@ async fn job(State(s): State<Service>, Path(key): Path<String>, method: Method) 
 }
 async fn read(State(s): State<Service>, path: MatchedPath) -> Response {
     if path.as_str() == "/api/items" {
-        return blocking(move || s.lib.lock().unwrap().items_json())
-            .await
-            .map(|body| ([("content-type", "application/json")], body).into_response())
-            .unwrap_or_else(failure);
+        return blocking(move || {
+            let mut lib = s.lib.lock().unwrap();
+            let drafts = s.learning.overlays(&mut lib);
+            lib.items_with(|id| drafts.get(id).cloned())
+        })
+        .await
+        .map(|body| ([("content-type", "application/json")], body).into_response())
+        .unwrap_or_else(failure);
     }
     reply(move || {
         let part = path.as_str().rsplit('/').next().unwrap();
@@ -238,7 +244,17 @@ async fn read(State(s): State<Service>, path: MatchedPath) -> Response {
             "cleanup" => Ok(s.settings.lock().unwrap().cleanup()),
             "library-errors" => Ok(json!(s.lib.lock().unwrap().errors)),
             "library-state" => s.lib.lock().unwrap().state(),
-            _ => s.lib.lock().unwrap().summaries(),
+            _ => {
+                let mut lib = s.lib.lock().unwrap();
+                let mut result = lib.summaries()?;
+                let drafts = s.learning.overlays(&mut lib);
+                for row in result.as_array_mut().unwrap() {
+                    if let Some(v) = drafts.get(string(&row["id"])) {
+                        row["translated_title"] = v["study"]["translated_title"].clone();
+                    }
+                }
+                Ok(result)
+            }
         }
     })
     .await
@@ -247,7 +263,10 @@ async fn item(State(s): State<Service>, Path(key): Path<String>) -> Response {
     reply(move || {
         let mut lib = s.lib.lock().unwrap();
         let v = lib.get(&key)?;
-        Ok(courses::response(&v, &lib.root))
+        Ok(courses::response(
+            &s.learning.overlay(&v).unwrap_or_else(|| (*v).clone()),
+            &lib.root,
+        ))
     })
     .await
 }
@@ -375,6 +394,7 @@ async fn write(
 ) -> Response {
     let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
     let model = match kind.as_str() {
+        "translation-jobs" => "StudyRequest",
         "local-video-paths" => "LocalVideoPathImportRequest",
         "local-video-file-picker" => "LocalVideoFilePickerRequest",
         "video-source" => "VideoSourceBindingRequest",
@@ -423,7 +443,10 @@ async fn write(
     };
     let lib = s.lib.clone();
     let parsed = blocking(move || {
-        let raw = decode(&body, &headers)?;
+        let mut raw = decode(&body, &headers)?;
+        if raw.is_null() && matches!(model, "StudyRequest" | "AsrCorrectionRequest") {
+            raw = json!({})
+        }
         if raw.is_null() {
             return Err(Error(
                 422,
@@ -438,6 +461,12 @@ async fn write(
         Ok(pair) => pair,
         Err(e) => return failure(e),
     };
+    if matches!(model, "StudyRequest" | "AsrCorrectionRequest") {
+        return ai::handle(s, &params["id"], &kind, req)
+            .await
+            .map(|v| Json(v).into_response())
+            .unwrap_or_else(failure);
+    }
     if matches!(model, "ExtractRequest" | "DownloadRequest") {
         return media::handle(s, &kind, params.get("id").map_or("", String::as_str), req)
             .await

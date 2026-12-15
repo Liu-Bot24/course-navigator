@@ -332,6 +332,9 @@ impl Library {
     // Build the legacy full-list response one record at a time. Only reuse
     // bytes proven equal after title, duration and translation normalization.
     pub fn items_json(&mut self) -> Result<Vec<u8>> {
+        self.items_with(|_| None)
+    }
+    pub fn items_with(&mut self, mut overlay: impl FnMut(&str) -> Option<V>) -> Result<Vec<u8>> {
         let ids = self.scan()?;
         let mut out = Vec::with_capacity(
             2 + ids
@@ -343,6 +346,10 @@ impl Library {
         for (index, key) in ids.iter().enumerate() {
             if index > 0 {
                 out.push(b',');
+            }
+            if let Some(v) = overlay(key) {
+                serde_json::to_writer(&mut out, &response(&v, &self.root)).unwrap();
+                continue;
             }
             let r = self.records.get_mut(key).unwrap();
             if !r.send_verbatim {

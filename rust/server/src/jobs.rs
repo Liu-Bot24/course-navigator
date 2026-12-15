@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Study,
+    Translation,
+    Correction,
     Download,
     Extract,
 }
@@ -32,18 +34,37 @@ pub struct Progress {
     pub updated_at: Option<String>,
 }
 impl Kind {
+    fn pool(self) -> Self {
+        match self {
+            Self::Translation | Self::Correction => Self::Study,
+            _ => self,
+        }
+    }
+    fn queued(self) -> String {
+        match self {
+            Self::Study => "已加入后台生成队列".into(),
+            Self::Translation => "已加入字幕翻译队列".into(),
+            Self::Correction => "已加入 ASR 校正队列".into(),
+            _ => format!("已加入{}队列", self.name()),
+        }
+    }
+
     fn done(self) -> &'static str {
         match self {
             Kind::Download => "视频缓存完成",
             Kind::Extract => "字幕已提取",
-            _ => "任务已完成",
+            Self::Study => "学习材料已生成",
+            Self::Translation => "字幕译文已生成",
+            Self::Correction => "ASR 校正建议已生成",
         }
     }
     fn name(self) -> &'static str {
         match self {
             Kind::Download => "视频缓存",
             Kind::Extract => "字幕提取",
-            _ => "任务",
+            Self::Study => "学习地图生成",
+            Self::Translation => "字幕翻译",
+            Self::Correction => "ASR 校正",
         }
     }
 }
@@ -62,6 +83,22 @@ pub struct Context {
     jobs: Jobs,
 }
 impl Context {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+    pub(crate) fn publish_result(&self, v: serde_json::Value) -> Result<()> {
+        let mut state = self.jobs.inner.lock().unwrap();
+        if self.token.is_cancelled() {
+            return Err(navigator_core::bad("Operation was cancelled"));
+        }
+        let j = state.jobs.get_mut(&self.id).unwrap();
+        j.result = Some(v);
+        j.progress.stage("succeeded", j.kind.done());
+        j.progress.phase = "complete".into();
+        j.progress.progress = 100;
+        Ok(())
+    }
+
     pub(crate) fn bind(&self, item: &serde_json::Value) -> Result<()> {
         let mut state = self.jobs.inner.lock().unwrap();
         let job = state.jobs.get_mut(&self.id).unwrap();
@@ -109,6 +146,7 @@ struct Job {
     progress: Progress,
     instance: String,
     token: CancellationToken,
+    result: Option<serde_json::Value>,
     work: Option<Work>,
 }
 #[derive(Default)]
@@ -139,8 +177,8 @@ impl State {
                 !active
                     .clone()
                     .any(|j| j.progress.item_id == job.progress.item_id)
-                    && active.filter(|j| j.kind == job.kind).count()
-                        < if job.kind == Kind::Study { 2 } else { 1 }
+                    && active.filter(|j| j.kind.pool() == job.kind.pool()).count()
+                        < if job.kind.pool() == Kind::Study { 2 } else { 1 }
             }) else {
                 break;
             };
@@ -208,6 +246,16 @@ pub struct Jobs {
     drain: Arc<Notify>,
 }
 impl Jobs {
+    pub(crate) fn result(&self, key: &str) -> Result<serde_json::Value> {
+        let mut state = self.inner.lock().unwrap();
+        state.prune();
+        state
+            .jobs
+            .get(key)
+            .and_then(|j| j.result.clone())
+            .ok_or_else(|| missing("ASR correction result not found"))
+    }
+
     pub fn submit<F, Fut>(
         &self,
         kind: Kind,
@@ -234,13 +282,9 @@ impl Jobs {
             status: "queued".into(),
             progress: 0,
             phase: "queued".into(),
-            message: if kind == Kind::Study {
-                "等待执行".into()
-            } else {
-                format!("已加入{}队列", kind.name())
-            },
+            message: kind.queued(),
             error: None,
-            started_at: (kind != Kind::Study).then(now),
+            started_at: Some(now()),
             updated_at: Some(now()),
         };
         state.jobs.insert(
@@ -250,6 +294,7 @@ impl Jobs {
                 progress: progress.clone(),
                 instance: instance.into(),
                 token: CancellationToken::new(),
+                result: None,
                 work: Some(Box::new(move |ctx| Box::pin(work(ctx)))),
             },
         );
@@ -266,7 +311,17 @@ impl Jobs {
         if job.token.is_cancelled() {
             p.stage("cancelled", &format!("{}已取消", job.kind.name()));
         } else if let Err(e) = result {
-            p.stage("failed", &format!("{}失败", job.kind.name()));
+            p.stage(
+                "failed",
+                &format!(
+                    "{}失败",
+                    if job.kind == Kind::Study {
+                        "学习材料生成"
+                    } else {
+                        job.kind.name()
+                    }
+                ),
+            );
             p.error = Some(e);
         } else {
             p.stage("succeeded", job.kind.done());
