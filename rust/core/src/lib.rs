@@ -28,3 +28,5 @@ pub fn now() -> String {
 pub fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+pub mod courses;
+pub mod library;

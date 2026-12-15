@@ -1,0 +1,551 @@
+use crate::courses::*;
+use crate::{bad, conflict, id, inputs, missing, models::Models, now, string, Error, Result};
+use serde_json::{json, Value as V};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+pub fn atomic(path: &Path, text: &str) -> Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut tmp = NamedTempFile::new_in(parent)?;
+    #[cfg(windows)]
+    let text = text.replace('\n', "\r\n");
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn migrate(data: &Path, workspace: &Path) -> Result<()> {
+    let marker = workspace.join(".legacy-migration-v1.json");
+    if marker.exists() || data == workspace {
+        return Ok(());
+    }
+    fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let target = dst.join(entry.file_name());
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                fs::create_dir(&target)?;
+                copy_tree(&entry.path(), &target)?;
+            } else if ty.is_file() {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    for name in ["items", "downloads"] {
+        let src = data.join(name);
+        let dst = workspace.join(name);
+        if !src.is_dir() || (dst.exists() && fs::read_dir(&dst)?.next().is_some()) {
+            continue;
+        }
+        let stage = tempfile::Builder::new()
+            .prefix(".legacy-")
+            .tempdir_in(workspace)?;
+        copy_tree(&src, stage.path())?;
+        if dst.exists() {
+            fs::remove_dir(&dst)?;
+        }
+        fs::rename(stage.path(), dst)?;
+    }
+    atomic(
+        &marker,
+        &inputs::dumps(
+            &json!({"version":1,"source":data,"completed_at":now()}),
+            false,
+        ),
+    )
+}
+pub fn safe_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|x| x.is_ascii_alphanumeric() || b"_.-".contains(&x))
+}
+
+struct Record {
+    stamp: (SystemTime, u64),
+    item: Arc<V>,
+    summary: V,
+    sort: SortKey,
+    upgrade: bool,
+}
+pub struct Library {
+    pub root: PathBuf,
+    pub data: PathBuf,
+    pub models: Models,
+    pub errors: BTreeMap<String, String>,
+    records: HashMap<String, Record>,
+}
+pub type Probe = fn(&Path) -> Option<f64>;
+
+impl Library {
+    pub fn open(workspace: &Path, data: &Path, probe: Option<Probe>) -> Result<Self> {
+        fs::create_dir_all(workspace)?;
+        fs::create_dir_all(data)?;
+        let mut lib = Self {
+            root: dunce::canonicalize(workspace)?,
+            data: dunce::canonicalize(data)?,
+            models: Models::default(),
+            errors: BTreeMap::new(),
+            records: HashMap::new(),
+        };
+        let _lock = lib.lock()?;
+        migrate(&lib.data, &lib.root)?;
+        fs::create_dir_all(lib.root.join("items"))?;
+        lib.startup(probe)?;
+        Ok(lib)
+    }
+    // Mutators take this advisory lock across revalidation and replacement.
+    // The server additionally serializes access to the stamp cache.
+    fn lock(&self) -> Result<fs::File> {
+        let f = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join(".navigator.lock"))?;
+        f.lock()?;
+        Ok(f)
+    }
+    fn path(&self, id: &str) -> Result<PathBuf> {
+        if !safe_id(id) {
+            return Err(missing("Course item not found"));
+        }
+        Ok(self.root.join("items").join(format!("{id}.json")))
+    }
+    fn read(&mut self, id: &str) -> Result<&Record> {
+        let path = self.path(id)?;
+        let meta = match path.symlink_metadata() {
+            Ok(m) if m.is_file() => m,
+            _ => {
+                self.records.remove(id);
+                return Err(missing("Course item not found"));
+            }
+        };
+        let stamp = (meta.modified()?, meta.len());
+        if self.records.get(id).is_none_or(|r| r.stamp != stamp) {
+            let raw = fs::read_to_string(&path)?;
+            let mut payload: V = serde_json::from_str(&raw).map_err(|e| json_failure(&raw, e))?;
+            if !payload.is_object() {
+                return Err(bad("ValueError: Course record must be a JSON object"));
+            }
+            if payload.get("instance_id").is_none() {
+                let key = format!(
+                    "{}:{}",
+                    dunce::canonicalize(&path)?.display(),
+                    string(&payload["created_at"])
+                );
+                payload["instance_id"] = json!(Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
+                    .simple()
+                    .to_string());
+            }
+            let upgrade = payload["study"].is_object()
+                && ["beginner_focus", "experienced_guidance"]
+                    .iter()
+                    .any(|k| payload["study"].get(*k).is_none());
+            let item = self.models.validate("CourseItem", &payload).map_err(|e| {
+                let n = e.1.as_array().map_or(1, Vec::len);
+                bad(&format!(
+                    "ValidationError: {n} validation error{} for CourseItem",
+                    if n == 1 { "" } else { "s" }
+                ))
+            })?;
+            if item["id"] != id {
+                return Err(bad("ValueError: Course id does not match its filename"));
+            }
+            let summary = summary(&item);
+            self.records.insert(
+                id.into(),
+                Record {
+                    stamp,
+                    summary,
+                    sort: sort_key(&item),
+                    item: Arc::new(item),
+                    upgrade,
+                },
+            );
+        }
+        Ok(&self.records[id])
+    }
+    pub fn get(&mut self, id: &str) -> Result<Arc<V>> {
+        Ok(self.read(id)?.item.clone())
+    }
+    fn scan(&mut self) -> Result<Vec<String>> {
+        let mut ids = vec![];
+        let mut errors = BTreeMap::new();
+        for entry in fs::read_dir(self.root.join("items"))? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json")
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            let Some(id) = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| safe_id(s))
+            else {
+                continue;
+            };
+            match self.read(id) {
+                Ok(_) => ids.push(id.to_owned()),
+                Err(Error(404, _)) => (),
+                Err(e) => {
+                    errors.insert(
+                        format!("{id}.json"),
+                        string(&e.1).chars().take(200).collect(),
+                    );
+                }
+            }
+        }
+        let present: HashSet<_> = ids.iter().collect();
+        self.records.retain(|k, _| present.contains(k));
+        self.errors = errors;
+        ids.sort_by(|a, b| {
+            self.records[a]
+                .sort
+                .partial_cmp(&self.records[b].sort)
+                .unwrap()
+        });
+        Ok(ids)
+    }
+    pub fn list(&mut self, brief: bool) -> Result<V> {
+        let ids = self.scan()?;
+        Ok(V::Array(
+            ids.into_iter()
+                .map(|id| {
+                    let record = &self.records[&id];
+                    if brief {
+                        available(record.summary.clone(), &self.root)
+                    } else {
+                        response(&record.item, &self.root)
+                    }
+                })
+                .collect(),
+        ))
+    }
+    fn startup(&mut self, probe: Option<Probe>) -> Result<()> {
+        let ids = self.scan()?;
+        let mut next = ids
+            .iter()
+            .filter_map(|key| {
+                let v = &self.records[key].item;
+                if string(&v["collection_title"]).trim().is_empty() {
+                    v["course_index"].as_f64()
+                } else {
+                    None
+                }
+            })
+            .reduce(f64::max)
+            .unwrap_or(0.)
+            + 1.;
+        for key in ids {
+            let r = &self.records[&key];
+            let v = &r.item;
+            let mut updates = json!({});
+            if !external(v) && v["local_video_path"].is_string() {
+                if let Some(path) = recover_path(v, &self.root) {
+                    updates["local_video_path"] = json!(path);
+                }
+            }
+            let path = video_path(v, &self.root);
+            updates["video_source_type"] = json!(if external(v) {
+                "external"
+            } else if local(v) || path.is_some() || updates["local_video_path"].is_string() {
+                "workspace"
+            } else {
+                "remote"
+            });
+            if local(v) {
+                if v["course_index"].is_null() {
+                    updates["course_index"] = json!(next);
+                    next += 1.;
+                }
+                if v["sort_order"].is_null() {
+                    updates["sort_order"] = v
+                        .get("course_index")
+                        .filter(|x| !x.is_null())
+                        .unwrap_or(&updates["course_index"])
+                        .clone();
+                }
+                if v["duration"].is_null() {
+                    if let Some(probe) = probe {
+                        let path = path.or_else(|| {
+                            updates["local_video_path"]
+                                .as_str()
+                                .map(|s| self.root.join(s))
+                        });
+                        if let Some(n) = path.as_deref().and_then(probe) {
+                            updates["duration"] = json!(n);
+                        }
+                    }
+                }
+            }
+            if r.upgrade || updates.as_object().unwrap().iter().any(|(k, x)| v[k] != *x) {
+                let mut item = (**v).clone();
+                item.as_object_mut()
+                    .unwrap()
+                    .extend(updates.as_object().unwrap().clone());
+                self.write(&item)?;
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, item: &V) -> Result<()> {
+        let key = string(&item["id"]);
+        let path = self.path(key)?;
+        atomic(&path, &inputs::dumps(item, true))?;
+        self.records.remove(key);
+        Ok(())
+    }
+    pub fn create(&mut self, value: &V) -> Result<V> {
+        let _lock = self.lock()?;
+        let item = self.models.validate("CourseItem", value)?;
+        if self.path(string(&item["id"]))?.exists() {
+            return Err(conflict("Course already exists; reload before updating"));
+        }
+        self.write(&item)?;
+        Ok(item)
+    }
+    pub fn validate_snapshot(&mut self, expected: &V) -> Result<Arc<V>> {
+        let item = self.get(string(&expected["id"]));
+        match item {
+            Ok(v) if v["instance_id"] == expected["instance_id"] => Ok(v),
+            Ok(_) | Err(Error(404, _)) => Err(conflict(
+                "Course was deleted or replaced; discard this result",
+            )),
+            Err(e) => Err(e),
+        }
+    }
+    pub fn update(&mut self, expected: &V, changes: V, guard: Option<fn(&V) -> V>) -> Result<V> {
+        let _lock = self.lock()?;
+        let current = self.validate_snapshot(expected)?;
+        if guard.is_some_and(|f| f(&current) != f(expected)) {
+            return Err(conflict(
+                "Course inputs changed; generate again from the updated course",
+            ));
+        }
+        let mut updated = (*current).clone();
+        for (k, x) in changes.as_object().ok_or_else(|| bad("Expected changes"))? {
+            if k == "id" || k == "instance_id" {
+                return Err(bad("Course identity cannot be changed"));
+            }
+            if current[k] != expected[k] && current[k] != *x {
+                return Err(conflict(&format!(
+                    "Course field '{k}' changed; reload before saving"
+                )));
+            }
+            updated[k] = x.clone();
+        }
+        let item = self.models.validate("CourseItem", &updated)?;
+        self.write(&item)?;
+        Ok(item)
+    }
+    pub fn state(&self) -> Result<V> {
+        let path = self.root.join("library-state.json");
+        let value = if path.exists() {
+            serde_json::from_slice(&fs::read(path)?).map_err(|_| bad("Invalid library state"))?
+        } else {
+            json!({})
+        };
+        self.models.validate("LibraryState", &value)
+    }
+    pub fn save_state(&self, mut v: V) -> Result<V> {
+        let _lock = self.lock()?;
+        for (_, val) in v.as_object_mut().unwrap() {
+            if let Some(arr) = val.as_array_mut() {
+                let mut seen = HashSet::new();
+                arr.retain_mut(|x| {
+                    let s = string(x).trim().to_owned();
+                    *x = json!(s);
+                    !s.is_empty() && seen.insert(s)
+                });
+            } else if let Some(m) = val.as_object_mut() {
+                *m = m
+                    .iter()
+                    .filter_map(|(k, x)| {
+                        let k = k.trim();
+                        let s = string(x).trim();
+                        (!k.is_empty() && !s.is_empty()).then(|| (k.to_owned(), json!(s)))
+                    })
+                    .collect();
+            }
+        }
+        atomic(
+            &self.root.join("library-state.json"),
+            &inputs::dumps(&v, true),
+        )?;
+        Ok(v)
+    }
+    pub fn import(&mut self, pkg: &V) -> Result<V> {
+        if pkg["version"] != 1 {
+            return Err(bad("Unsupported course package"));
+        }
+        let entries = pkg["items"].as_array().unwrap();
+        if entries.is_empty() {
+            return Err(bad("Course package is empty"));
+        }
+        let created = now();
+        let mut items = vec![];
+        for entry in entries {
+            let mut v = entry.clone();
+            v["transcript"] = transcript(&v["transcript"])?;
+            let preferred = [
+                &v["id"],
+                &v["metadata"]["id"],
+                &v["title"],
+                &v["source_url"],
+            ]
+            .into_iter()
+            .map(string)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+            let safe: String = preferred
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let base = safe.trim_matches(['-', '_']);
+            let base = if base.is_empty() { "course" } else { base };
+            let mut key = base.to_owned();
+            let mut i = 1;
+            while self.path(&key)?.exists() {
+                key = match i {
+                    1 => format!("{base}-imported"),
+                    2..=9999 => format!("{base}-imported-{i}"),
+                    _ => format!("{base}-imported-{}", &id()[..8]),
+                };
+                i += 1;
+            }
+            v["id"] = json!(key);
+            let title = string(&v["title"]).trim();
+            v["title"] = if title.is_empty() {
+                v["metadata"].get("title").unwrap_or(&v["id"]).clone()
+            } else {
+                json!(title)
+            };
+            v["custom_title"] = json!(true);
+            v["transcript_source"] = json!("imported");
+            if string(&v["created_at"]).is_empty() {
+                v["created_at"] = json!(created);
+            }
+            for k in ["collection_group_title", "collection_title"] {
+                v[k] = json!(string(&v[k]).trim());
+            }
+            v["duration"] = duration(&v);
+            let saved = self.create(&v)?;
+            items.push(response(&saved, &self.root));
+        }
+        let msg = string(&pkg["message"]).trim();
+        Ok(json!({"items":items,"message":(!msg.is_empty()).then_some(msg)}))
+    }
+    pub fn delete(&mut self, key: &str) -> Result<Arc<V>> {
+        let _lock = self.lock()?;
+        let item = self.get(key)?;
+        fs::remove_file(self.path(key)?)?;
+        self.records.remove(key);
+        if !external(&item) {
+            if let Some(p) = video_path(&item, &self.root) {
+                fs::remove_file(p)?;
+            }
+            let downloads = self.root.join("downloads");
+            if !downloads.is_symlink() {
+                for p in matching_files(&downloads, key) {
+                    fs::remove_file(p)?;
+                }
+                remove_child(&downloads, string(&item["instance_id"]))?;
+            }
+        }
+        remove_child(&self.data.join("subtitles"), key)?;
+        Ok(item)
+    }
+    pub fn detach(&mut self, v: &V) -> Result<V> {
+        if external(v) {
+            return Err(bad(
+                "Linked video imports must be deleted from the course library",
+            ));
+        }
+        let _lock = self.lock()?;
+        let current = self.validate_snapshot(v)?;
+        if inputs::media_input(&current) != inputs::media_input(v) {
+            return Err(conflict(
+                "Video binding changed; reload before deleting the cached video",
+            ));
+        }
+        let mut next = (*current).clone();
+        next["local_video_path"] = V::Null;
+        next["video_source_type"] = json!(if local(v) { "workspace" } else { "remote" });
+        next["media_revision"] = json!(v["media_revision"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_add(1));
+        if let Some(path) = video_path(v, &self.root) {
+            let retired = path.with_file_name(format!(".{}.retired", id()));
+            fs::rename(&path, &retired)?;
+            if let Err(e) = self.write(&next) {
+                fs::rename(retired, path)?;
+                return Err(e);
+            }
+            fs::remove_file(retired)?;
+        } else {
+            self.write(&next)?
+        }
+        Ok(next)
+    }
+}
+fn remove_child(root: &Path, name: &str) -> Result<()> {
+    let p = root.join(name);
+    if name != "."
+        && name != ".."
+        && !root.is_symlink()
+        && !p.is_symlink()
+        && p.is_dir()
+        && dunce::canonicalize(&p)?.parent() == Some(root)
+    {
+        fs::remove_dir_all(p)?
+    }
+    Ok(())
+}
+fn json_failure(raw: &str, e: serde_json::Error) -> Error {
+    let line = e.line().max(1);
+    let mut col = e.column().max(1);
+    let msg = e.to_string();
+    let reason = if msg.starts_with("key must be a string")
+        || msg.contains("parsing an object") && raw.trim_end().ends_with('{')
+    {
+        if e.is_eof() {
+            col = e.column() + 1;
+        }
+        "Expecting property name enclosed in double quotes"
+    } else if msg.starts_with("expected `:`") {
+        "Expecting ':' delimiter"
+    } else {
+        "Expecting value"
+    };
+    let pos = raw
+        .split_inclusive('\n')
+        .take(line - 1)
+        .map(|s| s.chars().count())
+        .sum::<usize>()
+        + col
+        - 1;
+    bad(&format!(
+        "JSONDecodeError: {reason}: line {line} column {col} (char {pos})"
+    ))
+}
