@@ -48,6 +48,10 @@ fn state(root: &Path) -> Result<Value> {
     Ok(v)
 }
 impl Pin {
+    #[cfg(test)]
+    pub fn fixture(path: PathBuf) -> Self {
+        Self { path, lease: None }
+    }
     pub fn new() -> Result<Self> {
         let root = env::var_os("COURSE_NAVIGATOR_EXTRACTOR_DIR")
             .filter(|s| !s.is_empty())

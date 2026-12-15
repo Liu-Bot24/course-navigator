@@ -550,3 +550,6 @@ mod ocw;
 mod online;
 mod whisper;
 mod ytdlp;
+
+#[cfg(test)]
+mod tool_tests;

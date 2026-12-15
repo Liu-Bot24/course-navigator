@@ -124,6 +124,10 @@ fn percent(line: &str) -> Option<u8> {
 }
 impl Run {
     async fn attempt(&self, action: Action, r: &V, template: &str, lang: &str) -> Result<Output> {
+        #[cfg(windows)]
+        let snapshot = auth::snapshot(r);
+        #[cfg(windows)]
+        let r = snapshot.as_ref().map_or(r, |(_, request)| request);
         let args = action.args(r, template, lang)?;
         let timeout = if matches!(action, Action::Info | Action::Subs) {
             180

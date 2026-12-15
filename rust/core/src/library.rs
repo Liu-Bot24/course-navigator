@@ -15,7 +15,7 @@ use uuid::Uuid;
 // Apply a protected ACL to the empty temporary file *before* writing secrets.
 // On Unix tempfile already uses 0600. On Windows OW denotes this file's owner.
 #[cfg(windows)]
-fn restrict_access(path: &Path) -> std::io::Result<()> {
+pub fn restrict_access(path: &Path) -> std::io::Result<()> {
     use std::{os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::{
         Foundation::LocalFree,

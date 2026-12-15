@@ -203,6 +203,113 @@ pub fn from_cache(dir: &Path, req: &V) -> Option<V> {
     r["cookies_path"] = json!(p);
     Some(r)
 }
+
+// The directory lives through exactly one invocation. Never change the original
+// request used for diagnostics or fall back to a different user's profile.
+#[cfg(windows)]
+pub fn snapshot(req: &V) -> Option<(tempfile::TempDir, V)> {
+    if req["mode"] != "browser" {
+        return None;
+    }
+    let spec = browser(req).split("::").next()?;
+    let (prefix, profile) = spec.split_once(':').unwrap_or((spec, "Default"));
+    let name = prefix.split('+').next()?.trim().to_lowercase();
+    if !matches!(
+        name.as_str(),
+        "chrome" | "edge" | "brave" | "chromium" | "whale" | "vivaldi" | "opera"
+    ) {
+        return None;
+    }
+    let profile = profile.trim();
+    let source = if profile.contains(['/', '\\']) {
+        expand(profile)
+    } else if name == "opera" {
+        PathBuf::from(std::env::var_os("APPDATA")?).join("Opera Software/Opera Stable")
+    } else {
+        profile_dir(&name)?.join(profile)
+    };
+    let state = if name == "opera" {
+        source.as_path()
+    } else {
+        source.parent()?
+    }
+    .join("Local State");
+    let db = [source.join("Network/Cookies"), source.join("Cookies")]
+        .into_iter()
+        .find(|p| p.is_file())?;
+    if !state.is_file() {
+        return None;
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("course-nav-browser-cookies-")
+        .tempdir()
+        .ok()?;
+    let root = temp.path().join("User Data");
+    let dest = if name == "opera" {
+        root.clone()
+    } else {
+        root.join(source.file_name()?)
+    };
+    let network = dest.join("Network");
+    fs::create_dir_all(&network).ok()?;
+    let copy = |src: &Path, dst: &Path| -> Option<()> {
+        if src.is_symlink() {
+            return None;
+        }
+        let mut input = fs::File::open(src).ok()?;
+        let mut output = fs::File::create_new(dst).ok()?;
+        navigator_core::library::restrict_access(dst).ok()?;
+        std::io::copy(&mut input, &mut output).ok()?;
+        Some(())
+    };
+    copy(&state, &root.join("Local State"))?;
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let name = format!("Cookies{suffix}");
+        let p = db.with_file_name(&name);
+        if suffix.is_empty() || p.exists() {
+            copy(&p, &network.join(name))?
+        }
+    }
+    let mut r = req.clone();
+    r["browser"] = json!(format!("{}:{}", prefix.trim(), dest.display()));
+    Some((temp, r))
+}
+#[cfg(all(test, windows))]
+#[test]
+fn chromium_snapshot_lifetime() {
+    let d = tempfile::tempdir().unwrap();
+    let profile = d.path().join("Profile 2");
+    let dir = profile.join("Network");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(d.path().join("Local State"), "{}").unwrap();
+    for f in ["Cookies", "Cookies-wal"] {
+        fs::write(dir.join(f), "fixture").unwrap()
+    }
+    let request = |browser: &str| json!({"mode":"browser","browser":format!("{browser}:{}",profile.display())});
+    let (guard, r) = snapshot(&request("chrome")).unwrap();
+    let path = PathBuf::from(browser(&r).strip_prefix("chrome:").unwrap());
+    assert_eq!(
+        fs::read(path.join("Network/Cookies-wal")).unwrap(),
+        b"fixture"
+    );
+    assert!(path.parent().unwrap().join("Local State").exists());
+    drop(guard);
+    assert!(!path.exists());
+    assert!(dir.join("Cookies").is_file());
+    assert!(snapshot(&request("firefox")).is_none())
+}
+#[test]
+fn private_cache_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let r = json!({"mode":"browser","browser":"chrome:Profile 1"});
+    let next = cached(&r, Some(d.path())).unwrap();
+    let path = Path::new(string(&next["cookies_path"]));
+    assert!(path.ends_with("chrome-Profile-1.cookies.txt"));
+    assert!(from_cache(d.path(), &r).is_none());
+    fs::write(path, ".example.test\tTRUE\t/\tTRUE\t0\tk\ttest").unwrap();
+    assert_eq!(from_cache(d.path(), &r).unwrap()["mode"], "cookies");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

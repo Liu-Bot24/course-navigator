@@ -1,0 +1,111 @@
+//! Standalone, network-free command double for process and pipe tests.
+use std::{
+    env, fs,
+    io::{Read, Write},
+    path::Path,
+    process::{exit, Command},
+    thread::sleep,
+    time::Duration,
+};
+fn fail(s: &str) -> ! {
+    eprintln!("{s}");
+    exit(1)
+}
+fn main() {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let value = |key: &str| args.windows(2).find(|w| w[0] == key).map(|w| w[1].as_str());
+    let last = args.last().unwrap();
+    if args[0] == "tree" {
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["grandchild", last])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        return;
+    }
+    if args[0] == "grandchild" {
+        let lock = fs::File::create(last).unwrap();
+        lock.lock().unwrap();
+        println!("ready");
+        sleep(Duration::from_secs(15));
+        return;
+    }
+    if args[0] == "--cpu" {
+        println!("avx2");
+        return;
+    }
+    if args[0] == "-nostdin" {
+        assert_eq!(
+            &args[args.len() - 8..],
+            ["-vn", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"]
+        );
+        let mode = value("-i").unwrap();
+        std::io::stdout().write_all(b"pcm").unwrap();
+        if mode == "bad_decode" {
+            exit(1)
+        }
+        if mode == "cancel" {
+            sleep(Duration::from_secs(15))
+        }
+        return;
+    }
+    if args.len() == 3 && args[1] == "Chinese" {
+        if args[0] == "crash" {
+            fail("worker crash")
+        }
+        let mut pcm = vec![];
+        std::io::stdin().read_to_end(&mut pcm).unwrap();
+        assert_eq!(pcm, b"pcm");
+        println!("{{\"progress\":75}}");
+        fs::write(last, "WEBVTT\n\n00:00.000 --> 00:01.000\n語音").unwrap();
+        return;
+    }
+    assert_eq!(args[args.len() - 2], "--");
+    assert!(args.iter().any(|s| s == "--no-playlist"));
+    let browser = value("--cookies-from-browser");
+    let output = value("--output");
+    if let Some(b) = browser {
+        if last == "profile" && b != "chrome:Default" {
+            fail("Sign in to confirm")
+        }
+        if last == "lock" {
+            fail("Could not copy cookie database")
+        }
+        if last == "denied" || last == "cache" || last == "retry" {
+            if let Some(path) = output {
+                fs::write(path.replace("%(ext)s", "part"), "bad").unwrap()
+            }
+            fail("Failed to decrypt with DPAPI")
+        }
+    }
+    if (last == "denied" || last == "cache" && value("--cookies").is_none()) && browser.is_none() {
+        fail("Sign in to confirm")
+    }
+    if let Some(path) = output {
+        let path = path.replace("%(id)s", "lesson");
+        if last == "hang" {
+            sleep(Duration::from_secs(15))
+        }
+        if args.iter().any(|s| s == "--write-subs") {
+            assert_eq!(value("--sub-langs"), Some("ja"));
+            fs::write(
+                path.replace("%(ext)s", "ja.vtt"),
+                "WEBVTT\n\n00:00.000 --> 00:03.000\n字幕",
+            )
+            .unwrap()
+        } else {
+            assert!(!Path::new(&path.replace("%(ext)s", "part")).exists());
+            let ext = match value("--format") {
+                Some("bv*+ba/b") => "mp4",
+                Some("bestaudio/best") => "webm",
+                _ => "opus",
+            };
+            println!("[download] 42.4%");
+            fs::write(path.replace("%(ext)s", ext), "video").unwrap()
+        }
+    } else {
+        assert_eq!(value("--format"), Some("best/bestvideo*+bestaudio/best"));
+        assert_eq!(value("--sub-langs"), Some("all"));
+        println!(r#"{{"id":"lesson","title":"Fixture","language":"ja","subtitles":{{"ja":[]}}}}"#);
+    }
+}

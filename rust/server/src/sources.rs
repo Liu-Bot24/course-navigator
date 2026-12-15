@@ -301,3 +301,33 @@ mod tests {
         assert!(s.0.lock().unwrap().invalid.is_empty());
     }
 }
+
+#[test]
+fn source_tickets_match_event_history() {
+    for mut trace in 0..3125 {
+        let sources = Sources::default();
+        let mut active: Vec<(Ticket, [bool; 2])> = vec![];
+        for _ in 0..5 {
+            let action = trace % 5;
+            trace /= 5;
+            match action {
+                0 => active.push((sources.begin(), [true, true])),
+                1 | 2 => {
+                    sources.invalidate(&json!({"source_url":if action==1{"x"}else{"y"}}));
+                    for (_, state) in &mut active {
+                        state[action - 1] = false
+                    }
+                }
+                3 | 4 if !active.is_empty() => {
+                    active.remove(if action == 3 { 0 } else { active.len() - 1 });
+                }
+                _ => {}
+            }
+            for (ticket, state) in &active {
+                for (i, url) in ["x", "y"].iter().enumerate() {
+                    assert_eq!(ticket.check(url, &V::Null).is_ok(), state[i])
+                }
+            }
+        }
+    }
+}

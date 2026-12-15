@@ -151,6 +151,14 @@ async fn model(ctx: &Run) -> Result<PathBuf> {
         resumed = false
     }
 }
+fn virtualenv(root: &Path) -> Option<PathBuf> {
+    let path = root.join(if cfg!(windows) {
+        "Scripts/whisper.exe"
+    } else {
+        "bin/whisper"
+    });
+    path.is_file().then_some(path)
+}
 fn language(s: &str) -> &str {
     match s {
         "zh" | "zh-CN" | "zh-Hans" | "zh-Hant" | "zh-TW" => "Chinese",
@@ -180,11 +188,22 @@ async fn pipe(ctx: &Run, source: &Path, subtitle: &Path, lang: &str) -> Result<(
         worker = optimized
     }
     let model = model(ctx).await?;
+    pipeline(ctx, source, subtitle, lang, &ffmpeg, &worker, &model).await
+}
+pub(crate) async fn pipeline(
+    ctx: &Run,
+    source: &Path,
+    subtitle: &Path,
+    lang: &str,
+    ffmpeg: &Path,
+    worker: &Path,
+    model: &Path,
+) -> Result<()> {
     ctx.check()?;
     ctx.progress("asr", 55, "本地 ASR 正在解码音频");
     let (input, output) = std::io::pipe()?;
     let mut decoder = processes::spawn(
-        &ffmpeg,
+        ffmpeg,
         &[
             "-nostdin",
             "-loglevel",
@@ -205,7 +224,7 @@ async fn pipe(ctx: &Run, source: &Path, subtitle: &Path, lang: &str) -> Result<(
     )?;
 
     let mut child = processes::spawn(
-        &worker,
+        worker,
         &[&model.to_string_lossy(), lang, &subtitle.to_string_lossy()],
         input.into(),
         Stdio::piped(),
@@ -260,9 +279,41 @@ pub async fn transcribe(
 ) -> Result<V> {
     ctx.check()?;
     let file;
+    let explicit = env_value("COURSE_NAVIGATOR_WHISPER_BINARY");
+    let wav = dir.join(format!("{id}.wav"));
     let source = if let Some(path) = source {
         ctx.progress("asr", 3, "正在准备本地视频 ASR 音频");
-        path
+        if explicit.is_some() {
+            let ff = tool("ffmpeg").ok_or_else(|| bad("本地视频 ASR 需要 ffmpeg 来抽取音频"))?;
+            let o = processes::run(
+                &ff,
+                &[
+                    "-y",
+                    "-i",
+                    &path.to_string_lossy(),
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    &wav.to_string_lossy(),
+                ],
+                &ctx.token,
+                0,
+                |_| {},
+            )
+            .await?;
+            if !o.success || !wav.exists() {
+                return Err(bad(if o.stderr.is_empty() {
+                    "ffmpeg failed to extract local video audio"
+                } else {
+                    &o.stderr
+                }));
+            }
+            wav.as_path()
+        } else {
+            path
+        }
     } else {
         ctx.progress("asr", 3, "正在准备本地 ASR 音频");
         file = ctx.audio(r, dir, id, false).await?;
@@ -271,7 +322,14 @@ pub async fn transcribe(
     };
     let lang = language(string(&r["language"]));
     let subtitle = dir.join("transcript.vtt");
-    if let Some(binary) = env_value("COURSE_NAVIGATOR_WHISPER_BINARY") {
+    let legacy = explicit.map(|s| processes::expand(s.trim())).or_else(|| {
+        if tool("asr-worker").is_some() {
+            return None;
+        }
+        tool("whisper")
+            .or_else(|| std::env::var_os("VIRTUAL_ENV").and_then(|v| virtualenv(Path::new(&v))))
+    });
+    if let Some(binary) = legacy {
         let path = source.to_string_lossy();
         let target = dir.to_string_lossy();
         let mut cmd = vec![
@@ -291,7 +349,10 @@ pub async fn transcribe(
         if !out.success {
             return Err(bad(&out.stderr));
         }
-        let produced = dir.join(source.file_stem().unwrap()).with_extension("vtt");
+        let produced = dir.join(format!(
+            "{}.vtt",
+            source.file_stem().unwrap().to_string_lossy()
+        ));
         if produced != subtitle && produced.is_file() {
             fs::rename(produced, &subtitle)?
         }

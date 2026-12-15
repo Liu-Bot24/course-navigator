@@ -12,21 +12,27 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio_util::sync::CancellationToken;
 
 fn dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<_> =
-        env::split_paths(&env::var_os("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS").unwrap_or_default())
-            .filter(|p| p.is_dir())
-            .collect();
-    dirs.extend(
-        ["/opt/homebrew/bin", "/usr/local/bin"]
-            .map(PathBuf::from)
-            .into_iter()
-            .filter(|p| p.is_dir()),
-    );
-    dirs.extend(
-        env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .filter(|p| !p.as_os_str().is_empty()),
-    );
-    dirs
+    let runtime = env::var_os("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS").unwrap_or_default();
+    let path = env::var_os("PATH").unwrap_or_default();
+    search_path(
+        env::split_paths(&runtime)
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from)),
+        env::split_paths(&path),
+    )
+}
+fn search_path(
+    extra: impl Iterator<Item = PathBuf>,
+    base: impl Iterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let existing: Vec<_> = base.filter(|p| !p.as_os_str().is_empty()).collect();
+    let mut paths = Vec::new();
+    for p in extra {
+        if p.is_dir() && !existing.contains(&p) && !paths.contains(&p) {
+            paths.push(p)
+        }
+    }
+    paths.extend(existing);
+    paths
 }
 pub fn tool(name: &str) -> Option<PathBuf> {
     let exe = format!("{}{}", name, env::consts::EXE_SUFFIX);
@@ -152,4 +158,22 @@ pub async fn probe(path: &Path, token: &CancellationToken) -> Option<f64> {
         .parse()
         .ok()
         .filter(|n: &f64| o.success && n.is_finite() && *n > 0.)
+}
+
+#[test]
+fn path_order_and_missing_dirs() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().to_path_buf();
+    let base = root.join("base");
+    let list = search_path(
+        [
+            root.join("missing"),
+            root.clone(),
+            root.clone(),
+            base.clone(),
+        ]
+        .into_iter(),
+        [base.clone()].into_iter(),
+    );
+    assert_eq!(list, [root, base]);
 }
