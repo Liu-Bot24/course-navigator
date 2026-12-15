@@ -162,18 +162,6 @@ impl Run {
     }
     async fn call(&self, action: Action, req: &V, template: &Path, lang: &str) -> Result<String> {
         self.check()?;
-        let mut direct;
-        let req = if matches!(action, Action::Video | Action::Audio | Action::Online)
-            && crate::ocw::matches(string(&req["url"]))
-        {
-            let lesson = crate::ocw::lesson(self, string(&req["url"])).await?;
-            direct = req.clone();
-            direct["url"] = lesson.metadata["stream_url"].clone();
-            direct["mode"] = json!("normal");
-            &direct
-        } else {
-            req
-        };
         let path = template.to_string_lossy();
         let cookies = self.data.join("cookies");
         let cache =
@@ -245,12 +233,6 @@ impl Run {
         if let Some(f) = crate::fake::runner() {
             return f.metadata(self, r).await;
         }
-        let url = string(&r["url"]);
-        if crate::ocw::matches(url) {
-            if let Ok(lesson) = crate::ocw::lesson(self, url).await {
-                return Ok(lesson.metadata);
-            }
-        }
         let raw = self.call(Action::Info, r, Path::new(""), "").await?;
         let v: V = serde_json::from_str(&raw).map_err(|_| bad("yt-dlp returned invalid JSON"))?;
         metadata(&v, string(&r["url"]))
@@ -297,9 +279,6 @@ impl Run {
     }
     pub async fn subtitles(&self, r: &V, m: &V, dir: &Path) -> Result<(V, V)> {
         let lang = subtitles::choose(m, string(&r["language"]));
-        if m["extractor"] == "ocw.mit.edu" && crate::ocw::matches(string(&r["url"])) {
-            return crate::ocw::captions(self, string(&r["url"]), dir, lang).await;
-        }
         // A retry may reuse this operation, but not captions from an older attempt.
         for entry in fs::read_dir(dir)? {
             let file = entry?;
