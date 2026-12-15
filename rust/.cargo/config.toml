@@ -8,3 +8,7 @@ GGML_BMI2 = "OFF"
 GGML_FMA = "OFF"
 GGML_F16C = "OFF"
 CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
+# A clean Windows machine need not have the Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
