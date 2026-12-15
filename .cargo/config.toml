@@ -1,0 +1,3 @@
+[env]
+# Prepared by scripts/prepare-libclang.mjs. Explicit developer values win.
+LIBCLANG_PATH = { value = "output/libclang", relative = true }

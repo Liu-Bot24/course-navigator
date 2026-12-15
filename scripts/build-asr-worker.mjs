@@ -1,3 +1,4 @@
+import "./prepare-libclang.mjs";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";

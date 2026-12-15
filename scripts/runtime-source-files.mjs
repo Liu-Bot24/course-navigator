@@ -6,6 +6,7 @@ export const webBuildDir = "frontend/dist";
 
 const excludedDirs = new Set([
   ".git",
+  ".cargo",
   ".internal-docs",
   ".venv",
   "node_modules",
@@ -35,6 +36,9 @@ const excludedFiles = new Set([
   "DEVELOPMENT_LOG.md",
   "AGENTS.md",
   "scripts/build-asr-worker.mjs",
+  "scripts/components.mjs",
+  "scripts/components.json",
+  "scripts/prepare-libclang.mjs",
   "scripts/build-mac-dmg.sh",
   "scripts/prepare-runtime-source.mjs",
   "scripts/runtime-source-files.mjs",
