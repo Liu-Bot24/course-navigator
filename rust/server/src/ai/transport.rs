@@ -69,6 +69,38 @@ fn status_error(status: StatusCode, url: &str) -> Error {
         json!(msg),
     )
 }
+// Each call owns its client, so it cannot queue behind a pooled request.
+// reqwest exposes connect and read deadlines. For large uploads, also bound
+// stalls between body polls without capping the total generation time.
+async fn post_json(request: RequestBuilder, data: Bytes, after: &mut Option<f64>) -> Result<V> {
+    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    let size = data.len();
+    let chunks = stream::unfold((data, tx), |(mut bytes, tx)| async move {
+        if bytes.is_empty() {
+            return None;
+        }
+        let next = bytes.split_to(bytes.len().min(16 * 1024));
+        tx.send_replace(bytes.is_empty());
+        Some((Ok::<_, std::io::Error>(next), (bytes, tx)))
+    });
+    let request = request
+        .header("content-type", "application/json")
+        .header("content-length", size)
+        .body(reqwest::Body::wrap_stream(chunks));
+    let wait = async {
+        if rx.changed().await.is_ok() {
+            while !*rx.borrow_and_update() {
+                match tokio::time::timeout(Duration::from_secs(30), rx.changed()).await {
+                    Err(_) => return Err(Error(503, json!("timed out"))),
+                    Ok(Ok(())) => continue,
+                    Ok(Err(_)) => break,
+                }
+            }
+        }
+        std::future::pending::<Result<V>>().await
+    };
+    tokio::select! {result=send(request,after)=>result,err=wait=>err}
+}
 async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
     #[cfg(feature = "test-runner")]
     let request = if let Some(mock) = fake::runner() {
@@ -278,18 +310,16 @@ impl Provider {
             }
         );
         let attempts = bounded_env("COURSE_NAVIGATOR_LLM_RETRY_ATTEMPTS", 3, 6);
-        let data = compact(&body);
+        let data = Bytes::from(compact(&body));
         for attempt in 1..=attempts {
             check(&self.token)?;
             let request = auth(
                 client(timeout)?.post(&url),
                 anthropic,
                 string(&self.profile["api_key"]),
-            )
-            .header("content-type", "application/json")
-            .body(data.clone());
+            );
             let mut after = None;
-            let result = tokio::select! {biased;_=self.token.cancelled()=>return Err(bad("LLM request was cancelled")),v=send(request,&mut after)=>v};
+            let result = tokio::select! {biased;_=self.token.cancelled()=>return Err(bad("LLM request was cancelled")),v=post_json(request,data.clone(),&mut after)=>v};
             match result {
                 Ok(v) => {
                     check(&self.token)?;
@@ -365,11 +395,9 @@ impl Provider {
 
 pub(super) async fn search(url: &str, key: &str, body: V, token: &CancellationToken) -> Result<V> {
     check(token)?;
-    let req = auth(client(30)?.post(url), false, key)
-        .header("content-type", "application/json")
-        .body(compact(&body));
+    let req = auth(client(30)?.post(url), false, key);
     let mut retry = None;
-    tokio::select! {biased;_=token.cancelled()=>Err(bad("AI task was cancelled")),v=send(req,&mut retry)=>v}
+    tokio::select! {biased;_=token.cancelled()=>Err(bad("AI task was cancelled")),v=post_json(req,Bytes::from(compact(&body)),&mut retry)=>v}
 }
 
 #[cfg(test)]
@@ -394,6 +422,47 @@ mod tests {
             parse("{oops").unwrap_err(),
             ("Expecting property name enclosed in double quotes", 1, 2)
         );
+    }
+    #[test]
+    fn fence_matrix() {
+        for nl in ["\n", "\r", "\r\n"] {
+            for tag in ["text", " text", "c#", "python title=\"x.py\""] {
+                for tail in ["", "\ntext", "\ntext\n```"] {
+                    for value in [json!({"n":1}), json!(["code ```"])] {
+                        let s = format!("```json{nl}{value}{nl}```{tag}{tail}");
+                        assert!(parse(&s).is_err(), "{s}")
+                    }
+                }
+                assert_eq!(
+                    parse(&format!(
+                        "```json{nl}{{\"a\":1}}{nl}```{tag}{nl}ignored{nl}```"
+                    ))
+                    .unwrap_err(),
+                    ("Extra data", 2, 1)
+                );
+            }
+            for note in [
+                "a",
+                "quoted \"雪\"",
+                "before\n```python\nprint(1)\n```\nafter",
+                "x```c# y",
+            ] {
+                for v in [
+                    json!(note),
+                    json!([note, null]),
+                    json!({"notes":note,"steps":[note]}),
+                    json!(17),
+                    json!(false),
+                ] {
+                    for open in ["```", "```json"] {
+                        for close in ["```", "``` Done.", "```\nNotes:\n```text\nother\n```"] {
+                            let s = format!("Result{nl}{open}{nl}{v}{nl}{close}");
+                            assert_eq!(parse(&s).unwrap(), v)
+                        }
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn parameters_and_retry() {

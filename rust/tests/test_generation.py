@@ -17,7 +17,7 @@ from course_navigator.library import CourseLibrary
 from course_navigator.models import CourseItem
 from test_diff import course, python_client
 
-CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer".split()
+CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long".split()
 
 
 def encode(value):
@@ -26,7 +26,7 @@ def encode(value):
 
 def seed(root, case):
     item = course()
-    n = {"long": 100, "excerpt": 72, "clipped": 1, "gaps": 10, "adaptive": 6}.get(case, 3)
+    n = {"asr_long": 241, "long": 100, "excerpt": 72, "clipped": 1, "gaps": 10, "adaptive": 6}.get(case, 3)
     chinese = case in ("same", "zh", "zh_reuse")
     text = "今天介绍课程" if chinese else "A course on Pyton"
     if case == "excerpt":
@@ -221,7 +221,7 @@ def run(client, case, tape, file):
     level = case if case in ("fast", "standard", "detailed", "faithful") else "standard"
     lang = "en" if case == "zh" else "zh-CN"
     endpoint = "translation-jobs" if case in ("echo", "missing", "same") else "study-jobs"
-    asr = case in ("asr", "firecrawl", "tavily", "asr_repair", "asr_changed", "search_cancel", "search_error")
+    asr = case in ("asr", "asr_long", "firecrawl", "tavily", "asr_repair", "asr_changed", "search_cancel", "search_error")
     if asr:
         endpoint = "asr-correction-jobs"
     if case in ("layers", "cache"):
@@ -268,6 +268,8 @@ def run(client, case, tape, file):
         expect = {"invalid_layer": "failed", "search_error": "failed", "search_cancel": "cancelled", "asr_changed": "failed", "cancel": "cancelled", "changed": "failed", "corrupt": "failed"}.get(case, "succeeded")
         assert result["status"] == expect, result
         if expect != "succeeded":
+            if result["error"]:
+                tape.failure = re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:PORT", result["error"])
             assert not client.get("/api/items/a").json()["study"]
     if asr and expect != "succeeded":
         assert client.get("/api/asr-correction-jobs/" + result["job_id"] + "/result").status_code == 404
@@ -322,10 +324,12 @@ def test_record_replay(case, tmp_path, rust_client, monkeypatch):
                 assert "Transcript excerpt" in recording[0]["request"]["body"]
                 assert ("cut to fit" in recording[0]["request"]["body"]) == (case == "clipped")
             expected = disk
+            failure = getattr(tape, "failure", None)
             if output := os.getenv("CN_RECORD_DIR"):
                 Path(output, case + ".json.gz").write_bytes(gzip.compress(path.read_bytes(), mtime=0))
         else:
             assert not tape.errors, tape.errors[:1]
             assert not tape.pending, len(tape.pending)
             assert disk == expected
+            assert getattr(tape, "failure", None) == failure
             assert (root / "items/a.json").read_bytes() == (tmp_path / "python/items/a.json").read_bytes()

@@ -245,7 +245,11 @@ fn candidates(raw: Vec<V>, len: usize) -> Vec<V> {
         let p = integer(v.get("priority").unwrap_or(&v["p"]))
             .filter(|x| *x != 0)
             .unwrap_or(5);
-        out.push(json!({"i":i,"f":f,"t":t,"k":field(&v,&["category","k"]),"r":field(&v,&["risk_reason","r"]),"c":if conf==0.{json!(0)}else{json!(conf)},"q":q,"p":p}))
+        out.push(json!({
+            "i":i, "f":f, "t":t,
+            "k":field(&v,&["category","k"]), "r":field(&v,&["risk_reason","r"]),
+            "c":if conf==0.{json!(0)}else{json!(conf)}, "q":q, "p":p
+        }));
     }
     out.sort_by(|a, b| {
         integer(&a["p"])
@@ -276,15 +280,40 @@ fn patches(raw: &[V], lines: &[V], min: f64, search: bool) -> Vec<V> {
         )
     };
     let mut seen = HashSet::new();
-    raw.iter().filter_map(|v|{
- let i=integer(&v["segment_index"])? as usize;let line=lines.get(i)?;
- let from=field(v,&["original_text","from"]);let to=field(v,&["corrected_text","to"]);
- let conf=confidence(&v["confidence"]);
- if from.is_empty()||to.is_empty()||mojibake(to)||!string(&line["text"]).contains(from)||norm(from)==norm(to)||conf<min||!seen.insert((i,from,to)){return None}
- let hash=sha1_smol::Sha1::from(format!("{i}\n{from}\n{to}").as_bytes()).digest().to_string();
- let evidence=string(&v["evidence"]).trim();let reason=string(&v["reason"]);
- Some(json!({"id":format!("asr-{i}-{}",&hash[..10]),"segment_index":i,"start":line["start"],"end":line["end"],"original_text":from,"corrected_text":to,"confidence":conf,"reason":if reason.is_empty(){"模型建议校正此 ASR 片段。"}else{reason.trim()},"evidence":(!evidence.is_empty()).then_some(evidence),"status":"pending","source":if search{"search"}else{"model"}}))
- }).collect()
+    let mut result = Vec::new();
+    for v in raw {
+        let Some(i) = integer(&v["segment_index"]).and_then(|i| usize::try_from(i).ok()) else {
+            continue;
+        };
+        let Some(line) = lines.get(i) else { continue };
+        let from = field(v, &["original_text", "from"]);
+        let to = field(v, &["corrected_text", "to"]);
+        let conf = confidence(&v["confidence"]);
+        if from.is_empty()
+            || to.is_empty()
+            || mojibake(to)
+            || !string(&line["text"]).contains(from)
+            || norm(from) == norm(to)
+            || conf < min
+            || !seen.insert((i, from, to))
+        {
+            continue;
+        }
+        let hash = sha1_smol::Sha1::from(format!("{i}\n{from}\n{to}").as_bytes())
+            .digest()
+            .to_string();
+        let evidence = string(&v["evidence"]).trim();
+        let reason = string(&v["reason"]);
+        result.push(json!({
+            "id":format!("asr-{i}-{}",&hash[..10]),"segment_index":i,
+            "start":line["start"],"end":line["end"],
+            "original_text":from,"corrected_text":to,"confidence":conf,
+            "reason":if reason.is_empty(){"模型建议校正此 ASR 片段。"}else{reason.trim()},
+            "evidence":(!evidence.is_empty()).then_some(evidence),
+            "status":"pending","source":if search{"search"}else{"model"}
+        }));
+    }
+    result
 }
 pub(super) fn scaled(start: u8, end: u8, index: usize, total: usize) -> u8 {
     (start as f64 + (end - start) as f64 * index as f64 / total as f64).round_ties_even() as u8
@@ -319,7 +348,12 @@ impl Run<'_> {
             }
         }
     }
-    async fn suggestions(&self, p: &Provider, lines: &[V], search: bool) -> Result<Vec<V>> {
+    pub(super) async fn suggestions(
+        &self,
+        p: &Provider,
+        lines: &[V],
+        search: bool,
+    ) -> Result<Vec<V>> {
         let context = reference(&self.item, string(&self.req["user_context"]));
         self.progress(6, "candidate", "正在建立资料上下文并检查 ASR 候选项")?;
         let mut raw = vec![];
@@ -467,7 +501,11 @@ impl Run<'_> {
         {
             return Err(conflict("Course inputs changed during ASR correction"));
         }
-        let v=lib.models.validate("AsrCorrectionResult",&json!({"job_id":ctx.id(),"item_id":id,"generated_at":navigator_core::now(),"search_enabled":search,"search_provider":search.then_some(&self.req["search"]["provider"]),"suggestions":suggestions}))?;
+        let v=lib.models.validate("AsrCorrectionResult",&json!({
+            "job_id":ctx.id(), "item_id":id, "generated_at":navigator_core::now(),
+            "search_enabled":search, "search_provider":search.then_some(&self.req["search"]["provider"]),
+            "suggestions":suggestions
+        }))?;
         ctx.publish_result(v)?;
         Ok(V::Null)
     }

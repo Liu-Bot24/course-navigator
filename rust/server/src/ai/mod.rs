@@ -135,7 +135,12 @@ fn usable(s: &V, output: &str, hash: &str) -> bool {
             .any(|k| !string(&s[*k]).trim().is_empty())
 }
 fn empty_study(line: &str) -> V {
-    let mut s = json!({"one_line":line,"time_map":[],"outline":[],"detailed_notes":"","high_fidelity_text":"","translated_transcript":[],"translated_title":null,"context_summary":null,"input_fingerprint":null,"generation_version":null,"output_language":null,"learning_complete":false,"translation_complete":false});
+    let mut s = json!({
+        "one_line":line, "time_map":[], "outline":[], "detailed_notes":"", "high_fidelity_text":"",
+        "translated_transcript":[], "translated_title":null, "context_summary":null,
+        "input_fingerprint":null,"generation_version":null,"output_language":null,
+        "learning_complete":false,"translation_complete":false
+    });
     for k in GUIDE {
         s[k] = json!([])
     }
@@ -261,7 +266,10 @@ async fn execute(
         .as_ref()
         .map(|c| c.token.clone())
         .unwrap_or_else(|| s.stop.child_token());
-    let _lock = tokio::select! {g=s.learning.gate(id).lock_owned()=>g,_=token.cancelled()=>return Err(bad("AI task was cancelled"))};
+    let _lock = tokio::select! {
+        g = s.learning.gate(id).lock_owned() => g,
+        _ = token.cancelled() => return Err(bad("AI task was cancelled")),
+    };
     let item = s.lib.lock().unwrap().get(id)?;
     if item["instance_id"] != expected["instance_id"] {
         return Err(conflict(

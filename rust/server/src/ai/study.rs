@@ -109,7 +109,18 @@ impl Run<'_> {
                 "输出语言、课程内容或缓存版本已变化，请先全部重新生成学习材料。",
             ));
         }
-        self.progress(1, "preparing", "正在准备字幕与课程信息")?;
+        let label = match section {
+            "guide" => "导览",
+            "outline" => "大纲",
+            "detailed" => "解读",
+            "high" => "详解",
+            _ => "学习地图",
+        };
+        if single {
+            self.progress(1, "preparing", &format!("正在准备重新生成{label}"))?
+        } else {
+            self.progress(1, "preparing", "正在准备字幕与课程信息")?
+        }
         if self.lines().is_empty() {
             return Err(bad("这门课还没有字幕，请先获取字幕再生成学习材料。"));
         }
@@ -166,6 +177,7 @@ impl Run<'_> {
                     s["outline"] = self.outline(&global, &prompt, &blocks).await?
                 }
                 _ => {
+                    self.progress(20, section, &format!("正在重新生成{label}"))?;
                     let mode = if !ranges.is_empty()
                         && (section == "detailed"
                             || !string(&old["detailed_notes"]).trim().is_empty())
@@ -200,6 +212,7 @@ impl Run<'_> {
                     s[key] = json!(notes(&blocks, key));
                 }
             }
+            self.progress(95, "complete", &format!("{label}已重新生成"))?;
             return Ok(self.stamp(s, true));
         }
         let translation = self.provider(&["translation"]).unwrap_or(context);
@@ -248,7 +261,17 @@ impl Run<'_> {
             .blocks(&learning, &prompt, &translated, &ranges, "all", true)
             .await?;
         self.progress(90, "outline", "正在生成课程大纲")?;
-        s["time_map"]=V::Array(blocks.iter().map(|b|json!({"start":b["start"],"end":b["end"],"title":b["title"],"summary":b["summary"],"priority":b["priority"]})).collect());
+        s["time_map"] = V::Array(
+            blocks
+                .iter()
+                .map(|b| {
+                    json!({
+                        "start":b["start"],"end":b["end"],"title":b["title"],
+                        "summary":b["summary"],"priority":b["priority"]
+                    })
+                })
+                .collect(),
+        );
         for k in ["detailed_notes", "high_fidelity_text"] {
             s[k] = json!(notes(&blocks, k))
         }

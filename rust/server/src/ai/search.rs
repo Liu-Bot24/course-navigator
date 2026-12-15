@@ -111,7 +111,11 @@ fn cards(raw: &V) -> Vec<V> {
                 .take(12)
                 .collect::<Vec<_>>()
         };
-        out.push(json!({"topic":cut(topic,120),"summary":cut(summary,700),"aliases":short("aliases",80),"key_facts":short("key_facts",180),"source_queries":short("source_queries",80),"confidence":confidence(&v["confidence"])}));
+        out.push(json!({
+            "topic":cut(topic,120),"summary":cut(summary,700),
+            "aliases":short("aliases",80),"key_facts":short("key_facts",180),
+            "source_queries":short("source_queries",80),"confidence":confidence(&v["confidence"])
+        }));
     }
     out.sort_by(|a, b| {
         num(&b["confidence"])
@@ -178,7 +182,19 @@ impl Run<'_> {
             } else {
                 &payload["results"]
             };
-            let facts=rows(data).iter().take(10).filter(|v|v.is_object()).take(3).map(|v|json!({"title":string(&v["title"]).trim(),"snippet":cut(field(v,&["content","snippet","description"]),360),"url":field(v,&["url","link"])})).collect::<Vec<_>>();
+            let facts = rows(data)
+                .iter()
+                .take(10)
+                .filter(|v| v.is_object())
+                .take(3)
+                .map(|v| {
+                    json!({
+                        "title":string(&v["title"]).trim(),
+                        "snippet":cut(field(v,&["content","snippet","description"]),360),
+                        "url":field(v,&["url","link"])
+                    })
+                })
+                .collect::<Vec<_>>();
             if !facts.is_empty() {
                 evidence.push(json!({"query":plan.query,"candidate_count":plan.count,"candidate_examples":plan.examples,"facts":facts}))
             }

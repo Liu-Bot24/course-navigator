@@ -313,14 +313,21 @@ async fn learning_workers_keep_in_flight_successes() {
 }
 #[tokio::test]
 async fn cancel_pending_model_and_search() {
-    for search in [false, true] {
+    for (search, body) in [(false, false), (false, true), (true, false), (true, true)] {
         let notify = Arc::new(tokio::sync::Notify::new());
         let arrived = notify.clone();
         let handler = move || {
             let arrived = arrived.clone();
             async move {
+                if body {
+                    let slow = stream::once(async move {
+                        arrived.notify_one();
+                        std::future::pending::<std::io::Result<Bytes>>().await
+                    });
+                    return axum::body::Body::from_stream(slow);
+                }
                 arrived.notify_one();
-                std::future::pending::<String>().await
+                std::future::pending::<axum::body::Body>().await
             }
         };
         let (base, h) = local(Router::new().fallback(handler)).await;
@@ -363,4 +370,130 @@ fn provenance() {
     assert!(usable(&s, "en", "a"));
     assert!(!usable(&s, "en", "b"));
     assert!(!usable(&s, "ja", "a"))
+}
+
+#[tokio::test]
+async fn asr_review_uses_background_and_conservative_patch_filters() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let log = requests.clone();
+    let handler = move |Json(v): Json<V>| async move {
+        let sys = string(&v["messages"][0]["content"]);
+        let user = string(&v["messages"][1]["content"]);
+        log.lock().unwrap().push(user.to_owned());
+        if v["query"].is_string() {
+            assert_eq!(v["limit"], 2);
+            return Json(json!({"data":[{"title":"local","content":"source fact","url":"site"}]}));
+        }
+        if sys.starts_with("You are an ASR candidate") {
+            assert!(user.contains("abbreviation"));
+            return Json(json!({"choices":[{"message":{"content":"{oops"}}]}));
+        }
+        if sys.starts_with("You repair") {
+            assert!(user.contains("\"candidates\""));
+            return reply_json(
+                json!({"c":[{"i":0,"f":"One","t":"Won","q":["Ａ-B","a b"],"p":1},{"i":0,"f":"ONE","t":"won"}]}),
+            );
+        }
+        if sys.starts_with("You synthesize") {
+            assert!(user.contains("source fact"));
+            return reply_json(
+                json!({"background":[{"topic":"Spelling","summary":"verified card","confidence":88}]}),
+            );
+        }
+        assert!(sys.starts_with("You are an ASR correction"));
+        assert!(user.contains("verified card"));
+        assert!(!user.contains("source fact"));
+        reply_json(json!({"patches":[
+        {"segment_index":0,"from":"One","to":"Won","confidence":0.88},
+        {"segment_index":0,"from":"One","to":"won't","confidence":0.79},
+        {"segment_index":0,"from":"One","to":"ONE.","confidence":0.99},
+        {"segment_index":0,"from":"One","to":"�","confidence":0.99}
+        ]}))
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let mut r = task(&s, &base);
+    r.req["min_confidence"] = json!(80);
+    r.req["search"] = json!({"provider":"firecrawl","base_url":base,"result_limit":2});
+    let p = r.provider(&["learning"]).unwrap();
+    let output = r.suggestions(&p, r.lines(), true).await.unwrap();
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0]["corrected_text"], "Won");
+    assert_eq!(output[0]["source"], "search");
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    r.token.cancel();
+    assert!(r.suggestions(&p, r.lines(), false).await.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    h.abort()
+}
+
+#[tokio::test]
+async fn missing_and_echo_repair_require_positive_evidence() {
+    for repair in [true, false] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let handler = move |Json(v): Json<V>| async move {
+            let sys = string(&v["messages"][0]["content"]);
+            let response = if sys.starts_with("Create") {
+                json!({"summary":"Course"})
+            } else if sys.starts_with("Translate the") {
+                json!({"translated_title":"小课"})
+            } else if sys.starts_with("Verify") {
+                json!({"already_target_language":[false]})
+            } else {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                json!({"translated_transcript":[{"start":0,"end":60,"text":if n>0&&repair{"第一行"}else{"One line."}}]})
+            };
+            reply_json(response)
+        };
+        let (base, h) = local(Router::new().fallback(handler)).await;
+        let d = tempfile::tempdir().unwrap();
+        let s = service(&d);
+        let r = task(&s, &base);
+        let result = r.translation().await;
+        if repair {
+            assert_eq!(
+                result.unwrap()["translated_transcript"][0]["text"],
+                "第一行"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 2)
+        } else {
+            assert!(string(&result.unwrap_err().1).contains("1 条漏翻"));
+            assert_eq!(calls.load(Ordering::SeqCst), 3)
+        }
+        h.abort()
+    }
+}
+
+#[tokio::test]
+async fn legacy_section_never_replaces_empty_layers() {
+    let handler = |Json(v): Json<V>| async move {
+        let sys = string(&v["messages"][0]["content"]);
+        if sys.starts_with("Output") {
+            reply_json(json!({"one_line":"New guide"}))
+        } else {
+            reply_json(json!({"detailed_notes":"  ","high_fidelity_text":["not text"]}))
+        }
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let mut r = task(&s, &base);
+    let mut old = empty_study("Old guide");
+    old["context_summary"] = json!("original");
+    old["detailed_notes"] = json!("Earlier notes");
+    old["high_fidelity_text"] = json!("Earlier detail");
+    old["time_map"] =
+        json!([{"start":0.,"end":60.,"title":"old","summary":"old","priority":"focus"}]);
+    Arc::make_mut(&mut r.item)["study"] = old.clone();
+    r.req["section"] = json!("guide");
+    assert_eq!(r.study().await.unwrap()["one_line"], "New guide");
+    for section in ["detailed", "high"] {
+        r.req["section"] = json!(section);
+        let e = r.study().await.unwrap_err();
+        assert!(string(&e.1).contains("empty or not text"));
+        assert_eq!(r.item["study"], old)
+    }
+    h.abort()
 }

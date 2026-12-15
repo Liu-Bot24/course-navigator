@@ -50,7 +50,11 @@ fn structure(v: &V) -> String {
             .collect::<Vec<_>>()
     };
     dumps(
-        &json!({"title":string(&v["title"]).trim(),"summary":string(&v["summary"]).trim(),"priority":string(&v["priority"]).trim(),"key_points":list(&v["key_points"]),"terms":strings("terms"),"open_questions":strings("open_questions")}),
+        &json!({
+            "title":string(&v["title"]).trim(), "summary":string(&v["summary"]).trim(),
+            "priority":string(&v["priority"]).trim(), "key_points":list(&v["key_points"]),
+            "terms":strings("terms"), "open_questions":strings("open_questions")
+        }),
         false,
     )
 }
@@ -487,6 +491,17 @@ mod tests {
         assert_eq!(v[0]["children"][0]["children"][0]["summary"], "s");
         v[0]["end"] = json!(1.);
         assert_eq!(calibrate(&v[0], &[b])["end"], 10.);
+        for (text, lang, repair) in [
+            ("AI Prompting Evolution", "zh-CN", true),
+            ("RAG", "zh-CN", true),
+            ("使用 RAG 做检索", "zh-CN", false),
+            ("プロンプトの改善", "ja", false),
+            ("Prompt iteration", "ja", true),
+            ("提示词迭代", "en", true),
+            ("Prompt iteration with RAG", "en", false),
+        ] {
+            assert_eq!(repair_field(text, lang), repair)
+        }
         assert!(repair_field("RAG", "ja"));
         assert!(!repair_field("RAG 中", "zh-CN"));
         assert!(repair_field("かな", "en"));
