@@ -2130,6 +2130,13 @@ export function App() {
   }
 
   async function runExtractJob(sourceUrl: string, nextSourceMode?: SourceMode) {
+    function progressText(status: StudyJobStatus) {
+      // The ASR message reports the download or transcription percentage.
+      // The progress bar still represents the whole extraction job.
+      return status.phase === "asr" && status.message.endsWith("%")
+        ? status.message
+        : `${status.message} ${status.progress}%`;
+    }
     setActiveJobKind("extract");
     setBusy(`${copy.extracting} 0%`);
     const firstStatus = await startExtractJob({
@@ -2140,7 +2147,7 @@ export function App() {
       subtitle_source: requestTranscriptSource(subtitleSource),
     });
     setJobStatus(firstStatus);
-    setBusy(`${firstStatus.message} ${firstStatus.progress}%`);
+    setBusy(progressText(firstStatus));
     let current = firstStatus;
     while (current.status === "queued" || current.status === "running" || current.status === "cancelling") {
       await delay(1000);
@@ -2148,7 +2155,7 @@ export function App() {
       current = await getStudyJob(firstStatus.job_id);
       if (!appMountedRef.current) return;
       setJobStatus(current);
-      setBusy(`${current.message} ${current.progress}%`);
+      setBusy(progressText(current));
     }
     if (current.status === "failed") {
       throw new Error(current.error ?? current.message);

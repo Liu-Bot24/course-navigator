@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -15,6 +14,7 @@ from threading import Event, Thread
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from .whisper_model import ModelError, ensure_model
 from .models import DownloadRequest, ExtractRequest, TranscriptSegment, VideoMetadata
 from .processes import popen_hidden, resolve_tool, run_hidden, terminate_process_tree
 from .subtitles import parse_subtitle_text
@@ -299,7 +299,7 @@ class YtDlpRunner:
                 *self.command_prefix(),
                 "--extract-audio",
                 "--audio-format",
-                "wav",
+                "best",
                 "--output",
                 audio_template,
                 *build_runtime_args(),
@@ -346,12 +346,11 @@ class YtDlpRunner:
             raise YtDlpCancelled("ASR was cancelled")
         if progress:
             progress(3, "正在准备本地视频 ASR 音频")
-        audio_file = _extract_audio_file(video_path, target_dir, item_id, should_cancel=should_cancel)
-        if _should_cancel(should_cancel):
-            raise YtDlpCancelled("ASR was cancelled")
-        if progress:
-            progress(32, "音频已抽取，正在启动本地 ASR")
-        return _run_whisper_asr(audio_file, target_dir, language, progress, should_cancel=should_cancel)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if os.getenv("COURSE_NAVIGATOR_WHISPER_BINARY", "").strip():
+            # Explicit compatibility mode keeps the old CLI's WAV input.
+            video_path = _extract_audio_file(video_path, target_dir, item_id, should_cancel=should_cancel)
+        return _run_whisper_asr(video_path, target_dir, language, progress, should_cancel=should_cancel)
 
     def probe_local_video_duration(self, path: Path) -> float | None:
         duration = _media_duration(path)
@@ -1041,7 +1040,7 @@ def _find_newest_audio(target_dir: Path, item_id: str) -> Path | None:
     candidates = [
         path
         for path in target_dir.glob(f"{item_id}.*")
-        if path.is_file() and path.suffix.lower() in {".wav", ".m4a", ".mp3", ".aac", ".opus", ".webm"}
+        if path.is_file() and path.suffix.lower() in {".wav", ".m4a", ".mp3", ".aac", ".opus", ".webm", ".ogg", ".flac", ".mka", ".mp4", ".mkv", ".weba"}
     ]
     if not candidates:
         return None
@@ -1104,9 +1103,21 @@ def _run_whisper_asr(
     progress: Callable[[int, str], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> list[TranscriptSegment]:
+    if _should_cancel(should_cancel):
+        raise YtDlpCancelled("ASR was cancelled")
+    if not os.getenv("COURSE_NAVIGATOR_WHISPER_BINARY", "").strip():
+        worker = resolve_tool("asr-worker")
+        if worker:
+            return _worker_asr(worker, audio_file, target_dir, language, progress, should_cancel)
+
     resolved_whisper = _resolve_whisper_binary()
+    if not resolved_whisper and not os.getenv("COURSE_NAVIGATOR_WHISPER_BINARY", "").strip():
+        local_bin = Path(__file__).resolve().parents[2] / "rust" / "target" / "bin"
+        worker = local_bin / ("asr-worker.exe" if sys.platform == "win32" else "asr-worker")
+        if worker.is_file():
+            return _worker_asr(worker, audio_file, target_dir, language, progress, should_cancel)
     if not resolved_whisper:
-        raise YtDlpError("Local ASR requires openai-whisper, but the whisper command was not found")
+        raise YtDlpError("未找到本地 ASR 程序，请检查 asr-worker 或 COURSE_NAVIGATOR_WHISPER_BINARY")
     if _should_cancel(should_cancel):
         raise YtDlpCancelled("ASR was cancelled")
 
@@ -1126,7 +1137,6 @@ def _run_whisper_asr(
         progress(40, "本地 ASR 正在转写音频")
     asr_process = popen_hidden(asr_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     stop_monitor = _start_cancellation_monitor(asr_process, should_cancel)
-    started_at = time.monotonic()
     stdout = ""
     stderr = ""
     try:
@@ -1137,15 +1147,7 @@ def _run_whisper_asr(
                 stdout, stderr = asr_process.communicate(timeout=2)
                 break
             except subprocess.TimeoutExpired:
-                try:
-                    if _should_cancel(should_cancel):
-                        raise YtDlpCancelled("ASR was cancelled")
-                    if progress:
-                        elapsed = time.monotonic() - started_at
-                        progress(min(88, 40 + int(elapsed * 1.8)), f"本地 ASR 正在转写音频，已用时 {int(elapsed)}s")
-                except BaseException:
-                    _terminate_process(asr_process)
-                    raise
+                continue
     except BaseException:
         _terminate_process(asr_process)
         raise
@@ -1168,6 +1170,86 @@ def _run_whisper_asr(
     ))
 
 
+def _select_worker(worker: Path) -> Path:
+    optimized = worker.with_name("asr-worker-avx2.exe")
+    if sys.platform == "win32" and optimized.is_file():
+        result = run_hidden([str(worker), "--cpu"], capture_output=True, text=True, timeout=5)
+        if result.returncode == 0 and result.stdout.strip() == "avx2":
+            return optimized
+    return worker
+
+
+def _worker_asr(
+    worker: Path, source: Path, target: Path, language: str,
+    progress: Callable[[int, str], None] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> list[TranscriptSegment]:
+    def check() -> None:
+        if _should_cancel(should_cancel):
+            raise YtDlpCancelled("ASR was cancelled")
+
+    def report(value: int, message: str) -> None:
+        if progress:
+            progress(value, message)
+
+    ffmpeg = resolve_tool("ffmpeg")
+    if not ffmpeg:
+        raise YtDlpError("本地 ASR 需要 ffmpeg")
+    try:
+        worker = _select_worker(worker)
+        model = ensure_model(report, check)
+        check()
+        report(55, "本地 ASR 正在解码音频")
+        decode = [str(ffmpeg), "-nostdin", "-loglevel", "error", "-i", str(source.resolve()),
+                  "-vn", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"]
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target) as tmp, tempfile.TemporaryFile() as errors:
+            subtitle = Path(tmp) / "transcript.vtt"
+            command = [str(worker), str(model), _whisper_language(language or "auto"), str(subtitle)]
+            _transcribe_pipe(decode, command, errors, report, check, should_cancel)
+            check()
+            if not subtitle.is_file():
+                raise YtDlpError("本地 ASR 没有生成字幕文件")
+            report(92, "本地 ASR 已生成字幕，正在整理文本")
+            segments = _simplify_chinese_segments(parse_subtitle_text(subtitle.read_text(encoding="utf-8"), "vtt"))
+            check()
+            subtitle.replace(target / "transcript.vtt")
+            return segments
+    except (OSError, subprocess.SubprocessError, ModelError, ValueError, KeyError) as exc:
+        check()
+        raise YtDlpError(str(exc)) from exc
+
+
+def _transcribe_pipe(decode, command, errors, report, check, should_cancel) -> None:
+    decoder = popen_hidden(decode, stdout=subprocess.PIPE, stderr=errors)
+    try:
+        process = popen_hidden(command, stdin=decoder.stdout, stdout=subprocess.PIPE,
+                               stderr=errors, text=True, encoding="utf-8")
+        try:
+            # Only the worker owns the read end. Its death must unblock ffmpeg.
+            decoder.stdout.close()
+            stop = _start_cancellation_monitor(process, should_cancel)
+            try:
+                with process.stdout as lines:
+                    for line in lines:
+                        check()
+                        percent = max(0, min(100, int(json.loads(line)["progress"])))
+                        report(56 + percent * 35 // 100, f"本地 ASR 正在转写音频 {percent}%")
+                status = process.wait()
+                check()
+            finally:
+                if stop is not None:
+                    stop.set()
+        finally:
+            _terminate_process(process)
+        if status != 0 or decoder.wait(timeout=5) != 0:
+            errors.seek(0)
+            raise YtDlpError(errors.read(2048).decode(errors="replace").strip() or "本地 ASR 转写失败")
+    finally:
+        decoder.stdout.close()
+        _terminate_process(decoder)
+
+
 def _resolve_whisper_binary() -> Path | None:
     configured = os.getenv("COURSE_NAVIGATOR_WHISPER_BINARY", "").strip()
     if configured:
@@ -1177,6 +1259,7 @@ def _resolve_whisper_binary() -> Path | None:
         resolved_configured = shutil.which(configured)
         if resolved_configured:
             return Path(resolved_configured)
+        return None
 
     resolved = shutil.which("whisper")
     if resolved:

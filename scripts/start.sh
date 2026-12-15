@@ -53,6 +53,9 @@ need_command npm
 need_command uv
 need_command curl
 warn_command ffmpeg
+if [[ -d "$ROOT_DIR/rust/target/bin" ]]; then
+  export PATH="$ROOT_DIR/rust/target/bin:$PATH"
+fi
 
 if [[ ! -f .env && -f .env.example ]]; then
   cp .env.example .env

@@ -97,6 +97,8 @@ npm start
 
 启动命令会安装依赖、按需创建本地设置文件，并启动 API 与网页应用。缺少 `ffmpeg` 时会提示警告但继续运行。
 
+从源码运行本地 ASR 时，先安装 Rust、CMake、libclang 和 C++ 编译工具，再运行一次 `node scripts/build-asr-worker.mjs`。桌面安装包已包含转写程序。
+
 打开：
 
 ```text
@@ -231,6 +233,8 @@ Course Navigator 支持三种提取模式：
 | 本地 ASR | 在本机用语音识别生成带时间戳字幕 |
 | 在线 ASR | 使用已配置的在线语音识别服务生成带时间戳字幕 |
 | 本地上传 | 上传已有 TXT、MD、SRT、VTT 等字幕文本文件 |
+
+首次使用本地 ASR（包括自动回退）会从 Hugging Face 下载约 148 MB 的多语言模型，保存在用户数据目录。下载时可以停止字幕提取，下次使用时会续传。下载完成后可离线转写本地视频，音频留在本机。需要换下载地址时，把 `COURSE_NAVIGATOR_WHISPER_MODEL_URL` 设为同一份 `ggml-base.bin` 的直链。已有旧版 Whisper 的用户仍可用 `COURSE_NAVIGATOR_WHISPER_BINARY` 指定命令行程序。
 
 提示：哔哩哔哩等平台读取平台原字幕时可能需要登录状态。如果原字幕获取失败或一直没有结果，请先在 Chrome、Safari、Firefox 等浏览器中登录对应网站，再回到 Course Navigator，把视频访问模式切到 `浏览器登录状态`；必要时也可以改用 `Cookies 文件`。
 

@@ -95,6 +95,8 @@ cd course-navigator
 npm start
 ```
 
+To use local ASR from source, install Rust, CMake, libclang and a C++ toolchain, then run `node scripts/build-asr-worker.mjs` once. Desktop installers include the worker.
+
 The start command installs dependencies, creates local settings when needed, and starts both the API and web app. If `ffmpeg` is missing, startup shows a warning and continues.
 
 Open:
@@ -231,6 +233,8 @@ Supported sites, subtitle languages, and automatic captions depend on `yt-dlp` a
 | Local ASR | Generate timestamped subtitles on your machine |
 | Online ASR | Generate timestamped subtitles with a configured online speech-to-text service |
 | Local upload | Upload an existing TXT, MD, SRT, VTT, or similar subtitle text file |
+
+The first local ASR job, including automatic fallback, downloads a multilingual model (about 148 MB) from Hugging Face to your user data directory. Stop subtitle extraction to pause the download. The next job resumes it. Once downloaded, local videos can be transcribed offline and audio stays on your computer. To use a mirror, set `COURSE_NAVIGATOR_WHISPER_MODEL_URL` to a direct link to the same `ggml-base.bin`. To use an existing Whisper CLI, set `COURSE_NAVIGATOR_WHISPER_BINARY` to its executable.
 
 Tip: platforms such as Bilibili may require a logged-in session before platform subtitles can be read. If source subtitles fail to load or keep waiting, sign in to the site in Chrome, Safari, Firefox, or another supported browser first, then return to Course Navigator and set video access to `Browser login`; use `Cookies file` if needed.
 

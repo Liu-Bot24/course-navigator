@@ -1004,7 +1004,8 @@ describe("App language defaults", () => {
     expect(extractCourse).not.toHaveBeenCalled();
   });
 
-  it("shows a cancel action only after subtitle extraction reaches ASR work", async () => {
+  it.each(["正在本地 ASR 转写音频", "正在下载本地 ASR 模型 37%"])(
+    "shows progress and allows cancellation during ASR work (%s)", async (message) => {
     const localItem = {
       id: "local-video",
       source_url: "local-video://local-video",
@@ -1023,7 +1024,7 @@ describe("App language defaults", () => {
       status: "running",
       progress: 55,
       phase: "asr",
-      message: "正在本地 ASR 转写音频",
+      message,
       error: null,
     });
     vi.mocked(cancelJob).mockResolvedValueOnce({
@@ -1053,6 +1054,7 @@ describe("App language defaults", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "字幕来源" }), { target: { value: "asr" } });
     fireEvent.click(screen.getByRole("button", { name: "获取字幕" }));
 
+    expect(await screen.findByText(message.endsWith("%") ? message : message + " 55%")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "停止字幕提取" }));
     await waitFor(() => expect(cancelJob).toHaveBeenCalledWith("extract-asr-job"));
     await waitFor(() => expect(getStudyJob).toHaveBeenCalledWith("extract-asr-job"), { timeout: 3500 });
