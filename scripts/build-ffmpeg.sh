@@ -19,7 +19,21 @@ flags=(
 )
 case "$(uname -s)" in
   Darwin)
-    lame="$(brew --prefix lame)"
+    export MACOSX_DEPLOYMENT_TARGET=11.0
+    min_flag="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+    lame="$PWD/lame"
+    # LAME 3.100 predates Apple Silicon. Its config.sub understands aarch64.
+    cpu="$(uname -m)"
+    if [[ "$cpu" == arm64 ]]; then cpu=aarch64; fi
+    (
+      cd lame-3.100
+      CC=clang CFLAGS="-O2 -fPIC $min_flag" LDFLAGS="$min_flag" \
+        ./configure --build="$cpu-apple-darwin$(uname -r)" --prefix="$lame" \
+          --disable-shared --enable-static --with-pic --disable-frontend --disable-decoder
+      make -j"${COURSE_NAVIGATOR_BUILD_JOBS:-10}"
+      make install
+    )
+    test -s "$lame/lib/libmp3lame.a"
     sdk="$(xcrun --show-sdk-path)"
     # Use the SDK library, never a Homebrew libxml2 with unbundled dependencies.
     export PKG_CONFIG_LIBDIR="$PWD"
@@ -30,7 +44,8 @@ case "$(uname -s)" in
     printf '%s\n' 'Name: libXML' "Version: $xml_version" 'Description: macOS SDK' 'Libs: -lxml2' > libxml-2.0.pc
     if [[ "$(uname -m)" == x86_64 ]]; then flags+=(--disable-x86asm); fi
     flags+=(--enable-securetransport --prefix="$PWD/stage" --install-name-dir=@loader_path
-      "--extra-cflags=-I$lame/include -I$sdk/usr/include/libxml2" "--extra-ldflags=-L$lame/lib")
+      "--extra-cflags=$min_flag -I$lame/include -I$sdk/usr/include/libxml2"
+      "--extra-ldflags=$min_flag -L$lame/lib")
     ;;
   MINGW*|MSYS*)
     export PATH="$PWD/pack/usr/bin:$PWD/pack/ucrt64/bin:$PWD/llvm-mingw-20261202-ucrt-x86_64/bin:/usr/bin"
@@ -53,23 +68,11 @@ if [[ "$(uname -s)" == Darwin ]]; then
   for lib in ../stage/lib/*.[0-9]*.dylib; do
     if [[ "${lib##*/}" =~ ^[a-z0-9]+\.[0-9]+\.dylib$ ]]; then cp -L "$lib" dist/; fi
   done
-  codec=(dist/libavcodec.*.dylib)
-  old="$(otool -L "${codec[0]}" | awk '/libmp3lame.*dylib/ {print $1}')"
-  test -n "$old"
-  cp -L "$lame/lib/libmp3lame.dylib" dist/libmp3lame.dylib
   chmod u+w dist/*
-  install_name_tool -id @loader_path/libmp3lame.dylib dist/libmp3lame.dylib
-  install_name_tool -change "$old" @loader_path/libmp3lame.dylib "${codec[0]}"
-  # Homebrew LAME 4 can link to mpg123, unlike earlier self-contained bottles.
-  mpg="$(otool -L dist/libmp3lame.dylib | awk '/libmpg123.*dylib/ {print $1}')"
-  if [[ -n "$mpg" ]]; then
-    cp -L "$(brew --prefix mpg123)/lib/libmpg123.dylib" dist/libmpg123.dylib
-    chmod u+w dist/libmpg123.dylib
-    install_name_tool -id @loader_path/libmpg123.dylib dist/libmpg123.dylib
-    install_name_tool -change "$mpg" @loader_path/libmpg123.dylib dist/libmp3lame.dylib
-  fi
   for file in dist/*; do
-    if otool -L "$file" | awk 'NR > 1 {print $1}' | grep -Ev '^(/System/|/usr/lib/|@loader_path/)'; then
+    links="$(otool -L "$file")"
+    # The only non-system dependencies should be the other FFmpeg libraries.
+    if awk 'NR > 1 {print $1}' <<< "$links" | grep -Ev '^(/System/|/usr/lib/|@loader_path/lib(av|sw))'; then
       echo "Unbundled dependency in $file" >&2
       exit 1
     fi
