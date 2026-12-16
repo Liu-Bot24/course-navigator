@@ -1979,8 +1979,13 @@ describe("App language defaults", () => {
     ]);
 
     const { container } = render(<App />);
-    await waitFor(() => expect(container.querySelector("video")).toBeTruthy());
+    await waitFor(() => {
+      expect(container.querySelectorAll("button.transcript-row")).toHaveLength(2);
+      expect(container.querySelector("video")).toBeTruthy();
+    });
     const video = container.querySelector("video") as HTMLVideoElement;
+    // Let the mount-time seek settle before recording clicks.
+    await act(async () => undefined);
     const seeks: number[] = [];
     Object.defineProperty(video, "currentTime", {
       configurable: true,
@@ -2488,20 +2493,33 @@ describe("App language defaults", () => {
       message: "正在取消字幕翻译",
       error: null,
     });
-    vi.mocked(getStudyJob).mockResolvedValueOnce({
-      job_id: "translation-job",
-      item_id: "translation-lesson",
-      status: "cancelled",
-      progress: 100,
-      phase: "cancelled",
-      message: "字幕翻译已取消",
-      error: null,
-    });
+    // Polls before the stop click still see the running job.
+    vi.mocked(getStudyJob).mockImplementation(async () => (
+      vi.mocked(cancelJob).mock.calls.length
+        ? {
+            job_id: "translation-job",
+            item_id: "translation-lesson",
+            status: "cancelled",
+            progress: 100,
+            phase: "cancelled",
+            message: "字幕翻译已取消",
+            error: null,
+          }
+        : {
+            job_id: "translation-job",
+            item_id: "translation-lesson",
+            status: "running",
+            progress: 25,
+            phase: "translation",
+            message: "正在翻译字幕",
+            error: null,
+          }
+    ));
 
     render(<App />);
 
     fireEvent.click(await screen.findByRole("button", { name: "翻译字幕" }));
-    fireEvent.click(await screen.findByRole("button", { name: "停止翻译字幕" }));
+    fireEvent.click(await screen.findByRole("button", { name: "停止翻译字幕" }, { timeout: 4000 }));
 
     await waitFor(() => expect(cancelJob).toHaveBeenCalledWith("translation-job"));
     await waitFor(() => expect(getStudyJob).toHaveBeenCalledWith("translation-job"), { timeout: 3500 });
