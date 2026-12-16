@@ -89,7 +89,10 @@ fn bundled_tool_paths() -> Vec<PathBuf> {
 }
 
 pub async fn change_extractor(rollback: bool) -> Result<String, String> {
-    navigator_server::extractor::change_version(&extractor_dir(), rollback)
+    let config = crate::config::load_config();
+    let text = crate::project_env::read_text(&config)?;
+    let environment = navigator_core::settings::Environment::from_text(&text);
+    navigator_server::extractor::change_version(&extractor_dir(), rollback, &environment)
         .await
         .map_err(|e| e.1.as_str().unwrap_or("视频提取器更新失败").into())
 }
@@ -941,7 +944,7 @@ mod tests {
         fs::write(&item, record.to_string()).unwrap();
         fs::create_dir_all(root.join("library/downloads")).unwrap();
         fs::write(root.join("library/downloads/bad.mp4"), b"video").unwrap();
-        bad.probe = Some(|_| panic!("fixture"));
+        bad.probe = Some(|_, _| panic!("fixture"));
         let err = start(&state, &c, bad, None, &|_| {}).unwrap_err();
         assert!(err.contains("panic"));
         assert!(!state.has_live_service());

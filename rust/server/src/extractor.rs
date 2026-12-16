@@ -246,9 +246,13 @@ fn unpack(dir: &Path, bytes: &[u8], windows: bool) -> Result<()> {
     }
     Ok(())
 }
-async fn download(url: String, limit: usize) -> Result<Vec<u8>> {
+async fn download(
+    environment: &navigator_core::settings::Environment,
+    url: String,
+    limit: usize,
+) -> Result<Vec<u8>> {
     let fail = |_| bad("视频提取器下载失败");
-    let mut r = reqwest::Client::builder()
+    let mut r = crate::network::client(environment)?
         .user_agent("Course-Navigator-Launcher")
         .https_only(true)
         .timeout(std::time::Duration::from_secs(60))
@@ -269,8 +273,12 @@ async fn download(url: String, limit: usize) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-async fn version(binary: PathBuf) -> Result<String> {
+async fn version(
+    environment: &navigator_core::settings::Environment,
+    binary: PathBuf,
+) -> Result<String> {
     let out = crate::processes::run(
+        environment,
         &binary,
         &["--ignore-config", "--version"],
         &Default::default(),
@@ -283,8 +291,19 @@ async fn version(binary: PathBuf) -> Result<String> {
     }
     Ok(out.stdout)
 }
-pub async fn change_version(root: &Path, rollback: bool) -> Result<String> {
-    change(root, rollback, cfg!(windows), download, version).await
+pub async fn change_version(
+    root: &Path,
+    rollback: bool,
+    environment: &navigator_core::settings::Environment,
+) -> Result<String> {
+    change(
+        root,
+        rollback,
+        cfg!(windows),
+        |url, limit| download(environment, url, limit),
+        |binary| version(environment, binary),
+    )
+    .await
 }
 async fn change<D, F, C, G>(
     root: &Path,

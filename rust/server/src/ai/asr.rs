@@ -18,7 +18,7 @@ pub(super) fn prepare(s: &Service, item: &V, req: &mut V) -> Result<()> {
         string(&req["model_id"])
     }
     .trim();
-    if Provider::find(&models, id, &s.stop).is_none() {
+    if Provider::find(&models, id, &s.stop, &s.environment()).is_none() {
         return Err(bad("请先为 ASR 校正配置可用模型"));
     }
     req["model_id"] = json!(id);
@@ -478,8 +478,13 @@ impl Run<'_> {
                 "Course inputs changed while ASR correction waited in the queue",
             ));
         }
-        let p = Provider::find(&self.model, string(&self.req["model_id"]), &self.token)
-            .ok_or_else(|| bad("请先为 ASR 校正配置可用模型"))?;
+        let p = Provider::find(
+            &self.model,
+            string(&self.req["model_id"]),
+            &self.token,
+            &self.service.environment(),
+        )
+        .ok_or_else(|| bad("请先为 ASR 校正配置可用模型"))?;
         let search = self.req["search"]["enabled"] == true;
         let generate = || self.suggestions(&p, rows(&self.req["transcript"]), search);
         #[cfg(not(feature = "test-runner"))]

@@ -148,7 +148,19 @@ def test_sequence(tmp_path, rust_client, monkeypatch):
         assert not (root / "subtitles/cache.MP3").exists()
     def env(root):
         return sorted((root / ".env").read_text(encoding="utf8").replace(str(root).replace("\\", "\\\\"), "$ROOT").splitlines())
-    assert env(left) == env(right)
+    # The Python writer rewrites every managed default. The Rust writer
+    # persists the requested edits and their model compatibility keys.
+    prefix = "COURSE_NAVIGATOR_"
+    changed = {
+        "ASR_SEARCH_ENABLED", "ASR_SEARCH_PROVIDER", "ASR_MIN_CONFIDENCE",
+        "ONLINE_ASR_PROVIDER", "CUSTOM_ASR_MODEL", "CUSTOM_ASR_BASE_URL",
+        "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "MODEL_PROFILES",
+        "GLOBAL_MODEL_ID", "TRANSLATION_MODEL_ID", "LEARNING_MODEL_ID", "ASR_MODEL_ID",
+        "TASK_PARAMETERS", "ASR_CACHE_AUTO_CLEANUP_ENABLED",
+    }
+    expected = {prefix + key for key in changed} | {"# unmanaged", "OTHER"}
+    assert env(right) == [line for line in env(left) if line.split("=", 1)[0] in expected]
+    assert {line.split("=", 1)[0] for line in env(right)} == expected
     responses = [c.post("/api/import", json={"items": [course("b")], "message": " okay "}).json() for c in clients]
     ids = [v["items"][0].pop("instance_id") for v in responses]
     assert len(set(ids + ["b" * 32])) == 3

@@ -36,7 +36,9 @@ pub fn update_env_text_with_values(
 }
 
 mod dotenv;
-pub use dotenv::parse_env_text;
+pub use dotenv::{
+    parse_env_pairs, parse_env_pairs_with_environment, parse_env_text, update_bindings,
+};
 
 pub fn quote_env_value(value: &str) -> String {
     if value
@@ -218,6 +220,7 @@ CN_AFTER=works
 CN_FROM_ENV=${CN_PARITY_PROCESS:-fallback}
 "#;
         let actual = parse_env_text(input);
+        assert_eq!(parse_env_text(&input.replace('\n', "\r\n")), actual);
         let expected = BTreeMap::from([
             ("CN_FIRST".into(), r"it's \ literal \n".into()),
             ("CN_QUOTED_KEY".into(), "value".into()),
@@ -251,10 +254,16 @@ CN_FROM_ENV=${CN_PARITY_PROCESS:-fallback}
         if python.is_file() {
             let script = r#"
 import io, sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from dotenv import dotenv_values
 from importlib.metadata import version
 assert version('python-dotenv') == '1.2.2'
 values = dotenv_values(stream=io.StringIO(sys.argv[1]))
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "fixture.env"
+    path.write_bytes(sys.argv[1].replace("\n", "\r\n").encode())
+    assert dotenv_values(path) == values
 for key, value in sorted(values.items()):
     if value is not None:
         print(key.encode().hex(), value.encode().hex())

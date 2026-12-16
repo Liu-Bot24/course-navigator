@@ -7,6 +7,7 @@ mod fake;
 mod files;
 mod local;
 mod media;
+mod network;
 mod online;
 mod processes;
 mod whisper;
@@ -28,9 +29,9 @@ use axum::{
 use jobs::Jobs;
 use navigator_core::{
     bad, cookies, courses,
-    library::{private_text, Library, Probe},
+    library::{private_text, Library},
     missing,
-    settings::Settings,
+    settings::{Environment, Settings},
     string, Error, Result,
 };
 use serde_json::{json, Value as V};
@@ -40,6 +41,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::net::TcpListener;
+
+pub type Probe = fn(&std::path::Path, &Environment) -> Option<f64>;
 
 pub struct Config {
     pub workspace: PathBuf,
@@ -77,15 +80,21 @@ where
 }
 impl Service {
     pub fn open(c: Config) -> Result<Self> {
-        let probe = c.probe;
-        #[cfg(feature = "test-runner")]
-        let probe: Option<Probe> = if fake::runner().is_some() {
-            Some(fake::duration)
-        } else {
-            probe
+        let settings = Settings::load(
+            c.env,
+            c.data.clone(),
+            Some(c.workspace.clone()),
+            &Default::default(),
+        )?;
+        let environment = settings.environment();
+        let probe = |path: &std::path::Path| {
+            #[cfg(feature = "test-runner")]
+            if fake::runner().is_some() {
+                return fake::duration(path);
+            }
+            c.probe.and_then(|probe| probe(path, &environment))
         };
-        let mut lib = Library::open(&c.workspace, &c.data, probe)?;
-        let settings = Settings::load(c.env, c.data, Some(c.workspace), &lib.models)?;
+        let mut lib = Library::open_with_probe(&c.workspace, &c.data, Some(&probe))?;
         lib.artifacts = settings.artifacts.clone();
         Ok(Self {
             lib: Arc::new(Mutex::new(lib)),
@@ -102,6 +111,10 @@ impl Service {
             guard: guard::Guard::new(&c.web_host, c.web_port),
         })
     }
+    fn environment(&self) -> Environment {
+        self.settings.lock().unwrap().environment()
+    }
+
     /// Serialize native edits with HTTP writes. Never send credentials to a
     /// process just because it answers on a previously configured port.
     pub fn edit_settings<T>(
@@ -525,7 +538,7 @@ async fn write(
         let args = s.settings.lock().unwrap().model_request(&req);
         return match args {
             Err(e) => failure(e),
-            Ok((provider, url, key)) => fetch_models(provider, url, key)
+            Ok((provider, url, key)) => fetch_models(provider, url, key, &s.environment())
                 .await
                 .unwrap_or_else(failure),
         };
@@ -559,8 +572,13 @@ async fn write(
     })
     .await
 }
-async fn fetch_models(provider: String, url: String, key: String) -> Result<Response> {
-    let v = ai::transport::models(provider, url, key).await?;
+async fn fetch_models(
+    provider: String,
+    url: String,
+    key: String,
+    environment: &Environment,
+) -> Result<Response> {
+    let v = ai::transport::models(provider, url, key, environment).await?;
     let mut names = vec![];
     for row in v["data"]
         .as_array()
@@ -609,18 +627,19 @@ pub fn video_picker(mode: &str) {
     println!("{}", serde_json::json!(paths));
 }
 
-pub fn probe_duration(path: &std::path::Path) -> Option<f64> {
+pub fn probe_duration(path: &std::path::Path, environment: &Environment) -> Option<f64> {
     use std::{
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    let mut cmd = Command::new(tool("ffprobe")?);
+    let mut cmd = Command::new(processes::tool_in("ffprobe", environment)?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
     let mut proc = cmd
+        .envs(environment.child_vars())
         .args([
             "-v",
             "error",

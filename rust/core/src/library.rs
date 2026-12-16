@@ -223,9 +223,22 @@ pub struct Library {
     records: HashMap<String, Record>,
 }
 pub type Probe = fn(&Path) -> Option<f64>;
+pub type ProbeCallback<'a> = dyn Fn(&Path) -> Option<f64> + 'a;
 
 impl Library {
     pub fn open(workspace: &Path, data: &Path, probe: Option<Probe>) -> Result<Self> {
+        Self::open_with_probe(
+            workspace,
+            data,
+            probe.as_ref().map(|probe| probe as &ProbeCallback<'_>),
+        )
+    }
+
+    pub fn open_with_probe(
+        workspace: &Path,
+        data: &Path,
+        probe: Option<&ProbeCallback<'_>>,
+    ) -> Result<Self> {
         fs::create_dir_all(workspace)?;
         fs::create_dir_all(data)?;
         let mut lib = Self {
@@ -418,7 +431,7 @@ impl Library {
         out.push(b']');
         Ok(out)
     }
-    fn startup(&mut self, probe: Option<Probe>) -> Result<()> {
+    fn startup(&mut self, probe: Option<&ProbeCallback<'_>>) -> Result<()> {
         let ids = self.scan()?;
         let mut next = ids
             .iter()

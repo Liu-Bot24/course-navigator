@@ -3,7 +3,7 @@ use reqwest::{Client, RequestBuilder, StatusCode};
 use std::{io::Read, time::Duration};
 use tokio::time::sleep;
 
-fn client(timeout: u64) -> Result<Client> {
+fn client(timeout: u64, environment: &Environment) -> Result<Client> {
     let read = Duration::from_secs(timeout.min(120));
     #[cfg(feature = "test-runner")]
     let read = if fake::runner().is_some_and(|f| f.values["short_read"] == true) {
@@ -11,7 +11,7 @@ fn client(timeout: u64) -> Result<Client> {
     } else {
         read
     };
-    Client::builder()
+    crate::network::client(environment)?
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("python-httpx/0.28.1")
         .connect_timeout(Duration::from_secs(timeout.min(30)))
@@ -189,8 +189,17 @@ async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
         bad(&format!("{msg}: line {line} column {col} (char {pos})"))
     })
 }
-pub async fn models(provider: String, url: String, key: String) -> Result<V> {
-    let request = auth(client(30)?.get(url), provider == "anthropic", &key);
+pub async fn models(
+    provider: String,
+    url: String,
+    key: String,
+    environment: &Environment,
+) -> Result<V> {
+    let request = auth(
+        client(30, environment)?.get(url),
+        provider == "anthropic",
+        &key,
+    );
     send(request, &mut None)
         .await
         .map_err(|e| bad(&format!("Unable to fetch models: {}", string(&e.1))))
@@ -256,9 +265,9 @@ fn trim_middle(s: &str, n: usize) -> String {
         )
     }
 }
-pub fn bounded_env(name: &str, default: usize, max: usize) -> usize {
-    std::env::var(name)
-        .ok()
+pub fn bounded_env(environment: &Environment, name: &str, default: usize, max: usize) -> usize {
+    environment
+        .var(name)
         .and_then(|v| v.trim().parse::<i64>().ok())
         .map_or(default, |n| n.clamp(1, max as i64) as usize)
 }
@@ -267,9 +276,15 @@ pub struct Provider {
     pub profile: V,
     tasks: V,
     token: CancellationToken,
+    environment: Environment,
 }
 impl Provider {
-    pub fn find(model: &V, id: &str, token: &CancellationToken) -> Option<Self> {
+    pub fn find(
+        model: &V,
+        id: &str,
+        token: &CancellationToken,
+        environment: &Environment,
+    ) -> Option<Self> {
         let p = rows(&model["profiles"]).iter().find(|p| {
             p["id"] == id
                 && ["api_key", "base_url", "model"]
@@ -280,6 +295,7 @@ impl Provider {
             profile: p.clone(),
             tasks: model["task_parameters"].clone(),
             token: token.clone(),
+            environment: environment.clone(),
         })
     }
     pub fn window(&self) -> usize {
@@ -313,12 +329,17 @@ impl Provider {
                 "chat/completions"
             }
         );
-        let attempts = bounded_env("COURSE_NAVIGATOR_LLM_RETRY_ATTEMPTS", 3, 6);
+        let attempts = bounded_env(
+            &self.environment,
+            "COURSE_NAVIGATOR_LLM_RETRY_ATTEMPTS",
+            3,
+            6,
+        );
         let data = Bytes::from(compact(&body));
         for attempt in 1..=attempts {
             check(&self.token)?;
             let request = auth(
-                client(timeout)?.post(&url),
+                client(timeout, &self.environment)?.post(&url),
                 anthropic,
                 string(&self.profile["api_key"]),
             );
@@ -397,9 +418,15 @@ impl Provider {
     }
 }
 
-pub(super) async fn search(url: &str, key: &str, body: V, token: &CancellationToken) -> Result<V> {
+pub(super) async fn search(
+    url: &str,
+    key: &str,
+    body: V,
+    token: &CancellationToken,
+    environment: &Environment,
+) -> Result<V> {
     check(token)?;
-    let req = auth(client(30)?.post(url), false, key);
+    let req = auth(client(30, environment)?.post(url), false, key);
     let mut retry = None;
     tokio::select! {biased;_=token.cancelled()=>Err(bad("AI task was cancelled")),v=post_json(req,Bytes::from(compact(&body)),&mut retry)=>v}
 }
@@ -471,6 +498,7 @@ mod tests {
     #[test]
     fn parameters_and_retry() {
         let p = Provider {
+            environment: Environment::default(),
             profile: json!({"max_tokens":1200}),
             tasks: json!({"guide":{"temperature":0.0,"max_tokens":2000}}),
             token: Default::default(),
@@ -490,6 +518,7 @@ mod tests {
         let token = CancellationToken::new();
         token.cancel();
         let p = Provider {
+            environment: Environment::default(),
             profile: V::Null,
             tasks: V::Null,
             token,

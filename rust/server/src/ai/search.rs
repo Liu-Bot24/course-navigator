@@ -175,8 +175,14 @@ impl Run<'_> {
             )?;
             let config = &self.req["search"];
             let (url, body) = request(config, &plan.query)?;
-            let payload =
-                transport::search(&url, string(&config["api_key"]), body, &self.token).await?;
+            let payload = transport::search(
+                &url,
+                string(&config["api_key"]),
+                body,
+                &self.token,
+                &self.service.environment(),
+            )
+            .await?;
             let data = if config["provider"] == "firecrawl" && !rows(&payload["data"]).is_empty() {
                 &payload["data"]
             } else {

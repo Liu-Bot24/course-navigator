@@ -169,6 +169,7 @@ impl Run<'_> {
                 &self.model,
                 string(&self.model[format!("{r}_model_id")]),
                 &self.token,
+                &self.service.environment(),
             )
         })
     }

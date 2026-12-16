@@ -1,6 +1,6 @@
 //! Subprocesses are suspended until assigned to a job on Windows. The wrapper
 //! owns the whole tree even if the request future is dropped mid-read.
-use navigator_core::{bad, Result};
+use navigator_core::{bad, settings::Environment, Result};
 use process_wrap::tokio::*;
 use std::{
     env,
@@ -11,10 +11,14 @@ use std::{
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio_util::sync::CancellationToken;
 
-fn dirs() -> Vec<PathBuf> {
-    let runtime = env::var_os("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS").unwrap_or_default();
-    let path = env::var_os("PATH").unwrap_or_default();
-    let mut extra: Vec<_> = env::split_paths(&runtime).collect();
+fn dirs(environment: &Environment) -> Vec<PathBuf> {
+    let runtime = environment
+        .var("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS")
+        .unwrap_or_default();
+    let path = env::var_os("PATH")
+        .or_else(|| environment.var("PATH").map(Into::into))
+        .unwrap_or_default();
+    let mut extra: Vec<_> = env::split_paths(std::ffi::OsStr::new(&runtime)).collect();
     if runtime.is_empty() {
         // Discover the prepared P2 resources only for a binary inside this worktree.
         if let Some(root) = env::current_exe().ok().and_then(|exe| {
@@ -57,8 +61,11 @@ fn search_path(
     paths
 }
 pub fn tool(name: &str) -> Option<PathBuf> {
+    tool_in(name, &Environment::default())
+}
+pub(crate) fn tool_in(name: &str, environment: &Environment) -> Option<PathBuf> {
     let exe = format!("{}{}", name, env::consts::EXE_SUFFIX);
-    dirs()
+    dirs(environment)
         .into_iter()
         .map(|dir| dir.join(&exe))
         .find(|p| p.is_file())
@@ -73,13 +80,15 @@ pub fn expand(s: &str) -> PathBuf {
     s.into()
 }
 pub fn spawn(
+    environment: &Environment,
     program: &Path,
     args: &[&str],
     input: Stdio,
     output: Stdio,
 ) -> Result<Box<dyn ChildWrapper>> {
     let mut command = CommandWrap::with_new(program, |c| {
-        if let Ok(path) = env::join_paths(dirs()) {
+        c.envs(environment.child_vars());
+        if let Ok(path) = env::join_paths(dirs(environment)) {
             c.env("PATH", path);
         }
         c.args(args)
@@ -144,6 +153,7 @@ pub async fn collect(
     Err(error)
 }
 pub async fn run(
+    environment: &Environment,
     program: &Path,
     args: &[&str],
     token: &CancellationToken,
@@ -153,12 +163,17 @@ pub async fn run(
     if token.is_cancelled() {
         return Err(bad("Operation was cancelled"));
     }
-    let mut child = spawn(program, args, Stdio::null(), Stdio::piped())?;
+    let mut child = spawn(environment, program, args, Stdio::null(), Stdio::piped())?;
     collect(child.as_mut(), token, seconds, notify).await
 }
-pub async fn probe(path: &Path, token: &CancellationToken) -> Option<f64> {
+pub async fn probe(
+    environment: &Environment,
+    path: &Path,
+    token: &CancellationToken,
+) -> Option<f64> {
     let o = run(
-        &tool("ffprobe")?,
+        environment,
+        &tool_in("ffprobe", environment)?,
         &[
             "-v",
             "error",

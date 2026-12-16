@@ -22,6 +22,7 @@ impl Service {
             .as_ref()
             .map_or_else(|| self.stop.child_token(), |c| c.token.clone());
         Ok(Run {
+            environment: self.environment(),
             job,
             token,
             pin: if remote { Some(Pin::new()?) } else { None },

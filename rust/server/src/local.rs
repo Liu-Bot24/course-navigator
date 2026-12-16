@@ -61,7 +61,7 @@ async fn duration(s: &Service, path: &Path) -> V {
     if let Some(f) = crate::fake::runner() {
         return f.values["duration"].clone();
     }
-    json!(proc::probe(path, &s.stop).await)
+    json!(proc::probe(&s.environment(), path, &s.stop).await)
 }
 fn new_item(s: &Service, path: &Path, external: bool) -> Result<V> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -128,6 +128,7 @@ async fn picker(s: &Service, multiple: bool) -> Result<Vec<PathBuf>> {
     }
     let program = std::env::current_exe()?;
     let out = proc::run(
+        &s.environment(),
         &program,
         &[
             "--video-picker",

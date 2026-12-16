@@ -89,7 +89,7 @@ pub async fn transcribe(
         report(progress(i), &format!("正在请求在线 ASR 第 {n}/{count} 段"));
         let payload = tokio::select! {
         _=ctx.token.cancelled()=>return Err(bad("Online ASR request was cancelled")),
-        result=request(settings,&path,string(&r["language"]))=>result?
+        result=request(settings,&path,string(&r["language"]),&ctx.environment)=>result?
         };
         ctx.check()?;
         lines.extend(segments(&payload, offset)?);
@@ -100,7 +100,7 @@ pub async fn transcribe(
 }
 async fn encode(ctx: &Run, args: &[&str], path: &Path, fallback: &str) -> Result<()> {
     let program = tool("ffmpeg").ok_or_else(|| bad("在线 ASR 需要 ffmpeg 来抽取并压缩音频"))?;
-    let out = run(&program, args, &ctx.token, 0, |_| {}).await?;
+    let out = run(&ctx.environment, &program, args, &ctx.token, 0, |_| {}).await?;
     if !out.success || !path.is_file() {
         return Err(bad(if out.stderr.is_empty() {
             fallback
@@ -133,7 +133,7 @@ async fn chunks(
     if size <= limit {
         return Ok(vec![(path.into(), 0.)]);
     }
-    let duration = probe(path, &ctx.token)
+    let duration = probe(&ctx.environment, path, &ctx.token)
         .await
         .ok_or_else(|| bad("无法读取音频时长，不能为在线 ASR 分块"))?;
     let mut chunks = vec![];
@@ -214,7 +214,12 @@ fn detail(mut v: &V) -> Option<&str> {
     }
     None
 }
-async fn request(settings: &V, path: &Path, lang: &str) -> Result<V> {
+async fn request(
+    settings: &V,
+    path: &Path,
+    lang: &str,
+    environment: &navigator_core::settings::Environment,
+) -> Result<V> {
     let p = string(&settings["provider"]);
     let service = &settings[p];
     let (label, base, model) = match p {
@@ -258,7 +263,7 @@ async fn request(settings: &V, path: &Path, lang: &str) -> Result<V> {
         .mime_str("audio/mpeg")
         .map_err(err)?;
     let timeout = Duration::from_secs(300);
-    let client = reqwest::Client::builder()
+    let client = crate::network::client(environment)?
         .connect_timeout(timeout)
         .read_timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
@@ -538,9 +543,14 @@ mod http_tests {
     async fn multipart_and_http_error() {
         let (dir, mut settings, task) = fixture().await;
         for _ in 0..2 {
-            let err = request(&settings, &dir.path().join("sample.mp3"), "zh-Hans")
-                .await
-                .unwrap_err();
+            let err = request(
+                &settings,
+                &dir.path().join("sample.mp3"),
+                "zh-Hans",
+                &Default::default(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(err.1, "自定义 在线 ASR 请求失败（HTTP 429）：fixture limit");
             settings["custom"]["base_url"] = json!(format!(
                 "{}/audio/transcriptions",
@@ -554,6 +564,7 @@ mod http_tests {
     async fn cancelled_before_media() {
         let (dir, settings, task) = fixture().await;
         let ctx = Run {
+            environment: Default::default(),
             job: None,
             token: Default::default(),
             pin: None,

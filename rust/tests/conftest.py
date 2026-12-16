@@ -38,7 +38,7 @@ def stop(process):
 @pytest.fixture
 def rust_client(binary, tmp_path):
     with ExitStack() as stack:
-        def start(workspace=None, *, data=None, env_path=None, dist=None, host="127.0.0.1", port=15173, fake=None):
+        def start(workspace=None, *, data=None, env_path=None, dist=None, host="127.0.0.1", port=15173, fake=None, extra_env=None):
             workspace = workspace or tmp_path / "workspace"
             cmd = [binary, "--stop-on-eof", "--workspace", workspace, "--data", data or workspace,
                    "--web-host", host, "--web-port", str(port), "--dist", dist or tmp_path / "no-dist"]
@@ -46,6 +46,11 @@ def rust_client(binary, tmp_path):
                 cmd += ["--env", env_path]
             env = os.environ.copy()
             env.pop("CN_FAKE", None)
+            for key, value in (extra_env or {}).items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
             if fake:
                 cmd.append("--require-test-runner")
                 env["CN_FAKE"] = str(fake)

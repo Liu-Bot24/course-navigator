@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 pub struct Run {
     pub token: CancellationToken,
+    pub environment: navigator_core::settings::Environment,
     pub job: Option<Context>,
     pub pin: Option<Pin>,
     pub data: PathBuf,
@@ -43,9 +44,8 @@ enum Action {
     Online,
 }
 impl Action {
-    fn args(self, r: &V, path: &str, lang: &str) -> Result<Vec<String>> {
-        let runtime =
-            auth::runtime(&std::env::var("COURSE_NAVIGATOR_JS_RUNTIME").unwrap_or_default())?;
+    fn args(self, r: &V, path: &str, lang: &str, runtime: &str) -> Result<Vec<String>> {
+        let runtime = auth::runtime(runtime)?;
         let mut args: Vec<String> = match self {
             Self::Info => vec![
                 "--skip-download",
@@ -128,13 +128,22 @@ impl Run {
         let snapshot = auth::snapshot(r);
         #[cfg(windows)]
         let r = snapshot.as_ref().map_or(r, |(_, request)| request);
-        let args = action.args(r, template, lang)?;
+        let args = action.args(
+            r,
+            template,
+            lang,
+            &self
+                .environment
+                .var("COURSE_NAVIGATOR_JS_RUNTIME")
+                .unwrap_or_default(),
+        )?;
         let timeout = if matches!(action, Action::Info | Action::Subs) {
             180
         } else {
             0
         };
         let mut out = processes::run(
+            &self.environment,
             &self.pin.as_ref().unwrap().path,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             &self.token,
@@ -321,7 +330,7 @@ impl Run {
         }
         tokio::select! {
         _=self.token.cancelled()=>Err(bad("Operation was cancelled")),
-        out=hls(m,dir,lang)=>out.ok_or_else(||bad("yt-dlp did not produce a subtitle file"))
+        out=hls(&self.environment,m,dir,lang)=>out.ok_or_else(||bad("yt-dlp did not produce a subtitle file"))
         }
     }
 }
@@ -438,14 +447,20 @@ fn track(manifest: &str, url: &reqwest::Url, lang: &str) -> Option<(reqwest::Url
     }
     first
 }
-async fn hls(m: &V, dir: &Path, lang: &str) -> Option<(V, V)> {
+async fn hls(
+    environment: &navigator_core::settings::Environment,
+    m: &V,
+    dir: &Path,
+    lang: &str,
+) -> Option<(V, V)> {
     let url = m["hls_manifest_url"]
         .as_str()
         .or_else(|| m["stream_url"].as_str())?;
     if !url.contains(".m3u8") {
         return None;
     }
-    let client = reqwest::Client::builder()
+    let client = crate::network::client(environment)
+        .ok()?
         .user_agent("CourseNavigator/0.1 yt-dlp-fallback")
         .timeout(Duration::from_secs(15))
         .build()
@@ -507,7 +522,7 @@ mod tests {
             Action::Audio,
             Action::Online,
         ] {
-            let args = action.args(&r, "path", "en").unwrap();
+            let args = action.args(&r, "path", "en", "").unwrap();
             assert!(args.ends_with(&["--".into(), "--option".into()]));
             assert!(args.contains(&"--no-playlist".into()))
         }

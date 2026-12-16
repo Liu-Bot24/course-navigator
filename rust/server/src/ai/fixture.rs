@@ -15,8 +15,13 @@ impl Run<'_> {
         let mut lines = BufReader::new(read).lines();
         let mut context = asr::context(&self.item);
         context["user_context"] = json!(string(&self.req["user_context"]).trim());
-        let model = Provider::find(&self.model, string(&self.req["model_id"]), &self.token)
-            .map(|p| p.profile["model"].clone());
+        let model = Provider::find(
+            &self.model,
+            string(&self.req["model_id"]),
+            &self.token,
+            &self.service.environment(),
+        )
+        .map(|p| p.profile["model"].clone());
         let input = json!({"which":which,"title":self.title(),"metadata":self.item["metadata"],"transcript":if self.req["transcript"].is_null(){&self.item["transcript"]}else{&self.req["transcript"]},"model":model,"context":context,"req":self.req});
         write.write_all(format!("{input}\n").as_bytes()).await?;
         while let Some(line) = lines.next_line().await? {

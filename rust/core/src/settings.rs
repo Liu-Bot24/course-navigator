@@ -1,13 +1,14 @@
 use crate::{bad, inputs::dumps, library::private_text, models::Models, string, Error, Result};
 use navigator_shared::{
-    cache_files, llm_service_identity, parse_env_text, preview_key, profile_name_from_model,
-    transcription_endpoint, update_env_text_with_values, THRESHOLD_BYTES,
+    cache_files, llm_service_identity, parse_env_pairs, parse_env_pairs_with_environment,
+    preview_key, profile_name_from_model, transcription_endpoint, update_bindings, THRESHOLD_BYTES,
 };
 use serde_json::{json, Value as V};
 use std::{
     collections::BTreeMap,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const ROLES: [&str; 4] = [
@@ -68,10 +69,74 @@ fn read(path: Option<&Path>) -> Result<String> {
         _ => Ok(String::new()),
     }
 }
+#[derive(Clone, Default)]
+pub struct Environment(Arc<BTreeMap<String, String>>);
+impl Environment {
+    pub fn from_text(text: &str) -> Self {
+        Self(Arc::new(Self::file_vars(parse_env_pairs(text))))
+    }
+
+    fn file_vars(pairs: Vec<(String, String)>) -> BTreeMap<String, String> {
+        let mut values = BTreeMap::new();
+        for (key, value) in pairs {
+            let key = if cfg!(windows) {
+                key.to_uppercase()
+            } else {
+                key
+            };
+            // Windows os.environ is case-insensitive and load_dotenv(override=False)
+            // keeps the first binding when differently cased keys collide.
+            values.entry(key).or_insert(value);
+        }
+        values
+    }
+
+    pub fn var(&self, key: &str) -> Option<String> {
+        env::var(key).ok().or_else(|| {
+            if cfg!(windows) {
+                self.0.get(&key.to_uppercase())
+            } else {
+                self.0.get(key)
+            }
+            .cloned()
+        })
+    }
+
+    pub fn child_vars(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .filter(|(key, value)| {
+                env::var_os(key).is_none()
+                    && !key.is_empty()
+                    && !key.contains(['=', '\0'])
+                    && !value.contains('\0')
+            })
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    pub fn vars(&self) -> BTreeMap<String, String> {
+        let key = |s: &str| {
+            if cfg!(windows) {
+                s.to_uppercase()
+            } else {
+                s.to_owned()
+            }
+        };
+        let mut vars: BTreeMap<_, _> = self
+            .child_vars()
+            .map(|(k, v)| (key(k), v.to_owned()))
+            .collect();
+        vars.extend(
+            env::vars_os().filter_map(|(k, v)| Some((key(k.to_str()?), v.into_string().ok()?))),
+        );
+        vars
+    }
+}
+
 pub struct Settings {
     path: Option<PathBuf>,
     data: PathBuf,
-    workspace: Option<PathBuf>,
+    environment: Environment,
     values: V,
     pub artifacts: crate::artifacts::Artifacts,
 }
@@ -79,10 +144,10 @@ impl Settings {
     pub fn load(
         path: Option<PathBuf>,
         data: PathBuf,
-        workspace: Option<PathBuf>,
+        _workspace: Option<PathBuf>,
         models: &Models,
     ) -> Result<Self> {
-        Self::read_file(path, data, workspace, models, Default::default())
+        Self::read_file(path, data, models, Default::default())
     }
 
     // Launcher edits and HTTP updates share the service settings lock.
@@ -91,7 +156,6 @@ impl Settings {
         *self = Self::read_file(
             self.path.clone(),
             self.data.clone(),
-            self.workspace.clone(),
             &Models::default(),
             self.artifacts.clone(),
         )?;
@@ -101,11 +165,27 @@ impl Settings {
     fn read_file(
         path: Option<PathBuf>,
         data: PathBuf,
-        workspace: Option<PathBuf>,
         models: &Models,
         artifacts: crate::artifacts::Artifacts,
     ) -> Result<Self> {
-        let map = parse_env_text(&read(path.as_deref())?);
+        let environment = Environment::from_text(&read(path.as_deref())?);
+        let values = Self::decode(&environment.vars(), models)?;
+        let mut settings = Self {
+            values,
+            path,
+            data,
+            environment,
+            artifacts,
+        };
+        settings.auto_cleanup();
+        Ok(settings)
+    }
+
+    pub fn environment(&self) -> Environment {
+        self.environment.clone()
+    }
+
+    fn decode(map: &BTreeMap<String, String>, models: &Models) -> Result<V> {
         let get = |key: &str| {
             map.get(&format!("COURSE_NAVIGATOR_{key}"))
                 .map(String::as_str)
@@ -194,15 +274,7 @@ impl Settings {
             _ => "none",
         };
         values["online-asr"]["provider"] = json!(provider);
-        let mut settings = Self {
-            values,
-            path,
-            data,
-            workspace,
-            artifacts,
-        };
-        settings.auto_cleanup();
-        Ok(settings)
+        Ok(values)
     }
     pub fn public(&self, kind: &str) -> V {
         let mut out = self.values[kind].clone();
@@ -243,7 +315,20 @@ impl Settings {
         out
     }
     pub fn update(&mut self, kind: &str, mut req: V, raw: &V) -> Result<V> {
-        let mut next = self.values.clone();
+        let original = read(self.path.as_deref())?;
+        let models = Models::default();
+        let stored = if self.path.is_some() {
+            Self::decode(
+                &Environment::file_vars(parse_env_pairs_with_environment(
+                    &original,
+                    &BTreeMap::new(),
+                )),
+                &models,
+            )?
+        } else {
+            self.values.clone()
+        };
+        let mut next = stored.clone();
         if kind == "model" {
             let profiles = req["profiles"].as_array_mut().unwrap();
             if profiles.is_empty() {
@@ -262,7 +347,7 @@ impl Settings {
                 if p["name"] == "" {
                     p["name"] = p["model"].clone();
                 }
-                let previous = self.values[kind]["profiles"]
+                let previous = stored[kind]["profiles"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -315,20 +400,33 @@ impl Settings {
             }
         }
         if let Some(p) = &self.path {
-            self.persist(p, &next).map_err(|_| {
+            let text = Self::updated_text(
+                kind,
+                &original.replace("\r\n", "\n"),
+                &stored[kind],
+                &self.values[kind],
+                &next[kind],
+                raw,
+            );
+            let environment = Environment::from_text(&text);
+            let values = Self::decode(&environment.vars(), &models)?;
+            private_text(p, &text).map_err(|_| {
                 Error(
                     500,
                     json!("无法保存设置，原设置保持不变。请检查磁盘空间和写入权限。"),
                 )
             })?;
+            self.environment = environment;
+            self.values = values;
+        } else {
+            self.values = next;
         }
-        self.values = next;
         if kind == "asr-cache" {
             self.auto_cleanup();
         }
         Ok(self.public(kind))
     }
-    fn persist(&self, path: &Path, values: &V) -> Result<()> {
+    fn updated_text(kind: &str, input: &str, old: &V, effective: &V, row: &V, raw: &V) -> String {
         let mut updates = Vec::new();
         let mut put = |k: &str, v: &V| {
             let value = match v {
@@ -347,71 +445,97 @@ impl Settings {
                 ),
             ));
         };
-        let model = &values["model"];
-        put("DATA_DIR", &json!(self.data));
-        let mut profiles = model["profiles"].clone();
-        for p in profiles.as_array_mut().unwrap() {
-            if p["api_key"].is_null() {
-                p["api_key"] = json!("")
-            }
-        }
-        let default = profiles
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == model["learning_model_id"])
-            .or_else(|| profiles.get(0))
-            .unwrap_or(&V::Null);
-        for k in ["base_url", "api_key", "model"] {
-            put(&format!("LLM_{k}"), &default[k]);
-        }
-        put("MODEL_PROFILES", &profiles);
-        for k in ROLES {
-            put(k, &model[k]);
-        }
-        let search = &values["asr-search"];
-        for k in ["enabled", "provider", "result_limit"] {
-            put(&format!("ASR_SEARCH_{k}"), &search[k]);
-        }
-        put("ASR_MIN_CONFIDENCE", &search["min_confidence"]);
-        for s in SERVICES {
-            if s == "openai" {
-                put("ONLINE_ASR_PROVIDER", &values["online-asr"]["provider"]);
-            }
-            let service = &values[section(s)][s];
-            for field in ["base_url", "model", "api_key"] {
-                if (field == "model" && !matches!(s, "custom" | "xai"))
-                    || service.get(field).is_none()
-                {
-                    continue;
+        match kind {
+            "model" => {
+                let model = row;
+                let mut profiles = model["profiles"].clone();
+                for p in profiles.as_array_mut().unwrap() {
+                    if p["api_key"].is_null() {
+                        p["api_key"] = json!("");
+                    }
                 }
-                put(&format!("{}_{field}", prefix(s)), &service[field]);
+                let before = effective["profiles"].as_array().unwrap();
+                let after = profiles.as_array().unwrap();
+                let profiles_changed = before.len() != after.len()
+                    || before
+                        .iter()
+                        .zip(after)
+                        .enumerate()
+                        .any(|(index, (old, new))| {
+                            let mut old = old.clone();
+                            if string(&raw["profiles"][index]["api_key"]).trim().is_empty() {
+                                old["api_key"] = new["api_key"].clone();
+                            }
+                            old != *new
+                        });
+                if profiles_changed {
+                    let default = after
+                        .iter()
+                        .find(|p| p["id"] == model["learning_model_id"])
+                        .or_else(|| after.first())
+                        .unwrap_or(&V::Null);
+                    for k in ["base_url", "api_key", "model"] {
+                        put(&format!("LLM_{k}"), &default[k]);
+                    }
+                    put("MODEL_PROFILES", &profiles);
+                }
+                for key in ROLES {
+                    if model[key] != effective[key] {
+                        put(key, &model[key]);
+                    }
+                }
+                if model["study_detail_level"] != effective["study_detail_level"] {
+                    put("STUDY_DETAIL_LEVEL", &model["study_detail_level"]);
+                }
+                if model["task_parameters"] != effective["task_parameters"] {
+                    let mut tasks = model["task_parameters"].clone();
+                    tasks.as_object_mut().unwrap().retain(|_, v| {
+                        let m = v.as_object_mut().unwrap();
+                        m.retain(|_, x| !x.is_null());
+                        !m.is_empty()
+                    });
+                    put("TASK_PARAMETERS", &tasks);
+                }
             }
+            "asr-cache" => put(
+                "ASR_CACHE_AUTO_CLEANUP_ENABLED",
+                &row["auto_cleanup_enabled"],
+            ),
+            "asr-search" | "online-asr" => {
+                let previous = old;
+                for (field, key) in [
+                    ("enabled", "ASR_SEARCH_ENABLED"),
+                    (
+                        "provider",
+                        if kind == "online-asr" {
+                            "ONLINE_ASR_PROVIDER"
+                        } else {
+                            "ASR_SEARCH_PROVIDER"
+                        },
+                    ),
+                    ("result_limit", "ASR_SEARCH_RESULT_LIMIT"),
+                    ("min_confidence", "ASR_MIN_CONFIDENCE"),
+                ] {
+                    if !raw[field].is_null() || row[field] != previous[field] {
+                        put(key, &row[field]);
+                    }
+                }
+                for service in SERVICES.into_iter().filter(|s| section(s) == kind) {
+                    for field in ["base_url", "model", "api_key"] {
+                        if row[service][field] != previous[service][field]
+                            || (field != "api_key" && !raw[service][field].is_null())
+                        {
+                            put(
+                                &format!("{}_{field}", prefix(service)),
+                                &row[service][field],
+                            );
+                        }
+                    }
+                }
+            }
+            _ => (),
         }
-        put(
-            "ASR_CACHE_AUTO_CLEANUP_ENABLED",
-            &values["asr-cache"]["auto_cleanup_enabled"],
-        );
-        put("STUDY_DETAIL_LEVEL", &model["study_detail_level"]);
-        let mut tasks = model["task_parameters"].clone();
-        tasks.as_object_mut().unwrap().retain(|_, v| {
-            let m = v.as_object_mut().unwrap();
-            m.retain(|_, x| !x.is_null());
-            !m.is_empty()
-        });
-        put("TASK_PARAMETERS", &tasks);
-        if let Some(w) = &self.workspace {
-            put("WORKSPACE_DIR", &json!(w));
-        }
-        let keys: Vec<_> = updates.iter().map(|(k, _)| k.as_str()).collect();
-        let map: BTreeMap<_, _> = updates
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        private_text(
-            path,
-            &update_env_text_with_values(&read(Some(path))?, &keys, &map),
-        )
+        update_bindings(input, &updates)
     }
     pub fn model_request(&self, req: &V) -> Result<(String, String, String)> {
         if string(&req["base_url"])

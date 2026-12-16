@@ -341,7 +341,7 @@ async fn cancel_pending_model_and_search() {
         };
         let work = async {
             if search {
-                transport::search(&base, "", json!({}), &r.token).await
+                transport::search(&base, "", json!({}), &r.token, &r.service.environment()).await
             } else {
                 r.translation().await
             }

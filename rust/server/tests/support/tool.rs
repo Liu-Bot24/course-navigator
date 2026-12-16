@@ -24,6 +24,10 @@ fn main() {
             .unwrap();
         writeln!(f, "{}", args.join("|")).unwrap();
     }
+    if args[0] == "env" {
+        println!("{}", env::var(last).unwrap_or_default());
+        return;
+    }
     if args[0] == "-v" {
         if last.ends_with("broken.mp4") {
             exit(1)

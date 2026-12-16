@@ -17,13 +17,37 @@ fn build(root: &Path) -> PathBuf {
     p
 }
 #[tokio::test]
+async fn child_receives_dotenv_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = build(dir.path());
+    let environment = navigator_core::settings::Environment::from_text(
+        "CN_FIXTURE_CHILD=synthetic\nPATH=from-file",
+    );
+    let (environment, exe) = (&environment, &exe);
+    let run = |key| async move {
+        processes::run(
+            environment,
+            exe,
+            &["env", key],
+            &CancellationToken::new(),
+            5,
+            |_| {},
+        )
+        .await
+        .unwrap()
+        .stdout
+    };
+    assert_eq!(run("CN_FIXTURE_CHILD").await, "synthetic");
+    assert_ne!(run("PATH").await, "from-file");
+}
+#[tokio::test]
 async fn supervised_process_tree() {
     let d = tempfile::tempdir().unwrap();
     let exe = build(d.path());
     let lock = d.path().join("child");
     let token = CancellationToken::new();
     let args = ["tree", lock.to_str().unwrap()];
-    let result = processes::run(&exe, &args, &token, 5, |s| {
+    let result = processes::run(&Default::default(), &exe, &args, &token, 5, |s| {
         if s == "ready" {
             token.cancel()
         }
@@ -39,14 +63,14 @@ async fn supervised_process_tree() {
     drop(f);
     let token = CancellationToken::new();
     assert_eq!(
-        processes::run(&exe, &args, &token, 1, |_| {})
+        processes::run(&Default::default(), &exe, &args, &token, 1, |_| {})
             .await
             .err()
             .unwrap()
             .1,
         "Media command timed out"
     );
-    let done = processes::run(&exe, &["--cpu"], &token, 2, |_| {})
+    let done = processes::run(&Default::default(), &exe, &["--cpu"], &token, 2, |_| {})
         .await
         .unwrap();
     assert!(done.success);
@@ -58,6 +82,7 @@ async fn standalone_commands_and_retries() {
     let root = d.path();
     let path = build(root);
     let ctx = Run {
+        environment: Default::default(),
         pin: Some(Pin::fixture(path)),
         data: root.into(),
         token: CancellationToken::new(),
@@ -119,6 +144,7 @@ async fn pipeline_reaps_children_and_only_publishes_success() {
     let artifacts = navigator_core::artifacts::Artifacts::default();
     for mode in ["success", "crash", "bad_decode", "cancel"] {
         let ctx = Run {
+            environment: Default::default(),
             pin: None,
             data: d.path().into(),
             token: CancellationToken::new(),
@@ -156,11 +182,17 @@ async fn worker_selection() {
     let d = tempfile::tempdir().unwrap();
     let cpu = build(d.path());
     let token = CancellationToken::new();
-    assert_eq!(select_worker(cpu.clone(), &token).await, cpu);
+    assert_eq!(
+        select_worker(&Default::default(), cpu.clone(), &token).await,
+        cpu
+    );
     let fast = d.path().join("asr-worker-avx2.exe");
     fs::write(&fast, b"fixture").unwrap();
     let slow = d.path().join("portable.exe");
     fs::copy(&cpu, &slow).unwrap();
-    assert_eq!(select_worker(cpu, &token).await, fast);
-    assert_eq!(select_worker(slow.clone(), &token).await, slow);
+    assert_eq!(select_worker(&Default::default(), cpu, &token).await, fast);
+    assert_eq!(
+        select_worker(&Default::default(), slow.clone(), &token).await,
+        slow
+    );
 }

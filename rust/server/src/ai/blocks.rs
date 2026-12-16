@@ -453,8 +453,13 @@ impl Run<'_> {
             )
         };
         let total = pending.len();
-        let mut workers =
-            transport::bounded_env("COURSE_NAVIGATOR_LEARNING_BLOCK_WORKERS", 3, 3).min(total);
+        let mut workers = transport::bounded_env(
+            &self.service.environment(),
+            "COURSE_NAVIGATOR_LEARNING_BLOCK_WORKERS",
+            3,
+            3,
+        )
+        .min(total);
         let mut done = vec![false; blocks.len()];
         let mut completed = 0;
         while completed < total {

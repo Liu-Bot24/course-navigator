@@ -16,8 +16,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const SIZE: u64 = 147_951_465;
 const HASH: &str = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe";
 const URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
-fn env_value(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|s| !s.trim().is_empty())
+fn env_value(ctx: &Run, name: &str) -> Option<String> {
+    ctx.environment.var(name).filter(|s| !s.trim().is_empty())
 }
 fn root(data: &Path, configured: Option<String>) -> PathBuf {
     // Dev service never defaults to a production installation's model directory.
@@ -29,7 +29,8 @@ struct Model<'a> {
     hash: &'a str,
 }
 async fn model(ctx: &Run) -> Result<PathBuf> {
-    let url = env_value("COURSE_NAVIGATOR_WHISPER_MODEL_URL").unwrap_or_else(|| URL.to_string());
+    let url =
+        env_value(ctx, "COURSE_NAVIGATOR_WHISPER_MODEL_URL").unwrap_or_else(|| URL.to_string());
     Model {
         url: &url,
         size: SIZE,
@@ -37,7 +38,7 @@ async fn model(ctx: &Run) -> Result<PathBuf> {
     }
     .ensure(
         ctx,
-        root(&ctx.data, env_value("COURSE_NAVIGATOR_MODEL_DIR")),
+        root(&ctx.data, env_value(ctx, "COURSE_NAVIGATOR_MODEL_DIR")),
     )
     .await
 }
@@ -71,7 +72,7 @@ impl Model<'_> {
         let mut offset = part.metadata().map_or(0, |m| m.len());
         let network = |_| bad("本地 ASR 模型下载失败，请检查网络后重试");
         let timeout = Duration::from_secs(30);
-        let client = reqwest::Client::builder()
+        let client = crate::network::client(&ctx.environment)?
             .connect_timeout(timeout)
             .read_timeout(timeout)
             .build()
@@ -188,13 +189,14 @@ fn language(s: &str) -> &str {
     }
 }
 pub(crate) async fn select_worker(
+    environment: &navigator_core::settings::Environment,
     worker: PathBuf,
     token: &tokio_util::sync::CancellationToken,
 ) -> PathBuf {
     let optimized = worker.with_file_name("asr-worker-avx2.exe");
     if cfg!(windows)
         && optimized.is_file()
-        && processes::run(&worker, &["--cpu"], token, 5, |_| {})
+        && processes::run(environment, &worker, &["--cpu"], token, 5, |_| {})
             .await
             .is_ok_and(|o| o.success && o.stdout == "avx2")
     {
@@ -215,7 +217,7 @@ async fn pipe(ctx: &Run, source: &Path, subtitle: &Path, lang: &str) -> Result<(
             bad("未找到本地 ASR 程序，请检查 asr-worker 或 COURSE_NAVIGATOR_WHISPER_BINARY")
         })?;
     let ffmpeg = tool("ffmpeg").ok_or_else(|| bad("本地 ASR 需要 ffmpeg"))?;
-    let worker = select_worker(worker, &ctx.token).await;
+    let worker = select_worker(&ctx.environment, worker, &ctx.token).await;
     let model = model(ctx).await?;
     pipeline(ctx, source, subtitle, lang, &ffmpeg, &worker, &model).await
 }
@@ -232,6 +234,7 @@ pub(crate) async fn pipeline(
     ctx.progress("asr", 55, "本地 ASR 正在解码音频");
     let (input, output) = std::io::pipe()?;
     let mut decoder = processes::spawn(
+        &ctx.environment,
         ffmpeg,
         &[
             "-nostdin",
@@ -253,6 +256,7 @@ pub(crate) async fn pipeline(
     )?;
 
     let mut child = processes::spawn(
+        &ctx.environment,
         worker,
         &[&model.to_string_lossy(), lang, &subtitle.to_string_lossy()],
         input.into(),
@@ -308,13 +312,14 @@ pub async fn transcribe(
 ) -> Result<V> {
     ctx.check()?;
     let file;
-    let explicit = env_value("COURSE_NAVIGATOR_WHISPER_BINARY");
+    let explicit = env_value(ctx, "COURSE_NAVIGATOR_WHISPER_BINARY");
     let wav = dir.join(format!("{id}.wav"));
     let source = if let Some(path) = source {
         ctx.progress("asr", 3, "正在准备本地视频 ASR 音频");
         if explicit.is_some() {
             let ff = tool("ffmpeg").ok_or_else(|| bad("本地视频 ASR 需要 ffmpeg 来抽取音频"))?;
             let o = processes::run(
+                &ctx.environment,
                 &ff,
                 &[
                     "-y",
@@ -374,7 +379,15 @@ pub async fn transcribe(
             cmd.extend(["--language", lang])
         }
         ctx.progress("asr", 40, "本地 ASR 正在转写音频");
-        let out = processes::run(Path::new(&binary), &cmd, &ctx.token, 0, |_| {}).await?;
+        let out = processes::run(
+            &ctx.environment,
+            Path::new(&binary),
+            &cmd,
+            &ctx.token,
+            0,
+            |_| {},
+        )
+        .await?;
         if !out.success {
             return Err(bad(&out.stderr));
         }
@@ -433,6 +446,7 @@ mod tests {
         let part = root.join("ggml-base.bin.part");
         let path = root.join("ggml-base.bin");
         let ctx = Run {
+            environment: Default::default(),
             job: None,
             token: Default::default(),
             pin: None,

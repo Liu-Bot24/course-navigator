@@ -112,8 +112,10 @@ fn binding<'a>(rest: &mut &'a str) -> Option<(Option<&'a str>, Option<String>)> 
 }
 
 pub fn parse_env_text(input: &str) -> BTreeMap<String, String> {
-    static VARIABLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\$\{([^}:]*)(?::-([^}]*))?\}").unwrap());
+    parse_env_pairs(input).into_iter().collect()
+}
+
+pub fn parse_env_pairs(input: &str) -> Vec<(String, String)> {
     // Python's interpolation looks up keys in a copy of os.environ.
     let environment: BTreeMap<_, _> = std::env::vars_os()
         .filter_map(|(k, v)| {
@@ -126,8 +128,24 @@ pub fn parse_env_text(input: &str) -> BTreeMap<String, String> {
             Some((key, v.into_string().ok()?))
         })
         .collect();
-    let mut values = BTreeMap::<String, Option<String>>::new();
-    let mut rest = input;
+    parse_env_pairs_with_environment(input, &environment)
+}
+
+pub fn parse_env_pairs_with_environment(
+    input: &str,
+    environment: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    static VARIABLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\$\{([^}:]*)(?::-([^}]*))?\}").unwrap());
+    let normalized;
+    let mut rest = if input.contains("\r\n") {
+        normalized = input.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        input
+    };
+    let mut values = BTreeMap::<&str, Option<String>>::new();
+    let mut order = Vec::new();
     while !rest.is_empty() {
         match binding(&mut rest) {
             Some((Some(key), value)) => {
@@ -145,7 +163,9 @@ pub fn parse_env_text(input: &str) -> BTreeMap<String, String> {
                         })
                         .into_owned()
                 });
-                values.insert(key.to_owned(), value);
+                if values.insert(key, value).is_none() {
+                    order.push(key);
+                }
             }
             Some((None, _)) => (),
             None => {
@@ -154,8 +174,54 @@ pub fn parse_env_text(input: &str) -> BTreeMap<String, String> {
             }
         }
     }
-    values
+    order
         .into_iter()
-        .filter_map(|(k, v)| Some((k, v?)))
+        .filter_map(|key| {
+            values
+                .remove(key)
+                .flatten()
+                .map(|value| (key.to_owned(), value))
+        })
         .collect()
+}
+
+pub fn update_bindings(input: &str, updates: &[(String, String)]) -> String {
+    let mut rest = input;
+    let mut output = String::new();
+    let mut seen = std::collections::BTreeSet::new();
+    while !rest.is_empty() {
+        let original = rest;
+        if let Some((key, _)) = binding(&mut rest) {
+            if let Some((key, value)) = updates.iter().find(|(k, _)| {
+                key.is_some_and(|key| {
+                    if cfg!(windows) {
+                        k.eq_ignore_ascii_case(key)
+                    } else {
+                        k == key
+                    }
+                })
+            }) {
+                let leading = original.len() - original.trim_start_matches(whitespace).len();
+                output.push_str(&original[..leading]);
+                use std::fmt::Write;
+                writeln!(output, "{key}={value}").unwrap();
+                seen.insert(key.as_str());
+                continue;
+            }
+        } else {
+            rest = &rest[line(rest).len()..];
+            rest = newline(rest).unwrap_or(rest);
+        }
+        output.push_str(&original[..original.len() - rest.len()]);
+    }
+    for (key, value) in updates {
+        if !seen.contains(key.as_str()) {
+            if !output.is_empty() && !output.ends_with(['\n', '\r']) {
+                output.push('\n');
+            }
+            use std::fmt::Write;
+            writeln!(output, "{key}={value}").unwrap();
+        }
+    }
+    output
 }
