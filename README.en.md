@@ -26,6 +26,16 @@ It is built for learners, researchers, and course-heavy teams who need to unders
 - Search validation: optionally validate ASR correction candidates with Tavily, hosted Firecrawl, or self-hosted Firecrawl.
 - Model profiles: share one model profile library across translation, study generation, and ASR correction, with OpenAI-compatible and Anthropic formats.
 
+## What's New in 0.2.0
+
+These are the main improvements in 0.2.0 over 0.1.9. Courses, subtitles, study material and settings work as before, and an upgrade keeps your existing course library and settings.
+
+- Built-in local service: the local service now runs inside the desktop app. First launch no longer downloads a Python environment, and the roughly 750 MB Python runtime is no longer needed.
+- Smaller installers: the Windows installer shrinks from about 105 MB to about 33 MB and the macOS installer from about 110 MB to about 49 MB; the installed program folder shrinks from about 400 MB to about 58 MB.
+- Faster start: the service is ready less than a second after you select Start.
+- Lower memory use: closing the launcher panel frees the memory it used; the service keeps running and the launcher then uses about 50 MB in total, compared with about 500 MB in 0.1.9.
+- Local ASR: now uses whisper.cpp, with GPU acceleration on Apple Silicon Macs; the model, about 148 MB, downloads the first time you use local ASR.
+- Settings location: after the upgrade, settings are stored in `settings.env` in your app data directory. Previous settings and the old runtime folder are kept; rolling back to 0.1.9 restores your pre-upgrade settings.
 ## What's New in 0.1.9
 
 These are the main improvements in 0.1.9 over 0.1.8.
