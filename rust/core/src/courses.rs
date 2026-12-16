@@ -70,7 +70,11 @@ pub fn video_path(v: &V, root: &Path) -> Option<PathBuf> {
     } else if !target.starts_with(root.join("downloads")) {
         return None;
     }
-    Some(target)
+    Some(if external(v) {
+        crate::library::ordinary_unc_path(target)
+    } else {
+        target
+    })
 }
 pub(crate) fn matching_files(dir: &Path, key: &str) -> Vec<PathBuf> {
     let prefix = format!("{key}.");

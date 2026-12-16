@@ -139,7 +139,7 @@ async fn picker(s: &Service, multiple: bool) -> Result<Vec<PathBuf>> {
 async fn link(s: &Service, item: &mut V, path: &Path, external: bool) -> Result<Option<Operation>> {
     let real = validate(path)?;
     let op = if external {
-        item["local_video_path"] = json!(real);
+        item["local_video_path"] = json!(navigator_core::library::ordinary_unc_path(real.clone()));
         None
     } else {
         let op = prepare(s, item)?;

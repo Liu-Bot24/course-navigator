@@ -160,6 +160,36 @@ pub fn safe_id(s: &str) -> bool {
             .all(|x| x.is_ascii_alphanumeric() || b"_.-".contains(&x))
 }
 
+/// Use the UNC spelling that Python's Path.resolve exposes in course records.
+pub fn ordinary_unc_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::{
+            ffi::OsString,
+            os::windows::ffi::{OsStrExt, OsStringExt},
+            path::{Component, Prefix},
+        };
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            if matches!(prefix.kind(), Prefix::VerbatimUNC(..)) {
+                let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+                let ordinary: Vec<_> = [u16::from(b'\\'); 2]
+                    .into_iter()
+                    .chain(wide.into_iter().skip(8))
+                    .collect();
+                return OsString::from_wide(&ordinary).into();
+            }
+        }
+    }
+    path
+}
+
+fn legacy_instance_id(resolved: PathBuf, created_at: &str) -> String {
+    let key = format!("{}:{created_at}", ordinary_unc_path(resolved).display());
+    Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
+        .simple()
+        .to_string()
+}
+
 struct Record {
     stamp: (SystemTime, u64),
     // The full transcript can be hundreds of times larger than the summary.
@@ -247,14 +277,10 @@ impl Library {
                 return Err(bad("ValueError: Course record must be a JSON object"));
             }
             if payload.get("instance_id").is_none() {
-                let key = format!(
-                    "{}:{}",
-                    dunce::canonicalize(&path)?.display(),
-                    string(&payload["created_at"])
-                );
-                payload["instance_id"] = json!(Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
-                    .simple()
-                    .to_string());
+                payload["instance_id"] = json!(legacy_instance_id(
+                    dunce::canonicalize(&path)?,
+                    string(&payload["created_at"]),
+                ));
             }
             let upgrade = payload["study"].is_object()
                 && ["beginner_focus", "experienced_guidance"]
@@ -784,4 +810,19 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"video");
         assert_eq!(*lib.get("a").unwrap(), item);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn legacy_unc_instance_id_matches_python() {
+    // uuid5(NAMESPACE_URL, str(Path(...).resolve()) + ":" + created_at)
+    let resolved = Path::new(r"\\?\UNC\server\share\Workspace\items\course.json");
+    assert_eq!(
+        ordinary_unc_path(resolved.into()),
+        Path::new(r"\\server\share\Workspace\items\course.json")
+    );
+    assert_eq!(
+        legacy_instance_id(resolved.into(), "2026-01-01T00:00:00Z"),
+        "6b20c8548a245320ba3270f8d426df73"
+    );
 }
