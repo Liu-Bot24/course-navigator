@@ -579,3 +579,45 @@ def test_deleting_course_cancels_unbound_extraction(tmp_path):
         assert (result["status"], result["message"]) == ("cancelled", "字幕提取已取消")
     finally:
         release.set()
+
+
+@pytest.mark.usefixtures("backend")
+def test_downloads_link_reuses_cache_and_contains_writes(tmp_path):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    from test_data_integrity import URL
+
+    def link(path, target):
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(path), str(target)],
+                           check=True, capture_output=True)
+        else:
+            path.symlink_to(target, target_is_directory=True)
+
+    workspace = tmp_path / "workspace"
+    records = workspace / "items"
+    cache = tmp_path / "sibling-cache"
+    outside = tmp_path / "outside"
+    for directory in (records, cache, outside):
+        directory.mkdir(parents=True)
+    link(workspace / "downloads", cache)
+    link(cache / "escape", outside)
+    (cache / "cached.mp4").write_bytes(b"cached")
+    (outside / "private.mp4").write_bytes(b"outside")
+    for key, path in [("cached", "downloads/cached.mp4"), ("escape", "downloads/escape/private.mp4")]:
+        (records / f"{key}.json").write_text(json.dumps({
+            "id": key, "source_url": URL, "title": key, "created_at": "2026-01-01T00:00:00Z",
+            "local_video_path": path, "video_source_type": "workspace",
+        }), encoding="utf8")
+    client = test_app.make_client(tmp_path, workspace_dir=workspace)
+    item = client.get("/api/items/cached").json()
+    assert item["local_video_path"] and item["video_source_type"] == "workspace"
+    assert client.get("/api/items/cached/video").content == b"cached"
+    assert client.get("/api/items/escape/video").status_code == 404
+    result = client.post("/api/items/cached/download", json={"url": URL})
+    assert result.status_code == 200, result.text
+    path = workspace / Path(result.json()["path"])
+    assert path.resolve().is_relative_to(cache.resolve())
+    assert path.read_bytes() == b"video"

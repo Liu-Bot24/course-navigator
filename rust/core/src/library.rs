@@ -659,8 +659,7 @@ impl Library {
             if let Some(p) = video_path(&item, &self.root) {
                 fs::remove_file(p)?;
             }
-            let downloads = self.root.join("downloads");
-            if !downloads.is_symlink() {
+            if let Ok(downloads) = dunce::canonicalize(self.root.join("downloads")) {
                 for p in matching_files(&downloads, key) {
                     fs::remove_file(p)?;
                 }

@@ -67,7 +67,7 @@ pub fn video_path(v: &V, root: &Path) -> Option<PathBuf> {
         ) {
             return None;
         }
-    } else if !target.starts_with(root.join("downloads")) {
+    } else if !target.starts_with(dunce::canonicalize(root.join("downloads")).ok()?) {
         return None;
     }
     Some(if external(v) {
@@ -93,10 +93,7 @@ pub(crate) fn matching_files(dir: &Path, key: &str) -> Vec<PathBuf> {
     paths
 }
 pub(crate) fn recover_path(v: &V, root: &Path) -> Option<String> {
-    let downloads = root.join("downloads");
-    if downloads.is_symlink() {
-        return None;
-    }
+    let downloads = dunce::canonicalize(root.join("downloads")).ok()?;
     let path = video_path(v, root)
         .or_else(|| {
             let p = downloads.join(Path::new(v["local_video_path"].as_str()?).file_name()?);
@@ -107,12 +104,16 @@ pub(crate) fn recover_path(v: &V, root: &Path) -> Option<String> {
                 .into_iter()
                 .next()
         })?;
-    Some(
-        path.strip_prefix(root)
-            .ok()?
+    let path = dunce::canonicalize(path).ok()?;
+    if !path.starts_with(&downloads) {
+        return None;
+    }
+    Some(match path.strip_prefix(root) {
+        Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+        Err(_) => crate::library::ordinary_unc_path(path)
             .to_string_lossy()
-            .replace('\\', "/"),
-    )
+            .into_owned(),
+    })
 }
 pub(crate) fn available(mut v: V, root: &Path) -> V {
     if v["local_video_path"].is_string()

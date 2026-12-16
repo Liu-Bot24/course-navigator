@@ -33,9 +33,11 @@ fn validate(path: &Path) -> Result<PathBuf> {
 }
 pub fn prepare(s: &Service, item: &V) -> Result<Operation> {
     let lib = s.lib.lock().unwrap();
+    let downloads = lib.root.join("downloads");
+    std::fs::create_dir_all(&downloads)?;
     Ok(lib
         .artifacts
-        .prepare(&lib.root, &["downloads", string(&item["instance_id"])])?)
+        .prepare(&downloads, &[string(&item["instance_id"])])?)
 }
 pub fn relative(s: &Service, op: &Operation, path: &Path) -> Result<V> {
     let file = dunce::canonicalize(path)?;
@@ -45,9 +47,14 @@ pub fn relative(s: &Service, op: &Operation, path: &Path) -> Result<V> {
         ));
     }
     let lib = s.lib.lock().unwrap();
-    Ok(json!(file
-        .strip_prefix(&lib.root)
-        .map_err(|_| bad("Invalid video path"))?))
+    let downloads = dunce::canonicalize(lib.root.join("downloads"))?;
+    if !file.starts_with(downloads) {
+        return Err(bad("Invalid video path"));
+    }
+    Ok(match file.strip_prefix(&lib.root) {
+        Ok(relative) => json!(relative),
+        Err(_) => json!(navigator_core::library::ordinary_unc_path(file)),
+    })
 }
 async fn duration(s: &Service, path: &Path) -> V {
     #[cfg(feature = "test-runner")]
