@@ -32,7 +32,7 @@ def backend(request, monkeypatch):
     modules = (test_app, test_source_invalidation, test_data_integrity, test_malformed_urls,
                test_identity_races, test_interaction_regressions, test_source_and_queue_regressions,
                test_source_provenance, test_track_languages)
-    generation = name in GENERATION or name == "test_caching_text_work"
+    generation = name in GENERATION or name in {"test_caching_text_work", "test_running_download_allows_generation"}
     for module in modules:
         if not generation and hasattr(module, "Event"):
             monkeypatch.setattr(module, "Event", lambda: runner_fixture.Barrier(directory))
@@ -503,3 +503,46 @@ def test_failed_settings_write_keeps_memory_and_disk_unchanged(tmp_path, monkeyp
         target.chmod(mode)
     assert client.get("/api/settings/asr-cache").json() == before
     assert config.read_text(encoding="utf8") == "UNCHANGED=yes\n"
+
+
+@pytest.mark.usefixtures("backend")
+@pytest.mark.parametrize("task", ["study", "translation"])
+def test_running_download_allows_generation(tmp_path, monkeypatch, task):
+    from threading import Event
+
+    import course_navigator.app as app
+    from test_data_integrity import URL, material, terminal
+
+    barrier = runner_fixture.Barrier(tmp_path / ".runner") if (tmp_path / ".runner").exists() else None
+    started, release = (barrier, barrier) if barrier else (Event(), Event())
+    generated = Event()
+
+    class PausedDownload(test_app.FakeRunner):
+        def download_video(self, *args, **kwargs):
+            started.set()
+            assert release.wait(8)
+            return super().download_video(*args, **kwargs)
+
+    def generate(**kwargs):
+        generated.set()
+        if task == "study":
+            return material()
+        return [s.model_copy(update={"text": "课程译文"}) for s in kwargs["transcript"]]
+
+    monkeypatch.setattr(app, "generate_study_material", generate)
+    monkeypatch.setattr(app, "translate_transcript_material", generate)
+    client = test_app.make_client(tmp_path, runner=PausedDownload())
+    item = client.post("/api/extract", json={"url": URL}).json()
+    download = client.post(f"/api/items/{item['id']}/download-jobs", json={"url": URL}).json()
+    try:
+        assert started.wait(3)
+        job = client.post(f"/api/items/{item['id']}/{task}-jobs").json()
+        assert generated.wait(3), "generation did not start while the download was running"
+        assert terminal(client, job["job_id"])["status"] == "succeeded"
+    finally:
+        release.set()
+    assert terminal(client, download["job_id"])["status"] == "succeeded"
+    saved = json.loads((tmp_path / "items" / f"{item['id']}.json").read_bytes())
+    assert saved["local_video_path"]
+    assert saved["video_source_type"] == "workspace"
+    assert saved["study"]

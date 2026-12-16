@@ -184,11 +184,12 @@ impl State {
             let Some(i) = self.pending.iter().position(|key| {
                 let job = &self.jobs[key];
                 let active = self.running.iter().map(|k| &self.jobs[k]);
-                !active
-                    .clone()
-                    .any(|j| j.progress.item_id == job.progress.item_id)
-                    && active.filter(|j| j.kind.pool() == job.kind.pool()).count()
-                        < if job.kind.pool() == Kind::Study { 2 } else { 1 }
+                !active.clone().any(|j| {
+                    job.kind.pool() == Kind::Study
+                        && j.kind.pool() == Kind::Study
+                        && j.progress.item_id == job.progress.item_id
+                }) && active.filter(|j| j.kind.pool() == job.kind.pool()).count()
+                    < if job.kind.pool() == Kind::Study { 2 } else { 1 }
             }) else {
                 break;
             };
@@ -343,16 +344,19 @@ impl Jobs {
             p.phase = "complete".into();
         }
         let item = p.item_id.clone();
+        let study_pool = job.kind.pool() == Kind::Study;
         state.done.push_back((Instant::now(), key));
         state.prune();
-        let (mut others, same): (VecDeque<_>, VecDeque<_>) = state
-            .pending
-            .drain(..)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .partition(|k| state.jobs[k].progress.item_id != item);
-        others.extend(same);
-        state.pending = others;
+        if study_pool {
+            let (mut others, same): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut state.pending)
+                .into_iter()
+                .partition(|k| {
+                    let job = &state.jobs[k];
+                    job.kind.pool() != Kind::Study || job.progress.item_id != item
+                });
+            others.extend(same);
+            state.pending = others;
+        }
         state.dispatch(self.clone());
         if state.running.is_empty() {
             self.drain.notify_waiters();
