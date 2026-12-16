@@ -35,45 +35,8 @@ pub fn update_env_text_with_values(
     format!("{}\n", lines.join("\n"))
 }
 
-pub fn parse_env_text(input: &str) -> BTreeMap<String, String> {
-    let mut values = BTreeMap::new();
-    for line in input.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        values.insert(key.trim().to_string(), unquote_env_value(value.trim()));
-    }
-    values
-}
-
-fn unquote_env_value(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.len() < 2 || !trimmed.starts_with('"') || !trimmed.ends_with('"') {
-        return trimmed.to_string();
-    }
-    let mut output = String::new();
-    let mut escaped = false;
-    for char in trimmed[1..trimmed.len() - 1].chars() {
-        if escaped {
-            output.push(match char {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                _ => char,
-            });
-            escaped = false;
-        } else if char == '\\' {
-            escaped = true;
-        } else {
-            output.push(char);
-        }
-    }
-    output
-}
+mod dotenv;
+pub use dotenv::parse_env_text;
 
 pub fn quote_env_value(value: &str) -> String {
     if value
@@ -227,3 +190,98 @@ fn collect_dirs(path: &Path, directories: &mut Vec<PathBuf>) {
 
 pub const DEFAULT_API_PORT: u16 = 18000;
 pub const DEFAULT_WEB_PORT: u16 = 15173;
+
+#[cfg(test)]
+mod dotenv_tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn dotenv_matches_python() {
+        let input = r#"export CN_FIRST = 'it\'s \\ literal \n' # comment
+'CN_QUOTED_KEY' = "value" # comment
+CN_PLAIN=abc#keep # drop
+CN_COMMENT=#keep
+CN_ESCAPES="\\ \' \" \a \b \f \n \r \t \v \u0041"
+CN_WINDOWS="D:\models\whisper"
+CN_MULTILINE="first
+second"
+CN_EXPAND='[${CN_FIRST}][${CN_MISSING_8A2:-fallback}][$CN_FIRST]'
+CN_UNSET
+CN_EMPTY=
+CN_UNSET_RESULT=${CN_UNSET:-fallback}:${CN_EMPTY:-fallback}
+CN_DUP=old
+CN_DUP
+CN_BAD="discard" garbage
+invalid assignment = nope
+CN_AFTER=works
+CN_FROM_ENV=${CN_PARITY_PROCESS:-fallback}
+"#;
+        let actual = parse_env_text(input);
+        let expected = BTreeMap::from([
+            ("CN_FIRST".into(), r"it's \ literal \n".into()),
+            ("CN_QUOTED_KEY".into(), "value".into()),
+            ("CN_PLAIN".into(), "abc#keep".into()),
+            ("CN_COMMENT".into(), "#keep".into()),
+            (
+                "CN_ESCAPES".into(),
+                "\\ ' \" \x07 \x08 \x0c \n \r \t \x0b \\u0041".into(),
+            ),
+            ("CN_WINDOWS".into(), r"D:\models\whisper".into()),
+            ("CN_MULTILINE".into(), "first\nsecond".into()),
+            (
+                "CN_EXPAND".into(),
+                r"[it's \ literal \n][fallback][$CN_FIRST]".into(),
+            ),
+            ("CN_EMPTY".into(), String::new()),
+            ("CN_UNSET_RESULT".into(), ":".into()),
+            ("CN_AFTER".into(), "works".into()),
+            (
+                "CN_FROM_ENV".into(),
+                std::env::var("CN_PARITY_PROCESS").unwrap_or_else(|_| "fallback".into()),
+            ),
+        ]);
+
+        let venv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.venv");
+        let python = venv.join(if cfg!(windows) {
+            "Scripts/python.exe"
+        } else {
+            "bin/python"
+        });
+        if python.is_file() {
+            let script = r#"
+import io, sys
+from dotenv import dotenv_values
+from importlib.metadata import version
+assert version('python-dotenv') == '1.2.2'
+values = dotenv_values(stream=io.StringIO(sys.argv[1]))
+for key, value in sorted(values.items()):
+    if value is not None:
+        print(key.encode().hex(), value.encode().hex())
+"#;
+            let output = Command::new(python)
+                .args(["-I", "-c", script, input])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+            let encoded = actual
+                .iter()
+                .map(|(key, value)| format!("{} {}", hex(key), hex(value)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(
+                encoded,
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .replace("\r\n", "\n")
+                    .trim_end_matches('\n')
+            );
+        }
+        assert_eq!(actual, expected);
+    }
+}

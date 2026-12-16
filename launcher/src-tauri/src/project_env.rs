@@ -1,5 +1,5 @@
 pub(super) use navigator_shared::parse_env_text;
-pub(super) use navigator_shared::{quote_env_value, update_env_text_with_values};
+pub(super) use navigator_shared::quote_env_value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,23 @@ pub fn write_text(config: &LauncherConfig, text: &str) -> Result<(), String> {
 
 pub(super) fn read_project_env(config: &LauncherConfig) -> BTreeMap<String, String> {
     parse_env_text(&read_text(config).unwrap_or_default())
+}
+
+pub(super) fn update_env_text_with_values(
+    input: &str,
+    managed_keys: &[&str],
+    updates: &BTreeMap<&str, String>,
+) -> String {
+    let mut updates = updates.clone();
+    for value in updates.values_mut() {
+        // python-dotenv may consume the next assignment when it sees a
+        // closing quote after a backslash. The empty expansion keeps the
+        // closing quote unambiguous without changing the parsed value.
+        if value.starts_with('"') && value.ends_with(r#"""#) {
+            value.insert_str(value.len() - 1, "${}");
+        }
+    }
+    navigator_shared::update_env_text_with_values(input, managed_keys, &updates)
 }
 
 pub fn data_dir(config: &LauncherConfig, values: &BTreeMap<String, String>) -> PathBuf {
