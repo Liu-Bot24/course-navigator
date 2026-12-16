@@ -81,10 +81,11 @@ pub async fn handle(s: Service, kind: &str, id: &str, r: V) -> Result<V> {
         };
         let v = item.as_deref().unwrap_or(&V::Null);
         let jobs = s.jobs.clone();
-        return Ok(json!(jobs.submit(
-            Kind::Extract,
+        let source = url.to_owned();
+        return Ok(json!(jobs.submit_extract(
             string(&v["id"]),
             string(&v["instance_id"]),
+            &source,
             move |job| async move {
                 extract(&s, &r, ticket, Some(job), false)
                     .await

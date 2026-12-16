@@ -65,7 +65,7 @@ def scenario(name, params, runner, spies):
         fake["write_vtt"] = True
     if case == "FailingDownloadRunner":
         fake["download_error"] = True
-    if case == "SourceIds":
+    if case == "SourceIds" or name == "test_deleting_course_cancels_unbound_extraction":
         fake["query_id"] = True
     if case == "UnknownIdentity":
         meta.update(id="unknown", extractor="unknown")

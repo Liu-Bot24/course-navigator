@@ -317,7 +317,11 @@ async fn delete_item(
         let mut lib = s.lib.lock().unwrap();
         let old = lib.delete(&key)?;
         s.sources.invalidate(&old);
-        s.jobs.invalidate(&key, string(&old["instance_id"]));
+        s.jobs.invalidate(
+            &key,
+            string(&old["instance_id"]),
+            string(&old["source_url"]),
+        );
         Ok(json!({"deleted":true}))
     })
     .await

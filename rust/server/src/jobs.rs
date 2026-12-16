@@ -150,6 +150,7 @@ struct Job {
     kind: Kind,
     progress: Progress,
     instance: String,
+    source: Option<String>,
     token: CancellationToken,
     result: Option<serde_json::Value>,
     work: Option<Work>,
@@ -278,6 +279,35 @@ impl Jobs {
         F: FnOnce(Context) -> Fut + Send + 'static,
         Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
     {
+        self.submit_with_source(kind, item, instance, None, work)
+    }
+
+    pub(crate) fn submit_extract<F, Fut>(
+        &self,
+        item: &str,
+        instance: &str,
+        source: &str,
+        work: F,
+    ) -> Result<Progress>
+    where
+        F: FnOnce(Context) -> Fut + Send + 'static,
+        Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
+        self.submit_with_source(Kind::Extract, item, instance, Some(source), work)
+    }
+
+    fn submit_with_source<F, Fut>(
+        &self,
+        kind: Kind,
+        item: &str,
+        instance: &str,
+        source: Option<&str>,
+        work: F,
+    ) -> Result<Progress>
+    where
+        F: FnOnce(Context) -> Fut + Send + 'static,
+        Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
         let mut state = self.inner.lock().unwrap();
         state.prune();
         if state.closed {
@@ -309,6 +339,7 @@ impl Jobs {
                 kind,
                 progress: progress.clone(),
                 instance: instance.into(),
+                source: source.map(str::to_owned),
                 token: CancellationToken::new(),
                 result: None,
                 work: Some(Box::new(move |ctx| Box::pin(work(ctx)))),
@@ -373,12 +404,15 @@ impl Jobs {
     pub fn cancel(&self, key: &str) -> Result<Progress> {
         self.inner.lock().unwrap().cancel(key)
     }
-    pub fn invalidate(&self, item: &str, instance: &str) {
+    pub fn invalidate(&self, item: &str, instance: &str, source: &str) {
         let mut s = self.inner.lock().unwrap();
         let targets: Vec<_> = s
             .jobs
             .iter()
-            .filter(|(_, j)| j.progress.item_id == item && j.instance == instance)
+            .filter(|(_, j)| {
+                (j.progress.item_id == item && j.instance == instance)
+                    || j.source.as_deref() == Some(source)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for key in targets {

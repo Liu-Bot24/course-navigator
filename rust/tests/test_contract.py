@@ -546,3 +546,36 @@ def test_running_download_allows_generation(tmp_path, monkeypatch, task):
     assert saved["local_video_path"]
     assert saved["video_source_type"] == "workspace"
     assert saved["study"]
+
+@pytest.mark.usefixtures("backend")
+def test_deleting_course_cancels_unbound_extraction(tmp_path):
+    from test_data_integrity import terminal
+
+    from threading import Event
+
+    directory = tmp_path / ".runner"
+    started, release = ((runner_fixture.Barrier(directory), runner_fixture.Barrier(directory))
+                        if directory.exists() else (Event(), Event()))
+    first = "https://www.youtube.com/watch?v=first"
+    second = "https://www.youtube.com/watch?v=second"
+
+    class BlockingRunner(test_app.FakeRunner):
+        def fetch_metadata(self, request):
+            return super().fetch_metadata(request).model_copy(update={"id": request.url.split("v=")[-1]})
+
+        def extract_subtitles(self, *args, **kwargs):
+            started.set()
+            assert release.wait(8)
+            return super().extract_subtitles(*args, **kwargs)
+
+    client = test_app.make_client(tmp_path, runner=BlockingRunner())
+    client.post("/api/extract-jobs", json={"url": first}).raise_for_status()
+    try:
+        assert started.wait(3)
+        job = client.post("/api/extract-jobs", json={"url": second}).json()
+        item = client.post("/api/preview", json={"url": second}).json()
+        client.delete(f"/api/items/{item['id']}").raise_for_status()
+        result = terminal(client, job["job_id"])
+        assert (result["status"], result["message"]) == ("cancelled", "字幕提取已取消")
+    finally:
+        release.set()
