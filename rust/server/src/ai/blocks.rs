@@ -141,6 +141,32 @@ pub(super) fn outline(blocks: &[V]) -> V {
  node(id,string(&b["title"]),summary,V::Array(children))
  }).collect())
 }
+fn normalize_outline(n: &V) -> V {
+    let mut node = n.clone();
+    // Pydantic accepts single underscores inside float strings.
+    for key in ["start", "end"] {
+        let value = string(&n[key]).trim();
+        if value.contains('_')
+            && !value.contains("__")
+            && !value.starts_with('_')
+            && !value.ends_with('_')
+        {
+            if let Ok(number) = value.replace('_', "").parse::<f64>() {
+                if let Some(number) = serde_json::Number::from_f64(number) {
+                    node[key] = V::Number(number);
+                }
+            }
+        }
+    }
+    node["children"] = V::Array(
+        list(&n["children"])
+            .iter()
+            .filter(|child| child.is_object())
+            .map(normalize_outline)
+            .collect(),
+    );
+    node
+}
 fn calibrate(n: &V, blocks: &[V]) -> V {
     static ID: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"block-\d+").unwrap());
@@ -157,7 +183,7 @@ fn calibrate(n: &V, blocks: &[V]) -> V {
         references.extend(&children)
     }
     let mut v = n.clone();
-    if !references.is_empty() && n["start"].is_number() && n["end"].is_number() {
+    if !references.is_empty() {
         v["start"] = json!(references.iter().map(|x| num(&x["start"])).reduce(f64::min));
         v["end"] = json!(references.iter().map(|x| num(&x["end"])).reduce(f64::max));
     }
@@ -194,7 +220,8 @@ impl Run<'_> {
         let mut nodes = vec![];
         let lib = self.service.lib.lock().unwrap();
         for x in list(&v["outline"]).iter().filter(|x| x.is_object()) {
-            nodes.push(lib.models.validate("OutlineNode", &calibrate(x, blocks))?)
+            let node = lib.models.validate("OutlineNode", &normalize_outline(x))?;
+            nodes.push(calibrate(&node, blocks));
         }
         Ok(if nodes.is_empty() {
             outline(blocks)

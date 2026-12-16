@@ -17,7 +17,7 @@ from course_navigator.library import CourseLibrary
 from course_navigator.models import CourseItem
 from test_diff import course, python_client
 
-CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long".split()
+CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long outline_strings".split()
 
 
 def encode(value):
@@ -95,6 +95,10 @@ def answer(case, system, user, first):
     if system.startswith("Write the high"):
         return dict(high_fidelity_text=[] if case == "invalid_layer" else "详解")
     if system.startswith("Build"):
+        if case == "outline_strings":
+            return {"outline": [dict(id="parent", start="1", end="2", title="标题", summary="小结",
+                                     children=[dict(id="block-1", start="12.5", end="13.5", title="子节", summary="概述"),
+                                               dict(id="leaf", start="21.5", end="9_9.75", title="子节", summary="概述")])]}
         return {"outline": [dict(id="block-1", start=1, end=2, title="标题", summary="小结")]}
     if system.startswith("You are an ASR candidate") or system.startswith("You repair malformed JSON."):
         if case == "asr_repair" and first and system.startswith("You are"):
