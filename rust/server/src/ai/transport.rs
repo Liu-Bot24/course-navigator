@@ -128,12 +128,14 @@ async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
     let r = request.send().await.map_err(network)?;
     let status = r.status();
     let url = r.url().to_string();
-    let encoding = r
+    let encodings: Vec<_> = r
         .headers()
-        .get("content-encoding")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
+        .get_all("content-encoding")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .collect();
     let location_header = r
         .headers()
         .get("location")
@@ -160,25 +162,27 @@ async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
         }
         return Err(error);
     }
-    let mut buf = vec![];
-    let raw = match encoding.as_str() {
-        "gzip" => {
-            flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut buf)?;
-            &buf[..]
-        }
-        "deflate" => {
-            if flate2::read::ZlibDecoder::new(&bytes[..])
-                .read_to_end(&mut buf)
-                .is_err()
-            {
-                buf.clear();
-                flate2::read::DeflateDecoder::new(&bytes[..]).read_to_end(&mut buf)?;
+    let mut raw = bytes;
+    for encoding in encodings.iter().rev() {
+        let mut decoded = Vec::new();
+        match encoding.as_str() {
+            "gzip" => {
+                flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut decoded)?;
             }
-            &buf[..]
+            "deflate" => {
+                if flate2::read::ZlibDecoder::new(&raw[..])
+                    .read_to_end(&mut decoded)
+                    .is_err()
+                {
+                    decoded.clear();
+                    flate2::read::DeflateDecoder::new(&raw[..]).read_to_end(&mut decoded)?;
+                }
+            }
+            _ => continue,
         }
-        _ => &bytes[..],
-    };
-    let text = String::from_utf8_lossy(raw);
+        raw = decoded.into();
+    }
+    let text = String::from_utf8_lossy(&raw);
     serde_json::from_str(&text).map_err(|e| {
         let (msg, line, col) = location(&text, &e);
         let (_, pos) = navigator_core::library::json_error(&text, &e);

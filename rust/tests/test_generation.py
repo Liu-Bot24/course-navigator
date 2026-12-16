@@ -2,6 +2,8 @@
 import difflib
 import gzip
 import json
+import gzip
+import zlib
 import os
 import re
 import threading
@@ -17,7 +19,7 @@ from course_navigator.library import CourseLibrary
 from course_navigator.models import CourseItem
 from test_diff import course, python_client
 
-CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long outline_strings guide_values".split()
+CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long outline_strings guide_values layered_encoding".split()
 
 
 def encode(value):
@@ -206,9 +208,14 @@ def mock(tape):
             self.send_header("content-type", "application/json")
             if row["status"] != 200:
                 self.send_header("retry-after", "0")
+            body = row["response"].encode()
+            if tape.case == "layered_encoding":
+                self.send_header("content-encoding", "GZip, Identity")
+                self.send_header("content-encoding", " DeFLate ")
+                body = zlib.compress(gzip.compress(body))
             self.end_headers()
             try:
-                self.wfile.write(row["response"].encode())
+                self.wfile.write(body)
             except OSError:
                 pass
 
