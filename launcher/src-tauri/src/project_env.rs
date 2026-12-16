@@ -73,20 +73,64 @@ pub(super) fn update_env_text_with_values(
 }
 
 pub fn data_dir(config: &LauncherConfig, values: &BTreeMap<String, String>) -> PathBuf {
+    let support = crate::config::application_support_dir();
+    let project = Path::new(&config.project_root);
+    let legacy_runtime = crate::config::runtime_project_dir_for_support(&support);
+    let legacy = if project != support && project.is_dir() {
+        Some(project)
+    } else if legacy_runtime.is_dir() {
+        Some(legacy_runtime.as_path())
+    } else {
+        None
+    };
     let key = "COURSE_NAVIGATOR_DATA_DIR";
-    if let Some(dir) = std::env::var(key)
-        .ok()
-        .or_else(|| values.get(key).cloned())
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Path::new(&config.project_root).join(dir);
+    let configured = std::env::var(key).ok().or_else(|| values.get(key).cloned());
+    match (legacy, configured) {
+        (Some(root), Some(dir)) => root.join(dir),
+        (Some(root), None) => root.join(".course-navigator"),
+        (None, Some(dir)) if !dir.is_empty() => project.join(dir),
+        (None, _) => support.join("data"),
     }
-    crate::config::application_support_dir().join("data")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_dir_preserves_legacy_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let legacy = directory.path().join("legacy");
+        fs::create_dir(&legacy).unwrap();
+        let config = |project: &Path| LauncherConfig {
+            project_root: project.to_string_lossy().into_owned(),
+            ..crate::config::default_config()
+        };
+        let key = "COURSE_NAVIGATOR_DATA_DIR";
+        assert_eq!(
+            data_dir(&config(&legacy), &BTreeMap::new()),
+            legacy.join(".course-navigator")
+        );
+        assert_eq!(
+            data_dir(
+                &config(&legacy),
+                &BTreeMap::from([(key.into(), String::new())])
+            ),
+            legacy
+        );
+        assert_eq!(
+            data_dir(
+                &config(&legacy),
+                &BTreeMap::from([(key.into(), " ".into())])
+            ),
+            legacy.join(" ")
+        );
+        let support = crate::config::application_support_dir();
+        assert_eq!(
+            data_dir(&config(&support), &BTreeMap::new()),
+            support.join("data")
+        );
+    }
 
     #[test]
     fn single_line_settings_round_trip_without_changing_unmanaged_lines() {
