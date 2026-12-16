@@ -172,3 +172,28 @@ fn migration_is_exact_atomic_and_never_overwrites_changes() {
         );
     }
 }
+
+#[test]
+fn server_setting_quotes_round_trip_control_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = dir.path().join("settings.env");
+    let models = Models::default();
+    let open = || Settings::load(Some(env.clone()), dir.path().into(), None, &models).unwrap();
+    let fixture = "begin\u{8}\u{c}\u{1}\t\r\n\"\\end";
+    let payload = json!({"custom":{"api_key":fixture}});
+    open()
+        .update(
+            "online-asr",
+            models
+                .validate("OnlineAsrSettingsUpdate", &payload)
+                .unwrap(),
+            &payload,
+        )
+        .unwrap();
+    let text = fs::read_to_string(env).unwrap();
+    let actual = navigator_shared::parse_env_text(&text);
+    assert_eq!(actual["COURSE_NAVIGATOR_CUSTOM_ASR_API_KEY"], fixture);
+    assert!(text.contains(
+        "COURSE_NAVIGATOR_CUSTOM_ASR_API_KEY=\"begin\u{8}\u{c}\u{1}\t\r\\n\\\"\\\\end\""
+    ));
+}

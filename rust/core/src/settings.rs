@@ -338,7 +338,13 @@ impl Settings {
             };
             updates.push((
                 format!("COURSE_NAVIGATOR_{}", k.to_uppercase()),
-                serde_json::to_string(&value).unwrap(),
+                format!(
+                    "\"{}\"",
+                    value
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"")
+                        .replace('\n', "\\n")
+                ),
             ));
         };
         let model = &values["model"];
