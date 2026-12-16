@@ -31,7 +31,7 @@ use navigator_core::{
     bad, cookies, courses,
     library::{private_text, Library},
     missing,
-    settings::{Environment, Settings},
+    settings::{Environment, NativeSettingsEdit, Settings},
     string, Error, Result,
 };
 use serde_json::{json, Value as V};
@@ -119,11 +119,14 @@ impl Service {
     /// process just because it answers on a previously configured port.
     pub fn edit_settings<T>(
         &self,
+        section: NativeSettingsEdit,
         edit: impl FnOnce() -> std::result::Result<T, String>,
     ) -> std::result::Result<T, String> {
         let mut settings = self.settings.lock().map_err(|_| "服务设置不可用")?;
         let result = edit()?;
-        settings.reload().map_err(|_| "无法重新加载服务设置")?;
+        settings
+            .reload(section)
+            .map_err(|_| "无法重新加载服务设置")?;
         Ok(result)
     }
 

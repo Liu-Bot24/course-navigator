@@ -297,6 +297,7 @@ impl ServiceState {
 pub fn edit_settings<T>(
     state: Option<&ServiceState>,
     config: &LauncherConfig,
+    section: navigator_core::settings::NativeSettingsEdit,
     edit: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let _guard = match state {
@@ -307,7 +308,7 @@ pub fn edit_settings<T>(
         None => None,
     };
     if let Some(service) = state.and_then(ServiceState::service) {
-        service.edit_settings(edit)
+        service.edit_settings(section, edit)
     } else if service_may_be_running(state, config) {
         Err("服务没有响应，未能同步，请先停止服务。".into())
     } else {
@@ -950,6 +951,69 @@ mod tests {
         assert!(!state.has_live_service());
         begin().unwrap();
         assert!(state.ready(&c));
+        stop_configured_services(&state, &c).unwrap();
+    }
+
+    #[test]
+    fn embedded_model_save_keeps_live_search_and_cache_settings() {
+        use navigator_core::settings::NativeSettingsEdit;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("index.html"),
+            "<title>Course Navigator</title>",
+        )
+        .unwrap();
+        let env = dir.path().join("fixture.env");
+        let mut c = config();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        c.web_port = listener.local_addr().unwrap().port();
+        c.project_root = dir.path().display().to_string();
+        std::fs::write(
+            &env,
+            "COURSE_NAVIGATOR_ASR_SEARCH_RESULT_LIMIT=3\nCOURSE_NAVIGATOR_LLM_MODEL=before\n",
+        )
+        .unwrap();
+        let state = ServiceState::new();
+        start(
+            &state,
+            &c,
+            Config {
+                workspace: dir.path().join("library"),
+                data: dir.path().join("data"),
+                env: Some(env.clone()),
+                dist: Some(dir.path().into()),
+                web_host: c.web_host.clone(),
+                web_port: c.web_port,
+                probe: None,
+            },
+            Some(listener),
+            &|_| {},
+        )
+        .unwrap();
+        let read = |path: &str| -> serde_json::Value {
+            let response = http_get(&c.web_host, c.web_port, path).unwrap();
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 200"));
+            serde_json::from_str(body).unwrap()
+        };
+        let search = read("/api/settings/asr-search");
+        let before = read("/api/settings/asr-cache");
+
+        edit_settings(Some(&state), &c, NativeSettingsEdit::ModelAndOnlineAsr, || {
+            std::fs::write(
+                &env,
+                "COURSE_NAVIGATOR_LLM_MODEL=after\nCOURSE_NAVIGATOR_LLM_BASE_URL=https://fixture.invalid\n\
+                 COURSE_NAVIGATOR_ONLINE_ASR_PROVIDER=groq\nCOURSE_NAVIGATOR_ASR_SEARCH_RESULT_LIMIT=9\n",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        assert_eq!(read("/api/settings/model")["profiles"][0]["model"], "after");
+        assert_eq!(read("/api/settings/online-asr")["provider"], "groq");
+        assert_eq!(read("/api/settings/asr-search"), search);
+        assert_eq!(read("/api/settings/asr-cache"), before);
         stop_configured_services(&state, &c).unwrap();
     }
 

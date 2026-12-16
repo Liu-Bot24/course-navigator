@@ -133,6 +133,12 @@ impl Environment {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum NativeSettingsEdit {
+    ModelAndOnlineAsr,
+    AsrCache,
+}
+
 pub struct Settings {
     path: Option<PathBuf>,
     data: PathBuf,
@@ -150,15 +156,39 @@ impl Settings {
         Self::read_file(path, data, models, Default::default())
     }
 
-    // Launcher edits and HTTP updates share the service settings lock.
-    // Reload without replacing the file leases held by running jobs.
-    pub fn reload(&mut self) -> Result<()> {
-        *self = Self::read_file(
-            self.path.clone(),
-            self.data.clone(),
-            &Models::default(),
-            self.artifacts.clone(),
-        )?;
+    // The launcher writes the file first, then synchronizes only the sections
+    // it saved. Keep startup defaults and file leases for unrelated settings.
+    pub fn reload(&mut self, edit: NativeSettingsEdit) -> Result<()> {
+        let environment = Environment::from_text(&read(self.path.as_deref())?);
+        let mut saved = Self::decode(&environment.0, &Models::default())?;
+        match edit {
+            NativeSettingsEdit::ModelAndOnlineAsr => {
+                let model = saved["model"].take();
+                let mut online = saved["online-asr"].take();
+                // The 0.1.9 launcher sent the saved provider fields to the
+                // settings API. Generic environment credentials were not sent.
+                for service in SERVICES.into_iter().filter(|s| section(s) == "online-asr") {
+                    online[service]["api_key"] = json!(environment
+                        .0
+                        .get(&format!("COURSE_NAVIGATOR_{}_API_KEY", prefix(service))));
+                }
+                let next_model =
+                    Self::apply_update("model", &self.values["model"], model.clone(), &model)?;
+                let next_online = Self::apply_update(
+                    "online-asr",
+                    &self.values["online-asr"],
+                    online.clone(),
+                    &online,
+                )?;
+                self.values["model"] = next_model;
+                self.values["online-asr"] = next_online;
+            }
+            NativeSettingsEdit::AsrCache => {
+                self.values["asr-cache"] = saved["asr-cache"].take();
+                self.auto_cleanup();
+            }
+        }
+        self.environment = environment;
         Ok(())
     }
 
@@ -314,21 +344,45 @@ impl Settings {
         }
         out
     }
-    pub fn update(&mut self, kind: &str, mut req: V, raw: &V) -> Result<V> {
-        let original = read(self.path.as_deref())?;
-        let models = Models::default();
-        let stored = if self.path.is_some() {
-            Self::decode(
+    pub fn update(&mut self, kind: &str, req: V, raw: &V) -> Result<V> {
+        let next = Self::apply_update(kind, &self.values[kind], req.clone(), raw)?;
+        if let Some(p) = &self.path {
+            let original = read(Some(p))?;
+            let stored = Self::decode(
                 &Environment::file_vars(parse_env_pairs_with_environment(
                     &original,
                     &BTreeMap::new(),
                 )),
-                &models,
-            )?
-        } else {
-            self.values.clone()
-        };
-        let mut next = stored.clone();
+                &Models::default(),
+            )?;
+            // Only carry secrets from the file into the file. The live update
+            // retains eligible startup credentials in memory.
+            let on_disk = Self::apply_update(kind, &stored[kind], req, raw)?;
+            let text = Self::updated_text(
+                kind,
+                &original.replace("\r\n", "\n"),
+                &stored[kind],
+                &self.values[kind],
+                &on_disk,
+                raw,
+            );
+            private_text(p, &text).map_err(|_| {
+                Error(
+                    500,
+                    json!("无法保存设置，原设置保持不变。请检查磁盘空间和写入权限。"),
+                )
+            })?;
+            self.environment = Environment::from_text(&text);
+        }
+        self.values[kind] = next;
+        if kind == "asr-cache" {
+            self.auto_cleanup();
+        }
+        Ok(self.public(kind))
+    }
+
+    fn apply_update(kind: &str, current: &V, mut req: V, raw: &V) -> Result<V> {
+        let mut next = current.clone();
         if kind == "model" {
             let profiles = req["profiles"].as_array_mut().unwrap();
             if profiles.is_empty() {
@@ -347,7 +401,7 @@ impl Settings {
                 if p["name"] == "" {
                     p["name"] = p["model"].clone();
                 }
-                let previous = stored[kind]["profiles"]
+                let previous = current["profiles"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -374,17 +428,17 @@ impl Settings {
                     }
                 }
             }
-            next[kind] = req;
+            return Ok(req);
         } else {
             for (k, v) in req.as_object().unwrap() {
                 if v.is_null() {
                     continue;
                 }
                 if !v.is_object() {
-                    next[kind][k] = v.clone();
+                    next[k] = v.clone();
                     continue;
                 }
-                let row = &mut next[kind][k];
+                let row = &mut next[k];
                 for field in ["base_url", "model", "api_key"] {
                     if raw[k].get(field).is_none() || v.get(field).is_none() {
                         continue;
@@ -399,32 +453,7 @@ impl Settings {
                 }
             }
         }
-        if let Some(p) = &self.path {
-            let text = Self::updated_text(
-                kind,
-                &original.replace("\r\n", "\n"),
-                &stored[kind],
-                &self.values[kind],
-                &next[kind],
-                raw,
-            );
-            let environment = Environment::from_text(&text);
-            let values = Self::decode(&environment.vars(), &models)?;
-            private_text(p, &text).map_err(|_| {
-                Error(
-                    500,
-                    json!("无法保存设置，原设置保持不变。请检查磁盘空间和写入权限。"),
-                )
-            })?;
-            self.environment = environment;
-            self.values = values;
-        } else {
-            self.values = next;
-        }
-        if kind == "asr-cache" {
-            self.auto_cleanup();
-        }
-        Ok(self.public(kind))
+        Ok(next)
     }
     fn updated_text(kind: &str, input: &str, old: &V, effective: &V, row: &V, raw: &V) -> String {
         let mut updates = Vec::new();

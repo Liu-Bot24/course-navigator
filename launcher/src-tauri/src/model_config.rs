@@ -179,12 +179,17 @@ pub fn save_model_config(
     config: &LauncherConfig,
     input: LauncherModelConfigInput,
 ) -> Result<LauncherModelConfig, String> {
-    runtime::edit_settings(state, config, || {
-        let current = load_stored_settings(config)?;
-        let settings = input_to_stored_settings(input, current)?;
-        write_model_env(config, &settings)?;
-        Ok(public_model_config(settings))
-    })
+    runtime::edit_settings(
+        state,
+        config,
+        navigator_core::settings::NativeSettingsEdit::ModelAndOnlineAsr,
+        || {
+            let current = load_stored_settings(config)?;
+            let settings = input_to_stored_settings(input, current)?;
+            write_model_env(config, &settings)?;
+            Ok(public_model_config(settings))
+        },
+    )
 }
 
 pub fn set_model_role(

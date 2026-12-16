@@ -80,3 +80,71 @@ def test_model_requests_use_dotenv_proxy_and_no_proxy(rust_client, tmp_path):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_process_settings_take_effect_again_only_at_startup(rust_client, tmp_path, monkeypatch):
+    import os
+    from dotenv import dotenv_values
+    from fastapi.testclient import TestClient
+    from course_navigator import config
+    from course_navigator.app import create_app
+    from test_app import FakeRunner
+
+    process = {
+        "FIRECRAWL_API_URL": "https://process-firecrawl.invalid",
+        "OPENAI_API_KEY": "proc-fixture-key",
+        "COURSE_NAVIGATOR_ASR_SEARCH_RESULT_LIMIT": "7",
+        "COURSE_NAVIGATOR_ONLINE_ASR_PROVIDER": "openai",
+    }
+    stages = []
+    for backend in ("python", "rust"):
+        root = tmp_path / backend
+        root.mkdir()
+        env_path = root / "fixture.env"
+        env_path.write_text("COURSE_NAVIGATOR_ASR_SEARCH_RESULT_LIMIT=3\n", encoding="utf8")
+
+        def start():
+            if backend == "rust":
+                return rust_client(root, env_path=env_path, extra_env=process)
+            # Restore the pre-start environment, just as a restarted service gets a fresh process.
+            with monkeypatch.context() as patch:
+                for key, value in process.items():
+                    patch.setenv(key, value)
+                patch.setattr(config, "default_env_path", lambda: env_path)
+                for key in dotenv_values(env_path, interpolate=False):
+                    if key not in os.environ:
+                        # Track variables load_dotenv will add so teardown removes them.
+                        patch.setenv(key, "")
+                        patch.delenv(key)
+                settings = config.load_settings()
+            return TestClient(
+                create_app(data_dir=root, workspace_dir=root, settings=settings,
+                           env_path=env_path, runner=FakeRunner(), web_dist_dir=None),
+                base_url="http://127.0.0.1",
+            )
+
+        def state(client):
+            search = client.get("/api/settings/asr-search").json()
+            online = client.get("/api/settings/online-asr").json()
+            return (search["firecrawl"]["base_url"], search["result_limit"], online["openai"]["api_key_preview"])
+
+        client = start()
+        before = state(client)
+        client.put("/api/settings/asr-search", json={
+            "enabled": True, "firecrawl": {"base_url": None}, "result_limit": 4,
+        }).raise_for_status()
+        partial = state(client)
+        client.put("/api/settings/online-asr", json={
+            "openai": {"api_key": "save-fixture-key"},
+        }).raise_for_status()
+        saved = state(client)
+        restarted = state(start())
+        stages.append((before, partial, saved, restarted))
+
+    assert stages[0] == stages[1]
+    assert stages[0] == (
+        (process["FIRECRAWL_API_URL"], 7, "proc********-key"),
+        (None, 4, "proc********-key"),
+        (None, 4, "save********-key"),
+        (process["FIRECRAWL_API_URL"], 7, "save********-key"),
+    )

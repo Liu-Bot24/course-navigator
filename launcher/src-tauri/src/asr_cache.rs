@@ -31,7 +31,12 @@ pub fn set_auto_cleanup(
     config: &LauncherConfig,
     enabled: bool,
 ) -> Result<AsrCacheStatus, String> {
-    runtime::edit_settings(state, config, || write_auto_cleanup_env(config, enabled))?;
+    runtime::edit_settings(
+        state,
+        config,
+        navigator_core::settings::NativeSettingsEdit::AsrCache,
+        || write_auto_cleanup_env(config, enabled),
+    )?;
     if enabled {
         let env = read_project_env(config);
         if cache_size_bytes(config, &env) > THRESHOLD_BYTES {
