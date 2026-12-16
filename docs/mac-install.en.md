@@ -6,9 +6,9 @@ When Course Navigator is provided as a macOS installer, you can install and laun
 
 - macOS.
 - Apple Silicon Mac. The current DMG and Homebrew Cask do not provide an Intel Mac build yet.
-- An internet connection on the first service start, so the app can prepare project runtime dependencies.
+- An internet connection the first time you use local ASR, to download the speech recognition model (about 148 MB).
 
-The app bundle includes yt-dlp, QuickJS-NG, uv, and ffmpeg/ffprobe. Users do not need to install these tools in Terminal before launching the app.
+The app bundle includes the local service along with yt-dlp, QuickJS-NG, and ffmpeg/ffprobe. Users do not need to install these tools in Terminal, and starting the service does not need an internet connection to prepare dependencies.
 
 ## Install The App
 
@@ -36,7 +36,7 @@ You can also install it manually:
 
 The Homebrew Cask and DMG use the same app bundle. For an unnotarized build, the first-open steps below apply to both install methods.
 
-On first launch, Course Navigator installs its runtime resources to:
+Settings and runtime data are stored in:
 
 ```text
 ~/Library/Application Support/Course Navigator/
@@ -44,7 +44,7 @@ On first launch, Course Navigator installs its runtime resources to:
 
 Course material is stored in `Workspace` by default. You can change the workspace location in the app.
 
-The first service start uses the bundled runtime tools to prepare local runtime dependencies. It needs an internet connection and can take a few minutes. Later starts are faster.
+When you upgrade from 0.1.9 or earlier, your existing settings are copied to `settings.env` in this folder, and the previous settings and runtime folder are kept unchanged.
 
 ## First Open Prompt
 

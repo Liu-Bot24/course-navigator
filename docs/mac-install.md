@@ -6,9 +6,9 @@ Course Navigator 提供 macOS 本地安装包时，可以像普通 Mac App 一�
 
 - macOS。
 - Apple Silicon Mac。当前 DMG 和 Homebrew Cask 暂不提供 Intel Mac 版本。
-- 首次启动服务时需要联网，用于准备项目运行依赖。
+- 第一次使用本地 ASR 时需要联网，下载约 148 MB 的语音识别模型。
 
-安装包内置 yt-dlp、QuickJS-NG、uv、ffmpeg/ffprobe 等基础运行工具；用户不需要先在终端安装这些工具。
+安装包内置本地服务，以及 yt-dlp、QuickJS-NG、ffmpeg/ffprobe 等运行工具；用户不需要先在终端安装这些工具，启动服务也不需要联网准备依赖。
 
 ## 安装 App
 
@@ -36,7 +36,7 @@ brew upgrade --cask liu-bot24/course-navigator/course-navigator
 
 Homebrew Cask 和 DMG 使用同一个 App 包。未公证版本首次打开时，下面的首次打开提示同样适用。
 
-首次启动会把运行资源安装到：
+设置和运行数据保存在：
 
 ```text
 ~/Library/Application Support/Course Navigator/
@@ -44,7 +44,7 @@ Homebrew Cask 和 DMG 使用同一个 App 包。未公证版本首次打开时�
 
 课程资料默认保存在同一目录下的 `Workspace`。你也可以在 App 中改到外置硬盘或其他稳定位置。
 
-第一次启动服务时，Course Navigator 会用内置运行工具准备本地运行依赖，需要联网，可能需要几分钟。之后再次启动会更快。
+从 0.1.9 或更早版本升级时，原有设置会复制到这个目录下的 `settings.env`，旧版的设置和运行目录保留不动。
 
 ## 首次打开提示
 
