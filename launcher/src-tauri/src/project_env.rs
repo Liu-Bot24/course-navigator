@@ -73,9 +73,19 @@ pub(super) fn update_env_text_with_values(
 }
 
 pub fn data_dir(config: &LauncherConfig, values: &BTreeMap<String, String>) -> PathBuf {
-    let support = crate::config::application_support_dir();
-    let project = Path::new(&config.project_root);
-    let legacy_runtime = crate::config::runtime_project_dir_for_support(&support);
+    let key = "COURSE_NAVIGATOR_DATA_DIR";
+    let configured = std::env::var(key).ok();
+    data_dir_for_support(
+        Path::new(&config.project_root),
+        &crate::config::application_support_dir(),
+        configured
+            .as_deref()
+            .or_else(|| values.get(key).map(String::as_str)),
+    )
+}
+
+fn data_dir_for_support(project: &Path, support: &Path, configured: Option<&str>) -> PathBuf {
+    let legacy_runtime = crate::config::runtime_project_dir_for_support(support);
     let legacy = if project != support && project.is_dir() {
         Some(project)
     } else if legacy_runtime.is_dir() {
@@ -83,8 +93,6 @@ pub fn data_dir(config: &LauncherConfig, values: &BTreeMap<String, String>) -> P
     } else {
         None
     };
-    let key = "COURSE_NAVIGATOR_DATA_DIR";
-    let configured = std::env::var(key).ok().or_else(|| values.get(key).cloned());
     match (legacy, configured) {
         (Some(root), Some(dir)) => root.join(dir),
         (Some(root), None) => root.join(".course-navigator"),
@@ -102,33 +110,32 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let legacy = directory.path().join("legacy");
         fs::create_dir(&legacy).unwrap();
-        let config = |project: &Path| LauncherConfig {
-            project_root: project.to_string_lossy().into_owned(),
-            ..crate::config::default_config()
-        };
-        let key = "COURSE_NAVIGATOR_DATA_DIR";
+        let support = directory.path().join("support");
+        fs::create_dir(&support).unwrap();
+
         assert_eq!(
-            data_dir(&config(&legacy), &BTreeMap::new()),
+            data_dir_for_support(&legacy, &support, None),
             legacy.join(".course-navigator")
         );
+        assert_eq!(data_dir_for_support(&legacy, &support, Some("")), legacy);
         assert_eq!(
-            data_dir(
-                &config(&legacy),
-                &BTreeMap::from([(key.into(), String::new())])
-            ),
-            legacy
-        );
-        assert_eq!(
-            data_dir(
-                &config(&legacy),
-                &BTreeMap::from([(key.into(), " ".into())])
-            ),
+            data_dir_for_support(&legacy, &support, Some(" ")),
             legacy.join(" ")
         );
-        let support = crate::config::application_support_dir();
         assert_eq!(
-            data_dir(&config(&support), &BTreeMap::new()),
+            data_dir_for_support(&support, &support, None),
             support.join("data")
+        );
+        assert_eq!(
+            data_dir_for_support(&support, &support, Some("")),
+            support.join("data")
+        );
+
+        let installed_runtime = crate::config::runtime_project_dir_for_support(&support);
+        fs::create_dir_all(&installed_runtime).unwrap();
+        assert_eq!(
+            data_dir_for_support(&support, &support, None),
+            installed_runtime.join(".course-navigator")
         );
     }
 

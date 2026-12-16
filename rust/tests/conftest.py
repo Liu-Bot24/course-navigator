@@ -14,6 +14,24 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 
+SETTINGS_ENV_KEYS = {
+    "OPENAI_API_KEY", "GROQ_API_KEY", "XAI_API_KEY", "TAVILY_API_KEY",
+    "FIRECRAWL_API_KEY", "FIRECRAWL_API_URL",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "REQUEST_METHOD",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE", "PYTHON_DOTENV_DISABLED",
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings_environment(monkeypatch):
+    # Python runs in this process. Rust inherits the same baseline from
+    # rust_client, after any explicit per-test environment has been applied.
+    for key in list(os.environ):
+        name = key.upper()
+        if name.startswith("COURSE_NAVIGATOR_") or name in SETTINGS_ENV_KEYS:
+            monkeypatch.delenv(key)
+
+
 @pytest.fixture(scope="session")
 def binary():
     if path := os.environ.get("CN_TEST_SERVER"):

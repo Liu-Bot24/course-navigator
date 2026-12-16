@@ -86,14 +86,23 @@ pub(crate) fn application_support_dir() -> PathBuf {
 
 #[cfg(target_os = "windows")]
 fn platform_application_support_dir() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("LOCALAPPDATA"))
+    windows_application_support_dir(
+        std::env::var_os("APPDATA"),
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("USERPROFILE"),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn windows_application_support_dir(
+    appdata: Option<std::ffi::OsString>,
+    local_appdata: Option<std::ffi::OsString>,
+    profile: Option<std::ffi::OsString>,
+) -> PathBuf {
+    appdata
+        .or(local_appdata)
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(PathBuf::from)
-                .map(|profile| profile.join("AppData").join("Roaming"))
-        })
+        .or_else(|| profile.map(|path| PathBuf::from(path).join("AppData").join("Roaming")))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Course Navigator")
 }
@@ -272,12 +281,28 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn windows_application_support_dir_uses_windows_profile_location() {
-        let support_dir = application_support_dir();
-        let support = support_dir.to_string_lossy();
-
-        assert!(support.ends_with(r"Course Navigator"));
-        assert!(!support.contains("Library"));
-        assert!(!support.contains("Application Support"));
+        let appdata = r"C:\Fixture\Roaming";
+        let local = r"C:\Fixture\Local";
+        let profile = r"C:\Fixture\User";
+        assert_eq!(
+            windows_application_support_dir(
+                Some(appdata.into()),
+                Some(local.into()),
+                Some(profile.into())
+            ),
+            Path::new(appdata).join("Course Navigator")
+        );
+        assert_eq!(
+            windows_application_support_dir(None, Some(local.into()), Some(profile.into())),
+            Path::new(local).join("Course Navigator")
+        );
+        assert_eq!(
+            windows_application_support_dir(None, None, Some(profile.into())),
+            Path::new(profile)
+                .join("AppData")
+                .join("Roaming")
+                .join("Course Navigator")
+        );
     }
 
     #[test]
