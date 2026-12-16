@@ -13,8 +13,14 @@ fn apply_guide(s: &mut V, g: &V) {
         s[key] = V::Array(
             list(&g[key])
                 .iter()
-                .filter(|x| !string(x).trim().is_empty())
-                .cloned()
+                .map(navigator_core::inputs::python_str)
+                .filter(|x| {
+                    !x.trim_matches(|c: char| {
+                        c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+                    })
+                    .is_empty()
+                })
+                .map(V::String)
                 .collect(),
         )
     }

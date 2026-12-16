@@ -31,6 +31,82 @@ fn float(n: f64, python: bool) -> String {
     }
     s.to_owned()
 }
+pub fn python_str(v: &Value) -> String {
+    if let Value::String(value) = v {
+        return value.clone();
+    }
+    let mut out = String::new();
+    write_repr(&mut out, v);
+    out
+}
+
+fn repr_string(out: &mut String, value: &str) {
+    static NONPRINTABLE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{C}\p{Z}]").unwrap());
+    let quote = if value.contains('\'') && !value.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    out.push(quote);
+    for c in value.chars() {
+        match c {
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '\t' => out.push_str(r"\t"),
+            '\\' => out.push_str(r"\\"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            ' ' => out.push(c),
+            c if NONPRINTABLE.is_match(c.encode_utf8(&mut [0; 4])) => {
+                let code = u32::from(c);
+                match code {
+                    0..=0xff => write!(out, "\\x{code:02x}").unwrap(),
+                    0x100..=0xffff => write!(out, "\\u{code:04x}").unwrap(),
+                    _ => write!(out, "\\U{code:08x}").unwrap(),
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push(quote);
+}
+
+fn write_repr(out: &mut String, v: &Value) {
+    match v {
+        Value::Null => out.push_str("None"),
+        Value::Bool(true) => out.push_str("True"),
+        Value::Bool(false) => out.push_str("False"),
+        Value::String(s) => repr_string(out, s),
+        Value::Array(values) => {
+            out.push('[');
+            for (i, value) in values.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(", ");
+                }
+                write_repr(out, value);
+            }
+            out.push(']');
+        }
+        Value::Object(values) => {
+            out.push('{');
+            for (i, (key, value)) in values.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(", ");
+                }
+                repr_string(out, key);
+                out.push_str(": ");
+                write_repr(out, value);
+            }
+            out.push('}');
+        }
+        Value::Number(n) if n.is_f64() => out.push_str(&float(n.as_f64().unwrap(), true)),
+        Value::Number(n) => write!(out, "{n}").unwrap(),
+    }
+}
+
 pub fn dumps(v: &Value, pretty: bool) -> String {
     let mut out = String::new();
     write_json(&mut out, v, pretty, false, 0);

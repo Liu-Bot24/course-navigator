@@ -17,7 +17,7 @@ from course_navigator.library import CourseLibrary
 from course_navigator.models import CourseItem
 from test_diff import course, python_client
 
-CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long outline_strings".split()
+CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long outline_strings guide_values".split()
 
 
 def encode(value):
@@ -63,6 +63,8 @@ def answer(case, system, user, first):
     if system.startswith("Translate the course"):
         return {"translated_title": "课程译名"}
     if system.startswith("Output"):
+        if case == "guide_values":
+            return {"beginner_focus": [7, 2.5, True, None, {"k": "v"}, [1, False], "  原文  ", " "]}
         return dict(one_line="导览", beginner_focus=["导言"], prerequisites=["基础"])
     if system.startswith("Verify"):
         return {"already_target_language": [True for _ in json.loads(user)]}
