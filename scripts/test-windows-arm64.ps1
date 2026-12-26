@@ -1,3 +1,5 @@
+using namespace System.Windows.Automation
+
 # Run only on a disposable GitHub-hosted Windows ARM runner.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -52,14 +54,32 @@ New-Item -ItemType Directory "$support/models","$support/workspace" | Out-Null
     apiPort=18000; webHost='127.0.0.1'; webPort=15173; openBrowserOnStart=$false
 } | ConvertTo-Json | Set-Content "$support/launcher-config.json" -Encoding utf8NoBOM
 $env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP/LauncherWebView"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19222 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $app = Start-Process $launcher -WindowStyle Hidden -PassThru
 try {
-    Start-Sleep -Seconds 4
-    if ($app.HasExited) { throw "Launcher exited with code $($app.ExitCode)" }
-    Write-Host "Launcher running, WebView2 processes: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
-    node "$PSScriptRoot/start-test-service.mjs"
+    $buttons = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Button)
+    for ($i=0; $i -lt 40; $i++) {
+        Start-Sleep -Seconds 1
+        $app.Refresh()
+        if ($app.HasExited) { throw "Launcher exited with code $($app.ExitCode)" }
+        if (!$app.MainWindowHandle) { continue }
+        $window = [AutomationElement]::FromHandle($app.MainWindowHandle)
+        $controls = $window.FindAll([TreeScope]::Descendants, $buttons)
+        $start = $controls | Where-Object { $_.Current.Name.Trim() -eq '启动' -and $_.Current.IsEnabled } | Select-Object -First 1
+        if ($start) { break }
+    }
+    if (!$start) {
+        Write-Host "Window: $($app.MainWindowTitle) / $($app.MainWindowHandle)"
+        Write-Host "Buttons: $(($controls | ForEach-Object { $_.Current.Name }) -join ', ')"
+        throw 'No enabled Start button in the launcher'
+    }
+    $start.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     $base = 'http://127.0.0.1:15173'
+    for ($i=0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        try { if ((Invoke-RestMethod "$base/api/health" -TimeoutSec 3).ok) { break } } catch { }
+    }
     if (!(Invoke-RestMethod "$base/api/health").ok) { throw 'Service not healthy' }
     if ((Invoke-WebRequest $base).Content -notmatch '<div id="root"') { throw 'Web app missing' }
     $item = Invoke-RestMethod "$base/api/local-videos" -Method Post -Form @{file=Get-Item $media}
