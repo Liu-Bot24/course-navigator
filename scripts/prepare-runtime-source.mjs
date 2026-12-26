@@ -1,6 +1,7 @@
 import { isWebAsset, isLocalPackagingJunk, webBuildDir } from "./runtime-source-files.mjs";
 import { promises as fs } from "node:fs";
 import { component, components } from "./components.mjs";
+import { arm64, armCmake, checkWindowsBinaries } from "./windows-target.mjs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -51,8 +52,8 @@ async function prepareRuntimeTools() {
   await fs.mkdir(runtimeToolsDir, { recursive: true });
   const windows = process.platform === "win32";
   if (!windows && process.platform !== "darwin") return;
-  const platform = windows ? "windows" : "darwin-" + process.arch;
-  if (windows && process.arch !== "x64") throw new Error("Windows builds require x64");
+  const platform = arm64 ? "windows-arm64" : windows ? "windows" : "darwin-" + process.arch;
+  if (windows && process.arch !== "x64") throw new Error("Windows builds require x64 Node");
   if (!windows && process.env.COURSE_NAVIGATOR_MAC_ARCH && process.env.COURSE_NAVIGATOR_MAC_ARCH !== process.arch)
     throw new Error("Build on the target Mac architecture");
   const target = path.join(runtimeToolsDir, platform);
@@ -66,22 +67,27 @@ async function prepareRuntimeTools() {
   const { ffmpegDir } = await import("./build-ffmpeg.mjs");
   await fs.cp(ffmpegDir, path.join(target, "ffmpeg"), { recursive: true });
   await prepareExtractor(target, windows);
+  if (windows) await checkWindowsBinaries(target);
   await fs.writeFile(path.join(runtimeToolsDir, ".gitkeep"), "");
 }
 
-// The upstream v0.18.0 Darwin executables require macOS 26 on both architectures.
-async function buildMacQuickJS(target) {
-  const archive = await component("qjs-mac-source");
+// v0.18.0 has no Windows ARM64 binary, and Darwin binaries require macOS 26.
+async function buildQuickJS(target) {
+  const archive = await component("qjs-source");
   const dir = await fs.mkdtemp(path.join(rootDir, "output", "quickjs-"));
   const build = path.join(dir, "build");
-  const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: "11.0", BUILD_SHARED_LIBS: "OFF" };
+  const env = arm64 ? process.env : { ...process.env, MACOSX_DEPLOYMENT_TARGET: "11.0", BUILD_SHARED_LIBS: "OFF" };
+  const flags = arm64
+    ? ["-G", "Ninja", ...Object.entries(armCmake)
+        .filter(([key]) => key !== "CMAKE_GENERATOR" && !key.startsWith("CMAKE_CXX_"))
+        .map(([key, value]) => "-D" + key + "=" + value), '-DCMAKE_C_FLAGS_RELEASE=/O2 /DNDEBUG "/clang:-ffile-prefix-map=' + dir + '=quickjs"']
+    : ["-G", "Unix Makefiles", "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"];
   await execFileAsync("tar", ["-xf", archive, "-C", dir, "--strip-components", "1"]);
   await execFileAsync("cmake", [
-    "-S", dir, "-B", build, "-G", "Unix Makefiles",
-    "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
+    "-S", dir, "-B", build, ...flags, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
   ], { env });
-  await execFileAsync("cmake", ["--build", build, "--target", "qjs_exe", "--parallel", "4"], { env });
-  await copyExecutable(path.join(build, "qjs"), target);
+  await execFileAsync("cmake", ["--build", build, "--target", "qjs_exe", "--parallel", "4"], { env, maxBuffer: 16 * 1024 * 1024 });
+  await copyExecutable(path.join(build, arm64 ? "qjs.exe" : "qjs"), target);
   await fs.rm(dir, { recursive: true, force: true });
 }
 
@@ -90,33 +96,37 @@ async function prepareExtractor(target, windows) {
   const js = path.join(target, "quickjs");
   await fs.mkdir(dir);
   await fs.mkdir(js);
-  const ytKey = windows ? "yt-windows" : "yt-mac";
+  const ytKey = arm64 ? "yt-windows-arm64" : windows ? "yt-windows" : "yt-mac";
   const yt = path.join(dir, windows ? "yt-dlp.exe" : "yt-dlp");
   const qjs = path.join(js, windows ? "qjs.exe" : "qjs");
   await copyExecutable(await component(ytKey), yt);
-  if (windows) {
+  if (windows && !arm64) {
     await copyExecutable(await component("qjs-windows"), qjs);
   } else {
-    await buildMacQuickJS(qjs);
+    await buildQuickJS(qjs);
+  }
+  if (!windows) {
     const { stdout } = await execFileAsync(qjs, ["--version"]);
-    if ("v" + stdout.trim() !== components["qjs-mac-source"].version) throw new Error("Unexpected QuickJS version");
+    if ("v" + stdout.trim() !== components["qjs-source"].version) throw new Error("Unexpected QuickJS version");
   }
   await fs.copyFile(await component("qjs-license"), path.join(js, "LICENSE"));
   await fs.copyFile(await component("yt-license"), path.join(dir, "LICENSE"));
   await fs.copyFile(await component("yt-third-party"), path.join(dir, "THIRD_PARTY_LICENSES.txt"));
-  const { stdout } = await execFileAsync(yt, ["--ignore-config", "--version"]);
-  if (stdout.trim() !== components[ytKey].version) throw new Error("Unexpected yt-dlp version");
-  await execFileAsync(qjs, ["-e", "1+1"]);
+  if (!arm64) {
+    const { stdout } = await execFileAsync(yt, ["--ignore-config", "--version"]);
+    if (stdout.trim() !== components[ytKey].version) throw new Error("Unexpected yt-dlp version");
+    await execFileAsync(qjs, ["-e", "1+1"]);
+  }
   await fs.writeFile(path.join(target, "components.json"), JSON.stringify(components, null, 2));
 }
 
 async function prepareAsrWorker(platformDir) {
-  await import("./build-asr-worker.mjs");
+  const { output } = await import("./build-asr-worker.mjs");
   const target = path.join(platformDir, "asr");
   await fs.mkdir(target, { recursive: true });
-  const names = process.platform === "win32" ? ["asr-worker.exe", "asr-worker-avx2.exe"] : ["asr-worker"];
+  const names = arm64 ? ["asr-worker.exe"] : process.platform === "win32" ? ["asr-worker.exe", "asr-worker-avx2.exe"] : ["asr-worker"];
   for (const name of names) {
-    await copyExecutable(path.join(rootDir, "rust", "target", "bin", name), path.join(target, name));
+    await copyExecutable(path.join(output, name), path.join(target, name));
   }
   const license = "whisper.cpp-LICENSE";
   await fs.copyFile(path.join(rootDir, "rust", "asr-worker", license), path.join(target, license));

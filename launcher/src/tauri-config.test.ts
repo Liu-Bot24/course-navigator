@@ -113,6 +113,15 @@ describe("Tauri app shell", () => {
 
     expect(packageJson.scripts["prepare:runtime"]).toBe("node ../scripts/prepare-runtime-source.mjs");
     expect(packageJson.scripts["tauri:build:windows"]).toContain("tauri build --bundles nsis");
+    const arm = packageJson.scripts["tauri:build:windows:arm64"];
+    expect(arm).toContain("--windows-arm64");
+    expect(arm).toContain("--target aarch64-pc-windows-msvc");
+    expect(arm).toContain("--config src-tauri/windows/arm64.json");
+    const hooks = await readFile(resolve(testDir, "../src-tauri/windows/arm64-hooks.nsh"), "utf8");
+    expect(hooks).toContain("IsNativeARM64");
+    expect(hooks).toContain("installer-hooks.nsh");
+    expect(hooks).toContain("MUI_CUSTOMFUNCTION_GUIINIT");
+    expect(hooks).toContain("Section -CheckArm64Host");
   });
 
   it("ships prebuilt web pages instead of a Node.js runtime", async () => {
@@ -176,7 +185,9 @@ describe("Tauri app shell", () => {
     expect(prepareScript).not.toContain("writeMacNodeCliWrappers");
     expect(prepareScript).not.toContain('component("uv-"');
     expect(prepareScript).not.toContain("ffmpeg-ffprobe-static");
-    expect(runtimeSource).toContain("darwin-arm64");
+    expect(runtimeSource).toContain("platform_tool_dir");
+    const platforms = await readFile(resolve(testDir, "../../rust/server/src/processes.rs"), "utf8");
+    expect(platforms).toContain("darwin-arm64");
     expect(runtimeSource).toContain("Contents");
     expect(runtimeSource).toContain("Resources");
   });
@@ -186,10 +197,10 @@ describe("Tauri app shell", () => {
 
     const components = JSON.parse(await readFile(resolve(testDir, "../../scripts/components.json"), "utf-8"));
     expect(Object.keys(components).some(name => name.startsWith("uv-"))).toBe(false);
-    expect(components["qjs-mac-source"].version).toBe("v0.18.0");
+    expect(components["qjs-source"].version).toBe("v0.18.0");
     expect(components["qjs-windows"].url).toMatch(/qjs-windows-x86_64.exe$/);
     expect(prepareScript).toContain('component("qjs-windows")');
-    expect(prepareScript).toContain('component("qjs-mac-source")');
+    expect(prepareScript).toContain('component("qjs-source")');
     expect(prepareScript).toContain("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0");
     expect(components["yt-windows"].url).toMatch(/yt-dlp\.exe$/);
     expect(components["yt-mac"].url).toMatch(/yt-dlp_macos$/);

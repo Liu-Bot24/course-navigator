@@ -12,6 +12,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "npm run prepare:runtime && tauri build",
     "tauri:build:windows": "npm run prepare:runtime && tauri build --bundles nsis",
+    "tauri:build:windows:arm64": "npm run prepare:runtime -- --windows-arm64 && tauri build --bundles nsis --target aarch64-pc-windows-msvc --config src-tauri/windows/arm64.json",
     "dmg": "bash ../scripts/build-mac-dmg.sh"
   },
   "dependencies": {

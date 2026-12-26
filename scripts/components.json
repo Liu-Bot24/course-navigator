@@ -49,6 +49,31 @@
     "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst",
     "sha256": "6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356"
   },
+  "lame-arm64": {
+    "version": "3.100-3",
+    "url": "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-lame-3.100-3-any.pkg.tar.zst",
+    "sha256": "d5d3b5c7df1464c2dba2ccd1b42b84dca489d0eb5502f8b75ac3a566df932cb1"
+  },
+  "libiconv-arm64": {
+    "version": "1.19.1-1",
+    "url": "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-libiconv-1.19.1-1-any.pkg.tar.zst",
+    "sha256": "71091b7681d3e94820422793a8c23b612d52b1a858615d95acbb389cd3dd7206"
+  },
+  "libxml2-arm64": {
+    "version": "2.15.4-3",
+    "url": "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-libxml2-2.15.4-3-any.pkg.tar.zst",
+    "sha256": "e9834f865456b02022614f412c25aa998895ea241ff5977a609c260c5920fe94"
+  },
+  "zlib-arm64": {
+    "version": "1.4-3",
+    "url": "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-zlib-1.4-3-any.pkg.tar.zst",
+    "sha256": "8f4ec871cfa7d479916c66345fc661600ddace5d69933b615520b2b13e26bd25"
+  },
+  "yt-windows-arm64": {
+    "version": "2026.12.12",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_arm64.exe",
+    "sha256": "3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229"
+  },
   "yt-windows": {
     "version": "2026.12.12",
     "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
@@ -64,7 +89,7 @@
     "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe",
     "sha256": "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7"
   },
-  "qjs-mac-source": {
+  "qjs-source": {
     "version": "v0.18.0",
     "url": "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
     "sha256": "28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd"

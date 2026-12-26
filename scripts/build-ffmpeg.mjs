@@ -3,9 +3,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { root, components, component, digest } from "./components.mjs";
+import { arm64, checkWindowsBinaries } from "./windows-target.mjs";
 
 const windows = process.platform === "win32";
-const packages = windows ? ["llvm", "make", "pkgconf", "libxml2", "libiconv", "lame", "zlib"] : ["lame-mac-source"];
+const libraries = ["libxml2", "libiconv", "lame", "zlib"].map(k => arm64 ? k + "-arm64" : k);
+const packages = windows ? ["llvm", "make", "pkgconf", ...libraries] : ["lame-mac-source"];
 const script = fileURLToPath(new URL("./build-ffmpeg.sh", import.meta.url));
 const run = (cmd, args, options) => execFileSync(cmd, args, { encoding: "utf8", ...options }).trim();
 const shell = windows
@@ -47,20 +49,31 @@ async function build() {
     run("tar", ["-xf", await component(name), "-C", dest]);
   }
   await fs.writeFile(path.join(cwd, "build.sh"), source);
-  execFileSync(shell, ["build.sh"], { cwd, stdio: "inherit", env: { ...process.env, TMPDIR: cwd } });
+  execFileSync(shell, ["build.sh", arm64 ? "arm64" : process.arch], { cwd, stdio: "inherit", env: { ...process.env, TMPDIR: cwd } });
   const built = path.join(cwd, "build", "dist");
   const exe = windows ? ".exe" : "";
   const ffmpeg = path.join(built, "ffmpeg" + exe);
-  const version = run(ffmpeg, ["-version"]);
-  run(path.join(built, "ffprobe" + exe), ["-version"]);
-  if (!/^  https$/m.test(run(ffmpeg, ["-hide_banner", "-protocols"])) ||
+  if (windows) await checkWindowsBinaries(built);
+  // ARM64 programs cannot run on the x64 builder. Check the generated
+  // configuration here and exercise the installed programs on Windows on Arm.
+  const version = arm64 ? (await Promise.all(["config.h", "config_components.h"].map(
+    name => fs.readFile(path.join(cwd, "build", name), "utf8")))).join("\n") : run(ffmpeg, ["-version"]);
+  if (arm64) {
+    for (const flag of ["ARCH_AARCH64", "CONFIG_HTTPS_PROTOCOL", "CONFIG_LIBMP3LAME_ENCODER", "CONFIG_HLS_DEMUXER"]) {
+      if (!version.includes("#define " + flag + " 1")) throw new Error("Missing " + flag);
+    }
+    if (!version.includes("#define CONFIG_GPL 0")) throw new Error("Unexpected FFmpeg license");
+  } else {
+    run(path.join(built, "ffprobe" + exe), ["-version"]);
+    if (!/^  https$/m.test(run(ffmpeg, ["-hide_banner", "-protocols"])) ||
       /^ V..... [a-z0-9_]+ /m.test(run(ffmpeg, ["-hide_banner", "-encoders"])) ||
       !run(ffmpeg, ["-L"]).includes("Lesser General Public License")) {
-    throw new Error("Unexpected FFmpeg encoders or license");
+      throw new Error("Unexpected FFmpeg encoders or license");
+    }
   }
   const licenses = path.join(built, "licenses");
   await fs.mkdir(licenses);
-  if (windows) await fs.cp(path.join(cwd, "pack/ucrt64/share/licenses"), licenses, { recursive: true });
+  if (windows) await fs.cp(path.join(cwd, "pack", arm64 ? "clangarm64" : "ucrt64", "share/licenses"), licenses, { recursive: true });
   if (!windows) {
     const lame = path.join(cwd, "lame-" + components["lame-mac-source"].version);
     for (const name of ["COPYING", "LICENSE"]) {
@@ -73,7 +86,7 @@ async function build() {
     "FFmpeg (unmodified), LGPL v2.1 or later", components.ffmpeg.url, components.ffmpeg.sha256,
     "LAME (LGPL) https://lame.sourceforge.io/",
     ...(windows ? ["https://packages.msys2.org/"] : ["LAME built from unmodified source, static encoder only (--disable-decoder)"]),
-    version,
+    arm64 ? version.split("\n").find(line => line.startsWith("#define FFMPEG_CONFIGURATION ")) : version,
     JSON.stringify(inputs, null, 2),
   ].join("\n"));
   await fs.rm(dist, { recursive: true, force: true });

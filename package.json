@@ -20,8 +20,9 @@
     "launcher:dev": "npm --prefix launcher run tauri:dev",
     "launcher:build": "npm --prefix launcher run tauri:build",
     "launcher:build:windows": "npm --prefix launcher run tauri:build:windows",
+    "launcher:build:windows:arm64": "npm --prefix launcher run tauri:build:windows:arm64 --",
     "launcher:dmg": "npm --prefix launcher run dmg",
-    "launcher:test": "npm --prefix launcher run test",
+    "launcher:test": "node --test scripts/windows-target.test.mjs && npm --prefix launcher run test",
     "launcher:web": "npm --prefix launcher run dev",
     "launcher:build:web": "npm --prefix launcher run build"
   },

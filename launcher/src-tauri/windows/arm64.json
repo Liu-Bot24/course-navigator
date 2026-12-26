@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/arm64-hooks.nsh"
+      }
+    }
+  }
+}

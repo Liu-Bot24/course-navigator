@@ -49,10 +49,24 @@ case "$(uname -s)" in
     ;;
   MINGW*|MSYS*)
     export PATH="$PWD/pack/usr/bin:$PWD/pack/ucrt64/bin:$PWD/llvm-mingw-20261202-ucrt-x86_64/bin:/usr/bin"
-    deps=../pack/ucrt64
-    flags+=(--enable-schannel --disable-x86asm --target-os=mingw32 --arch=x86_64
-      --cc=clang --cxx=clang++ --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib
-      --strip=llvm-strip --windres=llvm-windres "--extra-cflags=-I$deps/include" "--extra-ldflags=-L$deps/lib")
+    # Do not publish the build machine's absolute path in assertion messages.
+    # Keep it out of configure's arguments, which are embedded in the DLLs.
+    export CFLAGS="-ffile-prefix-map=$(pwd -W)=."
+    if [[ "${1:-}" == arm64 ]]; then
+      deps=../pack/clangarm64
+      # Resolve from build/ so native pkgconf also works in non-ASCII paths.
+      export PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig"
+      unset PKG_CONFIG_PATH
+      flags+=(--enable-cross-compile --arch=aarch64 --pkg-config=pkg-config
+        --cc=aarch64-w64-mingw32-clang --cxx=aarch64-w64-mingw32-clang++
+        --windres=aarch64-w64-mingw32-windres)
+    else
+      deps=../pack/ucrt64
+      flags+=(--arch=x86_64 --cc=clang --cxx=clang++ --windres=llvm-windres)
+    fi
+    flags+=(--enable-schannel --disable-x86asm --target-os=mingw32
+      --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip
+      "--extra-cflags=-I$deps/include" "--extra-ldflags=-L$deps/lib")
     ;;
   *) exit 1 ;;
 esac
@@ -81,6 +95,6 @@ if [[ "$(uname -s)" == Darwin ]]; then
 else
   mkdir -p dist
   cp ffmpeg.exe ffprobe.exe lib*/*-[0-9]*.dll dist/
-  cp ../pack/ucrt64/bin/{libmp3lame-0,libxml2-16,libiconv-2,libz-1,zlib1}.dll dist/
+  cp "$deps"/bin/{libmp3lame-0,libxml2-16,libiconv-2,libz-1,zlib1}.dll dist/
   llvm-strip --strip-unneeded dist/av*.dll dist/swresample*.dll
 fi

@@ -321,7 +321,7 @@ pub fn run() {
             app.set_activation_policy(ActivationPolicy::Regular);
             runtime::launcher_log(&format!(
                 "启动器已打开（版本 {}）",
-                env!("CARGO_PKG_VERSION")
+                app.package_info().version
             ));
 
             let handle = app.handle().clone();
