@@ -148,9 +148,27 @@ brew upgrade --cask liu-bot24/course-navigator/course-navigator
 
 最新 [GitHub Release](https://github.com/Liu-Bot24/course-navigator/releases/latest) 提供 Windows x64 安装器，文件名形如 `Course.Navigator-版本-windows-x64-setup.exe`。
 
+Windows 11 Arm 电脑请在[所有版本](https://github.com/Liu-Bot24/course-navigator/releases)中查找标有 **Pre-release** 的 Windows ARM64 版本，下载以 `windows-arm64-setup.exe` 结尾的文件。可在「设置 → 系统 → 系统信息 → 系统类型」查看处理器架构。Intel 或 AMD 的 x64 电脑请继续使用 x64 稳定版。
+
 下载安装器后运行，按向导完成安装，再从开始菜单启动 `Course Navigator`。安装包已内置运行所需的工具，包括视频缓存和音频提取用到的 `ffmpeg`，无需另外安装。
 
 Release 页面同时提供 `.sha256` 校验文件，可用于核对下载完整性。
+
+<details>
+<summary>从源码构建 Windows ARM64 安装包</summary>
+
+在 x64 Windows 上安装 x64 Node.js、Git for Windows、Rust、Visual Studio 的 ARM64 C++ 生成工具和 Windows SDK。使用面向 ARM64 的开发者终端，确保 `clang-cl`、CMake 和 Ninja 在 PATH 中。在项目根目录运行
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+npm ci
+npm --prefix launcher ci
+npm run launcher:build:windows:arm64
+```
+
+安装包位于 `launcher/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/`。不同架构共用打包资源目录，请依次构建。
+
+</details>
 
 ## AI 配置
 

@@ -148,9 +148,27 @@ See [macOS Local Install](docs/mac-install.en.md) for the full install steps.
 
 The latest [GitHub release](https://github.com/Liu-Bot24/course-navigator/releases/latest) provides a Windows x64 installer named like `Course.Navigator-version-windows-x64-setup.exe`.
 
+For Windows 11 on Arm, find the Windows ARM64 **Pre-release** in [all releases](https://github.com/Liu-Bot24/course-navigator/releases) and download the file ending in `windows-arm64-setup.exe`. Check **Settings → System → About → System type** for your processor architecture. On Intel or AMD x64 PCs, use the stable x64 installer.
+
 Download and run the installer, follow the setup wizard, then launch `Course Navigator` from the Start menu. The installer includes the tools the app needs, including `ffmpeg` for video cache and audio extraction, so there is nothing else to install.
 
 The release page also includes `.sha256` checksum files so you can verify the download.
+
+<details>
+<summary>Build the Windows ARM64 installer from source</summary>
+
+On x64 Windows, install x64 Node.js, Git for Windows, Rust, Visual Studio's ARM64 C++ build tools and the Windows SDK. Open an ARM64-targeting developer shell with `clang-cl`, CMake and Ninja on PATH. Run these commands at the repository root.
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+npm ci
+npm --prefix launcher ci
+npm run launcher:build:windows:arm64
+```
+
+Find the installer in `launcher/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/`. Build one architecture at a time because they share the packaging directory.
+
+</details>
 
 ## AI Setup
 
