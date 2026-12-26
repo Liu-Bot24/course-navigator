@@ -11,6 +11,10 @@ on:
         description: Expected installer SHA-256 from the build
         required: true
         type: string
+      arm_only:
+        description: Retest the ARM64 app after the x64 rejection check passed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +24,7 @@ jobs:
     strategy:
       max-parallel: 1
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: ${{ fromJSON(inputs.arm_only && '["windows-11-arm"]' || '["windows-latest","windows-11-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

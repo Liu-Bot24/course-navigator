@@ -13,7 +13,7 @@ async function clickStart(url) {
         id: 1, method: "Runtime.evaluate",
         params: { expression: `(() => {
           const button = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "启动");
-          if (!button || button.disabled) return false;
+          if (!button || button.disabled) return button ? "disabled" : document.readyState + ":" + document.querySelectorAll("button").length;
           button.click();
           return true;
         })()` },
@@ -23,7 +23,7 @@ async function clickStart(url) {
         const msg = JSON.parse(data);
         if (msg.id !== 1) return;
         clearTimeout(timer);
-        resolve(msg.result?.result?.value === true);
+        resolve(msg.result?.result?.value ?? "no result");
       };
     });
   } finally {
@@ -32,12 +32,17 @@ async function clickStart(url) {
 }
 
 let clicked = false;
+let state;
 for (let i = 0; i < 60; i++) {
   await delay(1000);
   if (!clicked) {
     const pages = await fetch("http://127.0.0.1:19222/json/list").then(r => r.json()).catch(() => []);
-    const page = pages.find(p => p.type === "page" && /^https?:\/\/tauri\.localhost\//.test(p.url));
-    if (page) clicked = await clickStart(page.webSocketDebuggerUrl);
+    const page = pages.find(p => p.type === "page" && /^https?:\/\/tauri\.localhost(\/|$)/.test(p.url));
+    const result = page ? await clickStart(page.webSocketDebuggerUrl) : "waiting";
+    const current = JSON.stringify([result, pages.map(p => [p.type, p.url.split(/[?#]/)[0].slice(0, 65)])]);
+    if (current !== state) console.log("Launcher WebView", current);
+    state = current;
+    clicked = result === true;
   }
   if (clicked && await fetch("http://127.0.0.1:15173/api/health").then(r => r.ok).catch(() => false)) {
     process.exit(0);

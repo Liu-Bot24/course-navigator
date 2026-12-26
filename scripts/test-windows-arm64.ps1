@@ -51,9 +51,13 @@ New-Item -ItemType Directory "$support/models","$support/workspace" | Out-Null
     projectRoot=$support; workspaceDir="$support/workspace"; apiHost='127.0.0.1'
     apiPort=18000; webHost='127.0.0.1'; webPort=15173; openBrowserOnStart=$false
 } | ConvertTo-Json | Set-Content "$support/launcher-config.json" -Encoding utf8NoBOM
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19222'
+$env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP/LauncherWebView"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19222 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows'
 $app = Start-Process $launcher -WindowStyle Hidden -PassThru
 try {
+    Start-Sleep -Seconds 4
+    if ($app.HasExited) { throw "Launcher exited with code $($app.ExitCode)" }
+    Write-Host "Launcher running, WebView2 processes: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
     node "$PSScriptRoot/start-test-service.mjs"
     $base = 'http://127.0.0.1:15173'
     if (!(Invoke-RestMethod "$base/api/health").ok) { throw 'Service not healthy' }
@@ -77,5 +81,7 @@ try {
     }
     Write-Host 'Whisper transcribed the synthetic lesson through the installed app'
 } finally {
+    if (Test-Path "$support/logs/launcher.log") { Get-Content "$support/logs/launcher.log" -Tail 15 }
+    if ($app.HasExited) { Write-Host "Launcher exit code: $($app.ExitCode)" }
     if (!$app.HasExited) { $app.Kill($true) }
 }
