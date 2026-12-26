@@ -11,6 +11,18 @@ use std::{
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio_util::sync::CancellationToken;
 
+// The launcher uses the same key for bundled tools and extractor update state.
+// Retain "windows" for installations which already have x64 updates.
+pub fn platform_tool_dir() -> &'static str {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", _) => "windows",
+        ("macos", "aarch64") => "darwin-arm64",
+        ("macos", _) => "darwin-x64",
+        _ => "unix",
+    }
+}
+
 fn dirs(environment: &Environment) -> Vec<PathBuf> {
     let runtime = environment
         .var("COURSE_NAVIGATOR_RUNTIME_TOOL_PATHS")
@@ -27,15 +39,9 @@ fn dirs(environment: &Environment) -> Vec<PathBuf> {
                 .and_then(|p| p.parent()?.parent())
                 .map(Path::to_path_buf)
         }) {
-            let platform = match (env::consts::OS, env::consts::ARCH) {
-                ("windows", _) => "windows",
-                ("macos", "aarch64") => "darwin-arm64",
-                ("macos", _) => "darwin-x64",
-                _ => "unix",
-            };
             let dir = root
                 .join("launcher/src-tauri/resources/runtime-tools")
-                .join(platform);
+                .join(platform_tool_dir());
             extra.extend(["extractor", "quickjs", "ffmpeg", "asr"].map(|name| dir.join(name)));
         }
     }

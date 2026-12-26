@@ -12,7 +12,7 @@ mod online;
 mod processes;
 mod whisper;
 mod ytdlp;
-pub use processes::tool;
+pub use processes::{platform_tool_dir, tool};
 mod sources;
 pub use local::EXTENSIONS;
 mod guard;

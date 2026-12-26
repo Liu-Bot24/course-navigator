@@ -1,5 +1,5 @@
 use crate::{models::LauncherConfig, project_env};
-use navigator_server::{Config, Service};
+use navigator_server::{platform_tool_dir, Config, Service};
 use serde::Serialize;
 use std::{
     cell::RefCell,
@@ -635,17 +635,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
         month_index - 9
     } as u32;
     (year_of_era + era * 400 + i64::from(month <= 2), month, day)
-}
-fn platform_tool_dir() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "darwin-arm64"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "darwin-x64"
-    } else {
-        "unix"
-    }
 }
 
 pub fn endpoint_listening(host: &str, port: u16) -> bool {

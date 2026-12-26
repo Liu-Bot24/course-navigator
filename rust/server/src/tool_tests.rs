@@ -190,7 +190,14 @@ async fn worker_selection() {
     fs::write(&fast, b"fixture").unwrap();
     let slow = d.path().join("portable.exe");
     fs::copy(&cpu, &slow).unwrap();
-    assert_eq!(select_worker(&Default::default(), cpu, &token).await, fast);
+    assert_eq!(
+        select_worker(&Default::default(), cpu.clone(), &token).await,
+        if cfg!(target_arch = "x86_64") {
+            fast
+        } else {
+            cpu
+        }
+    );
     assert_eq!(
         select_worker(&Default::default(), slow.clone(), &token).await,
         slow

@@ -194,7 +194,7 @@ pub(crate) async fn select_worker(
     token: &tokio_util::sync::CancellationToken,
 ) -> PathBuf {
     let optimized = worker.with_file_name("asr-worker-avx2.exe");
-    if cfg!(windows)
+    if cfg!(all(windows, target_arch = "x86_64"))
         && optimized.is_file()
         && processes::run(environment, &worker, &["--cpu"], token, 5, |_| {})
             .await
@@ -208,8 +208,24 @@ pub(crate) async fn select_worker(
 async fn pipe(ctx: &Run, source: &Path, subtitle: &Path, lang: &str) -> Result<()> {
     let worker = tool("asr-worker")
         .or_else(|| {
-            let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../target/bin")
+            // Keep the development fallback without embedding a builder's
+            // source directory in distributed launchers.
+            let target = if cfg!(debug_assertions) {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../target")
+            } else {
+                env::current_exe()
+                    .ok()?
+                    .ancestors()
+                    .find(|p| p.ends_with("rust/target"))?
+                    .to_path_buf()
+            };
+            let p = target
+                .join("bin")
+                .join(if cfg!(all(windows, target_arch = "aarch64")) {
+                    "windows-arm64"
+                } else {
+                    ""
+                })
                 .join(format!("asr-worker{}", env::consts::EXE_SUFFIX));
             p.is_file().then_some(p)
         })

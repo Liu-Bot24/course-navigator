@@ -209,8 +209,33 @@ fn checksum(bytes: &[u8], sums: &[u8], asset: &str) -> Result<()> {
     }
     Ok(())
 }
-fn unpack(dir: &Path, bytes: &[u8], windows: bool) -> Result<()> {
-    if windows {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Release {
+    WindowsX64,
+    WindowsArm64,
+    Mac,
+}
+
+impl Release {
+    fn current() -> Self {
+        match super::platform_tool_dir() {
+            "windows-arm64" => Self::WindowsArm64,
+            "windows" => Self::WindowsX64,
+            _ => Self::Mac,
+        }
+    }
+
+    fn asset(self) -> &'static str {
+        match self {
+            Self::WindowsX64 => "yt-dlp_win.zip",
+            Self::WindowsArm64 => "yt-dlp_win_arm64.zip",
+            Self::Mac => "yt-dlp_macos",
+        }
+    }
+}
+
+fn unpack(dir: &Path, bytes: &[u8], release: Release) -> Result<()> {
+    if release != Release::Mac {
         let err = |_| bad("视频提取器压缩包无效");
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(err)?;
         for i in 0..zip.len() {
@@ -228,6 +253,16 @@ fn unpack(dir: &Path, bytes: &[u8], windows: bool) -> Result<()> {
             }
             fs::create_dir_all(path.parent().unwrap())?;
             std::io::copy(&mut file, &mut File::create_new(path)?)?;
+        }
+        if release == Release::WindowsArm64 {
+            // The ARM64 zip uses a different entry point. Keep one executable
+            // name for leases, launch, self-check and rollback.
+            let exe = dir.join("yt-dlp.exe");
+            let arm = dir.join("yt-dlp_arm64.exe");
+            if exe.exists() || !arm.is_file() {
+                return Err(bad("视频提取器缺少正确的 ARM64 程序"));
+            }
+            fs::rename(arm, exe)?;
         }
         if !dir
             .join("_internal/yt_dlp_ejs/yt/solver/core.min.js")
@@ -299,7 +334,7 @@ pub async fn change_version(
     change(
         root,
         rollback,
-        cfg!(windows),
+        Release::current(),
         |url, limit| download(environment, url, limit),
         |binary| version(environment, binary),
     )
@@ -308,7 +343,7 @@ pub async fn change_version(
 async fn change<D, F, C, G>(
     root: &Path,
     rollback: bool,
-    windows: bool,
+    release: Release,
     fetch: D,
     check: C,
 ) -> Result<String>
@@ -348,11 +383,7 @@ where
     if version_number(&current)? >= target {
         return Ok(format!("当前已是最新版本 {current}"));
     }
-    let asset = if windows {
-        "yt-dlp_win.zip"
-    } else {
-        "yt-dlp_macos"
-    };
+    let asset = release.asset();
     let base = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}/");
     let sums = fetch(format!("{base}SHA2-256SUMS"), 1024 * 1024).await?;
     let bytes = fetch(format!("{base}{asset}"), 128 * 1024 * 1024).await?;
@@ -360,10 +391,12 @@ where
     let dir = tempfile::Builder::new()
         .prefix("pending-")
         .tempdir_in(root)?;
-    unpack(dir.path(), &bytes, windows)?;
-    let exe = dir
-        .path()
-        .join(if windows { "yt-dlp.exe" } else { "yt-dlp" });
+    unpack(dir.path(), &bytes, release)?;
+    let exe = dir.path().join(if release == Release::Mac {
+        "yt-dlp"
+    } else {
+        "yt-dlp.exe"
+    });
     if check(exe).await? != tag {
         return Err(bad("视频提取器版本与官方发布不一致"));
     }
@@ -377,19 +410,30 @@ mod updates {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::io::{Cursor, Write};
-    // Exercise the same platform branch as `change_version`, so the unpacked
-    // program name matches `program()` on every host.
     const WINDOWS: bool = cfg!(windows);
     async fn update(root: &Path, problem: &str, rollback: bool) -> Result<String> {
+        update_for(root, problem, rollback, Release::current()).await
+    }
+    async fn update_for(
+        root: &Path,
+        problem: &str,
+        rollback: bool,
+        release: Release,
+    ) -> Result<String> {
         let reported: &[u8] = if problem == "self-check" {
             b"2026.12.01"
         } else {
             b"2026.12.12"
         };
-        let bytes = if WINDOWS {
+        let bytes = if release != Release::Mac {
             let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
             let options = zip::write::SimpleFileOptions::default();
-            zip.start_file("yt-dlp.exe", options).unwrap();
+            let entry = if release == Release::WindowsArm64 && problem != "x64" {
+                "yt-dlp_arm64.exe"
+            } else {
+                "yt-dlp.exe"
+            };
+            zip.start_file(entry, options).unwrap();
             zip.write_all(reported).unwrap();
             if problem != "no-ejs" {
                 zip.start_file("_internal/yt_dlp_ejs/yt/solver/core.min.js", options)
@@ -402,7 +446,9 @@ mod updates {
         };
         let name = if problem == "filename" {
             "other"
-        } else if WINDOWS {
+        } else if release == Release::WindowsArm64 {
+            "yt-dlp_win_arm64.zip"
+        } else if release == Release::WindowsX64 {
             "yt-dlp_win.zip"
         } else {
             "yt-dlp_macos"
@@ -416,7 +462,7 @@ mod updates {
         change(
             root,
             rollback,
-            WINDOWS,
+            release,
             |url, _| {
                 let data = if url.ends_with("latest") {
                     serde_json::json!({"tag_name":tag}).to_string().into_bytes()
@@ -425,6 +471,9 @@ mod updates {
                 } else if problem == "hash" {
                     vec![0]
                 } else {
+                    if problem != "filename" {
+                        assert!(url.ends_with(name));
+                    }
                     bytes.clone()
                 };
                 std::future::ready(Ok(data))
@@ -438,6 +487,20 @@ mod updates {
             },
         )
         .await
+    }
+    #[tokio::test]
+    async fn arm64_requires_native_entry_and_normalizes_it() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let arm = Release::WindowsArm64;
+        assert!(update_for(root, "x64", false, arm).await.is_err());
+        assert_eq!(state(root).unwrap()["active"], "bundled");
+        update_for(root, "", false, arm).await.unwrap();
+        let dir = root.join(state(root).unwrap()["active"].as_str().unwrap());
+        assert_eq!(fs::read(dir.join("yt-dlp.exe")).unwrap(), b"2026.12.12");
+        assert!(!dir.join("yt-dlp_arm64.exe").exists());
+        update_for(root, "", true, arm).await.unwrap();
+        assert_eq!(state(root).unwrap()["active"], "bundled");
     }
     #[tokio::test]
     async fn first_update_self_check_and_rollback() {
