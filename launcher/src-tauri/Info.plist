@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>连接你选择的 NAS 课程库，打开课程并在这台电脑上转写音频。</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>读取你选择的外置磁盘上的课程和视频，并保存学习资料。</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>读取共享文件夹中的课程视频，并同步你选中的课程资料。</string>
+</dict>
+</plist>

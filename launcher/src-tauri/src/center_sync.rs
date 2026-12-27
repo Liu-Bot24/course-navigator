@@ -18,6 +18,19 @@ pub struct Location {
 fn settings() -> PathBuf {
     config::application_support_dir().join("center.json")
 }
+pub(crate) fn has_saved_location(path: &std::path::Path) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Location>(&data).ok())
+        .is_some_and(|loc| !loc.share.as_os_str().is_empty() && !loc.directory.trim().is_empty())
+}
+fn require_enabled() -> Result<(), String> {
+    if crate::source::enabled() {
+        Ok(())
+    } else {
+        Err("请先在启动器设置中启用 NAS。".into())
+    }
+}
 
 fn configured() -> Result<Option<Location>, String> {
     match fs::read(settings()) {
@@ -40,6 +53,10 @@ fn open(location: Location) -> Center {
 #[tauri::command]
 pub async fn center_location() -> Result<Value, String> {
     run_blocking(|| {
+        let _guard = SYNC.try_lock().map_err(|_| BUSY)?;
+        if !crate::source::enabled() {
+            return Ok(Value::Null);
+        }
         let Some(location) = configured()? else {
             return Ok(Value::Null);
         };
@@ -53,6 +70,7 @@ pub async fn center_location() -> Result<Value, String> {
 pub async fn center_configure(location: Option<Location>) -> Result<(), String> {
     run_blocking(move || {
         let _guard = SYNC.try_lock().map_err(|_| BUSY)?;
+        require_enabled()?;
         if let Some(loc) = location {
             let center = open(loc.clone());
             center.plan()?;
@@ -70,6 +88,7 @@ pub async fn center_configure(location: Option<Location>) -> Result<(), String> 
 pub async fn center_disable() -> Result<(), String> {
     run_blocking(|| {
         let _guard = SYNC.try_lock().map_err(|_| BUSY)?;
+        require_enabled()?;
         open(configured()?.ok_or("未配置中心库")?).disable()
     })
     .await?
@@ -85,7 +104,7 @@ fn progress(app: &tauri::AppHandle, n: usize, total: usize) {
 pub async fn center_plan(app: tauri::AppHandle, manual: bool) -> Result<Value, String> {
     run_blocking(move || {
         let _guard = SYNC.try_lock().map_err(|_| BUSY)?;
-        if !manual && crate::source::is_nas() {
+        if !crate::source::enabled() || (!manual && crate::source::is_nas()) {
             return Ok(Value::Null);
         }
         let Some(location) = configured()? else {
@@ -141,6 +160,7 @@ pub async fn center_apply(
 ) -> Result<Value, String> {
     run_blocking(move || {
         let _guard = SYNC.try_lock().map_err(|_| BUSY)?;
+        require_enabled()?;
         let c = open(configured()?.ok_or("未配置中心库")?);
         if c.workspace != PathBuf::from(workspace)
             || c.share.join(&c.directory) != PathBuf::from(center)

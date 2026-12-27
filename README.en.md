@@ -16,7 +16,7 @@ It is built for learners, researchers, and course-heavy teams who need to unders
 
 ## Highlights
 
-The launcher supports local and NAS sources. Work offline with a local workspace, optionally [sync selected content](docs/center-and-tv.md), or connect to the [NAS web service](docs/nas.md) to edit one shared library directly. Android TV reads the SMB share without requiring a desktop or a web service.
+New installations use a local workspace. To share courses, turn on **启用 NAS** in **启动器设置**. You can then [sync selected content](docs/center-and-tv.md) or connect to the [NAS web service](docs/nas.md) to edit one shared library directly. Android TV reads the SMB share without requiring a desktop or a web service.
 
 - Course library and workspace: organize lessons into collections, edit titles and order, import local videos, cache online videos, and keep course records, AI study material, and local video files in one workspace.
 - Course package sharing: import or export single lessons and full collections with corrected subtitles, translated subtitles, AI study material, notes, collection names, and lesson order.

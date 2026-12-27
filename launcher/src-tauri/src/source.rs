@@ -14,21 +14,53 @@ use tauri::Manager;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Source {
+    // Missing on versions that predate the opt-in switch.
+    enabled: Option<bool>,
     nas: bool,
     address: String,
     key: String,
     certificate: String,
 }
 impl Source {
+    fn enabled(&self) -> bool {
+        self.enabled == Some(true)
+    }
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = Some(enabled);
+        if !enabled {
+            self.nas = false
+        }
+    }
     fn public(&self) -> Value {
-        json!({"nas":self.nas,"address":self.address,"configured":!self.key.is_empty(),"pinned":!self.certificate.is_empty()})
+        if !self.enabled() {
+            return json!({"enabled":false,"nas":false,"address":"","configured":false,"pinned":false});
+        }
+        json!({"enabled":true,"nas":self.nas,"address":self.address,"configured":!self.key.is_empty(),"pinned":!self.certificate.is_empty()})
     }
     fn load(path: &Path) -> Result<Self, String> {
-        match fs::read(path) {
-            Ok(data) => serde_json::from_slice(&data).map_err(|_| "课程来源配置无法识别。".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(_) => Err("无法读取课程来源配置。".into()),
+        let mut pref: Self = match fs::read(path) {
+            Ok(data) => serde_json::from_slice(&data).map_err(|_| "课程来源配置无法识别。")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(_) => return Err("无法读取课程来源配置。".into()),
+        };
+        // Only look at saved metadata, never mount or probe a share to decide.
+        let enabled = pref.enabled.unwrap_or_else(|| {
+            pref.nas
+                || !pref.key.is_empty()
+                || center_sync::has_saved_location(&path.with_file_name("center.json"))
+        });
+        pref.set_enabled(enabled);
+        Ok(pref)
+    }
+    fn select(&mut self, enabled: Option<bool>, nas: bool, editing: bool) -> Result<(), String> {
+        if let Some(value) = enabled {
+            self.set_enabled(value);
         }
+        if (nas || editing) && !self.enabled() {
+            return Err("请先在启动器设置中启用 NAS。".into());
+        }
+        self.nas = nas;
+        Ok(())
     }
     fn connection(&self) -> Result<Connection, String> {
         Connection::new(&self.address, &self.key, &self.certificate)
@@ -68,8 +100,10 @@ fn path() -> PathBuf {
     config::application_support_dir().join("source.json")
 }
 pub fn is_nas() -> bool {
-    // A damaged preference must never trigger an unintended local sync.
-    Source::load(&path()).map_or(true, |p| p.nas)
+    Source::load(&path()).is_ok_and(|p| p.nas)
+}
+pub fn enabled() -> bool {
+    Source::load(&path()).is_ok_and(|p| p.enabled())
 }
 #[derive(Default)]
 pub struct Active(tokio::sync::Mutex<Option<Session>>);
@@ -127,6 +161,7 @@ pub fn get_source() -> Result<Value, String> {
 pub async fn save_source(
     app: tauri::AppHandle,
     nas: bool,
+    enabled: Option<bool>,
     address: Option<String>,
     key: Option<String>,
     certificate: Option<String>,
@@ -138,6 +173,7 @@ pub async fn save_source(
         Err(_) if !nas && address.is_none() => Source::default(),
         Err(e) => return Err(e),
     };
+    pref.select(enabled, nas, address.is_some())?;
     if let Some(address) = address {
         pref.edit(&address, &key.unwrap_or_default(), certificate)?;
         pref.connection()?.check().await?;
@@ -152,7 +188,6 @@ pub async fn save_source(
     if nas && service.has_live_service() {
         return Err("请先停止本机课程服务，再切换到 NAS。".into());
     }
-    pref.nas = nas;
     let raw = serde_json::to_string(&pref).map_err(|_| "不能保存课程来源。")?;
     private_text(&path(), &raw).map_err(|_| "不能保存课程来源。")?;
     *active = if nas {
@@ -195,11 +230,54 @@ pub async fn connect_nas(app: tauri::AppHandle, open: bool) -> Result<(), String
 mod tests {
     use super::*;
     #[test]
+    fn existing_connections_survive_and_disable_is_authoritative() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("source.json");
+        let secret = "a".repeat(64);
+        let old =
+            json!({"nas":true,"key":secret,"address":"https://nas.local:15173","certificate":""});
+        private_text(&p, &old.to_string()).unwrap();
+        let mut pref = Source::load(&p).unwrap();
+        assert!(pref.enabled() && pref.nas);
+        pref.select(Some(false), false, false).unwrap();
+        private_text(&p, &serde_json::to_string(&pref).unwrap()).unwrap();
+        let mut off = Source::load(&p).unwrap();
+        assert!(!off.enabled() && !off.nas);
+        assert_eq!(off.public()["address"], "");
+        assert!(off.select(None, true, true).is_err());
+        off.select(Some(true), false, false).unwrap();
+        assert!(off.enabled() && !off.nas);
+        assert_eq!(off.key, secret);
+        assert!(!off.public().to_string().contains(&secret));
+        assert!(off.connection().is_ok());
+    }
+    #[test]
+    fn legacy_sync_only_settings_do_not_start_a_web_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("source.json");
+        let location = dir.path().join("center.json");
+        private_text(&location, "null").unwrap();
+        assert!(!Source::load(&p).unwrap().enabled());
+        private_text(
+            &location,
+            &json!({"share":"/never-mounted","directory":"Study"}).to_string(),
+        )
+        .unwrap();
+        let pref = Source::load(&p).unwrap();
+        assert!(pref.enabled() && !pref.nas);
+        private_text(&p, r#"{"enabled":false,"nas":true}"#).unwrap();
+        let pref = Source::load(&p).unwrap();
+        assert!(!pref.enabled() && !pref.nas);
+    }
+    #[test]
     fn missing_source_is_local_and_redacted() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("source.json");
         let mut source = Source::load(&p).unwrap();
         assert!(!source.nas);
+        assert!(!source.enabled());
+        assert!(source.select(None, true, false).is_err());
+        source.select(Some(true), true, false).unwrap();
         let key = "b".repeat(64);
         source.edit("https://nas.local:15173/", &key, None).unwrap();
         source.nas = true;

@@ -14,7 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 
 import {
   changeExtractor,
@@ -41,7 +41,7 @@ import type {
   WorkspaceMigrationPlan,
 } from "./types";
 import "./styles.css";
-import { SourceSelector } from "./Source";
+import { NasEnabled, SourceSelector } from "./Source";
 import { CenterSync } from "./CenterSync";
 
 const fallbackStatus: LauncherStatus = {
@@ -354,6 +354,7 @@ function MainLauncher({
   onConfirmWorkspaceMigration,
   onCancelWorkspaceMigration,
 }: SharedLauncherProps) {
+  const nasEnabled = useContext(NasEnabled);
   const [extractorBusy, setExtractorBusy] = useState(false);
   const [extractorMessage, setExtractorMessage] = useState("");
   async function handleExtractor(rollback: boolean) {
@@ -403,7 +404,7 @@ function MainLauncher({
               <Square size={20} />
               {status.state === "starting" ? "取消" : "停止"}
             </button>
-            <CenterSync running={status.state === "running"} workspace={config?.workspaceDir ?? ""} />
+            {nasEnabled && <CenterSync running={status.state === "running"} workspace={config?.workspaceDir ?? ""} />}
             {notice ? <p>{notice}</p> : null}
           </div>
           <p className="status-message" aria-label="状态消息">
