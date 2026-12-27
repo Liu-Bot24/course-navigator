@@ -41,6 +41,7 @@ import type {
   WorkspaceMigrationPlan,
 } from "./types";
 import "./styles.css";
+import { SourceSelector } from "./Source";
 import { CenterSync } from "./CenterSync";
 
 const fallbackStatus: LauncherStatus = {
@@ -96,6 +97,10 @@ function getErrorMessage(error: unknown) {
 }
 
 export function App() {
+  return <SourceSelector><LocalApp /></SourceSelector>;
+}
+
+function LocalApp() {
   const [config, setConfig] = useState<LauncherConfig | null>(null);
   const [status, setStatus] = useState<LauncherStatus>(fallbackStatus);
   const [dependencies, setDependencies] = useState<DependencyStatus[]>([]);

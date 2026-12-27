@@ -70,7 +70,7 @@ function SelectRow({ row, value, change }:{row:Row;value:Selection;change:(sel:S
   </div>;
 }
 
-export function CenterSync({ running, workspace }:{ running:boolean; workspace:string }) {
+export function CenterSync({ running, workspace, manualOnly=false }:{ running:boolean; workspace:string; manualOnly?:boolean }) {
   const [open,setOpen]=useState(false);
   const [manual,setManual]=useState(false);
   const [location,setLocation]=useState<Location|null>(null);
@@ -130,13 +130,13 @@ export function CenterSync({ running, workspace }:{ running:boolean; workspace:s
   }
 
   useEffect(()=>{
-    if(!isDesktop||!workspace)return;
+    if(manualOnly||!isDesktop||!workspace)return;
     const key=workspace+(running?"|running":"|idle");
     if(previous.current===key)return;
     const shouldCheck=previous.current==="" || running || !previous.current.startsWith(workspace+"|");
     previous.current=key;
     if(shouldCheck)void check(false);
-  },[workspace,running,isDesktop]);
+  },[workspace,running,isDesktop,manualOnly]);
 
   async function configure(value:Location|null){
     if(working.current)return;
@@ -183,8 +183,8 @@ export function CenterSync({ running, workspace }:{ running:boolean; workspace:s
     setChoices(edited);
   }
   return <>
-    <button type="button" className="center-trigger" onClick={()=>void check(true)} disabled={!workspace||!!busy} title={message||busy||"手动检查本地与中心库的差异"}>
-      <RefreshCw size={17}/>{busy&&!open?"检查中…":"同步"}
+    <button type="button" className="center-trigger" onClick={()=>void check(true)} disabled={(!manualOnly&&!workspace)||!!busy} title={message||busy||"手动检查本地与中心库的差异"}>
+      <RefreshCw size={17}/>{busy&&!open?"检查中…":manualOnly?"手动同步":"同步"}
     </button>
     {!open && message && location && <span className="sync-feedback" role="status">{message}</span>}
     <dialog className="cn-dialog" ref={dialog} onCancel={e=>{e.preventDefault();if(!busy)show(false)}}>

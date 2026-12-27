@@ -85,6 +85,9 @@ fn progress(app: &tauri::AppHandle, n: usize, total: usize) {
 pub async fn center_plan(app: tauri::AppHandle, manual: bool) -> Result<Value, String> {
     run_blocking(move || {
         let _guard = SYNC.try_lock().map_err(|_| BUSY)?;
+        if !manual && crate::source::is_nas() {
+            return Ok(Value::Null);
+        }
         let Some(location) = configured()? else {
             return Ok(Value::Null);
         };

@@ -5,6 +5,7 @@ mod model_config;
 mod models;
 mod project_env;
 mod runtime;
+mod source;
 mod workspace;
 
 use models::{LauncherConfig, LauncherStatus};
@@ -119,6 +120,14 @@ fn start_services_from_app(app: &tauri::AppHandle) -> LauncherStatus {
     };
     let state = state.inner();
     let initial_config = config::load_config();
+    if source::is_nas() {
+        return status_for(
+            &initial_config,
+            "stopped",
+            "当前使用 NAS，请从课程来源打开中心库。",
+        )
+        .with_emit(app);
+    }
     let Some(guard) = state.begin_operation("starting", "正在检查端口...") else {
         return busy_status(state, &initial_config);
     };
@@ -288,7 +297,9 @@ async fn set_workspace_directory(
         else {
             return Err("服务正在启动或停止，请稍后再切换 Workspace。".to_string());
         };
-        let _sync = center_sync::SYNC.try_lock().map_err(|_| "课程库正在同步，请稍后再切换。")?;
+        let _sync = center_sync::SYNC
+            .try_lock()
+            .map_err(|_| "课程库正在同步，请稍后再切换。")?;
         let mut config = config::load_config();
         if runtime::service_may_be_running(Some(state.inner()), &config) {
             return Err("请先停止服务，再切换 Workspace。".to_string());
@@ -314,7 +325,10 @@ fn show_main_panel(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn open_web_page() -> Result<(), String> {
+async fn open_web_page(app: tauri::AppHandle) -> Result<(), String> {
+    if source::is_nas() {
+        return source::connect_nas(app, true).await;
+    }
     let config = config::load_config();
     open::that(format!("http://{}:{}", config.web_host, config.web_port))
         .map_err(|error| format!("打开网页失败: {error}"))
@@ -330,6 +344,7 @@ pub fn run() {
             show_main_window(app);
         }))
         .manage(runtime::ServiceState::new())
+        .manage(source::Active::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(ActivationPolicy::Regular);
@@ -363,9 +378,12 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open_panel" => show_main_window(app),
                     "open_web" => {
-                        let config = config::load_config();
-                        let _ =
-                            open::that(format!("http://{}:{}", config.web_host, config.web_port));
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if open_web_page(handle.clone()).await.is_err() {
+                                show_main_window(&handle);
+                            }
+                        });
                     }
                     // Tray handlers run on the main thread; long work goes to the background.
                     "start" => {
@@ -419,6 +437,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            source::get_source,
+            source::save_source,
+            source::connect_nas,
             center_sync::center_location,
             center_sync::center_configure,
             center_sync::center_plan,
@@ -574,6 +595,20 @@ fn closing_the_last_panel_keeps_the_tray_but_allows_explicit_quit() {
 
 fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let config = config::load_config();
+    if source::is_nas() {
+        let product = MenuItem::with_id(
+            app,
+            "product",
+            "Course Navigator · NAS",
+            false,
+            None::<&str>,
+        )?;
+        let open = MenuItem::with_id(app, "open_web", "打开 NAS 课程库", true, None::<&str>)?;
+        let panel = MenuItem::with_id(app, "open_panel", "课程来源与同步", true, None::<&str>)?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        let quit = MenuItem::with_id(app, "quit", "退出 Course Navigator", true, None::<&str>)?;
+        return Menu::with_items(app, &[&product, &open, &panel, &separator, &quit]);
+    }
     let status_label = tray_status_label(app, &config);
     let web_url = runtime::web_url(&config);
     let api_url = runtime::api_url(&config);

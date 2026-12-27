@@ -1,0 +1,162 @@
+//! Source preference is independent of the existing local workspace and
+//! optional SMB sync settings. A NAS connection lives only in this launcher.
+use crate::{center_sync, config, refresh_tray_menu, runtime};
+use navigator_core::library::private_text;
+use navigator_server::relay::{Browser, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tauri::Manager;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Source {
+    nas: bool,
+    address: String,
+    key: String,
+    certificate: String,
+}
+impl Source {
+    fn public(&self) -> Value {
+        json!({"nas":self.nas,"address":self.address,"configured":!self.key.is_empty(),"pinned":!self.certificate.is_empty()})
+    }
+    fn load(path: &Path) -> Result<Self, String> {
+        match fs::read(path) {
+            Ok(data) => serde_json::from_slice(&data).map_err(|_| "课程来源配置无法识别。".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(_) => Err("无法读取课程来源配置。".into()),
+        }
+    }
+    fn connection(&self) -> Result<Connection, String> {
+        Connection::new(&self.address, &self.key, &self.certificate)
+    }
+    fn edit(
+        &mut self,
+        address: &str,
+        key: &str,
+        certificate: Option<String>,
+    ) -> Result<(), String> {
+        let address = address.trim().trim_end_matches('/');
+        let changed = address != self.address;
+        if changed && key.trim().is_empty() {
+            return Err("服务地址已更改，请输入该 NAS 的访问密钥。".into());
+        }
+        if changed {
+            self.certificate.clear()
+        }
+        if let Some(pem) = certificate {
+            if !pem.is_empty()
+                && (!pem.trim().starts_with("-----BEGIN CERTIFICATE-----")
+                    || pem.contains("PRIVATE KEY"))
+            {
+                return Err("只可导入公开的 PEM 证书。".into());
+            }
+            self.certificate = pem;
+        }
+        self.address = address.to_owned();
+        if !key.trim().is_empty() {
+            self.key = key.trim().to_owned()
+        }
+        self.connection()?;
+        Ok(())
+    }
+}
+fn path() -> PathBuf {
+    config::application_support_dir().join("source.json")
+}
+pub fn is_nas() -> bool {
+    // A damaged preference must never trigger an unintended local sync.
+    Source::load(&path()).map_or(true, |p| p.nas)
+}
+#[derive(Default)]
+pub struct Active(tokio::sync::Mutex<Option<Browser>>);
+
+#[tauri::command]
+pub fn get_source() -> Result<Value, String> {
+    Ok(Source::load(&path())?.public())
+}
+
+#[tauri::command]
+pub async fn save_source(
+    app: tauri::AppHandle,
+    nas: bool,
+    address: Option<String>,
+    key: Option<String>,
+    certificate: Option<String>,
+) -> Result<Value, String> {
+    let state = app.state::<Active>();
+    let mut browser = state.0.lock().await;
+    let mut pref = match Source::load(&path()) {
+        Ok(s) => s,
+        Err(_) if !nas && address.is_none() => Source::default(),
+        Err(e) => return Err(e),
+    };
+    if let Some(address) = address {
+        pref.edit(&address, &key.unwrap_or_default(), certificate)?;
+        pref.connection()?.check().await?;
+    }
+    let service = app.state::<runtime::ServiceState>();
+    let _guard = service
+        .begin_operation("migrating", "正在切换课程来源")
+        .ok_or("正在处理本机任务，请稍后再试。")?;
+    let _sync = center_sync::SYNC
+        .try_lock()
+        .map_err(|_| "正在对比或同步课程，请稍后再试。")?;
+    if nas && service.has_live_service() {
+        return Err("请先停止本机课程服务，再切换到 NAS。".into());
+    }
+    pref.nas = nas;
+    let raw = serde_json::to_string(&pref).map_err(|_| "不能保存课程来源。")?;
+    private_text(&path(), &raw).map_err(|_| "不能保存课程来源。")?;
+    browser.take();
+    drop(_sync);
+    drop(_guard);
+    let _ = refresh_tray_menu(&app);
+    Ok(pref.public())
+}
+
+#[tauri::command]
+pub async fn connect_nas(app: tauri::AppHandle, open: bool) -> Result<(), String> {
+    let active = app.state::<Active>();
+    let mut browser = active.0.lock().await;
+    let pref = Source::load(&path())?;
+    if !pref.nas {
+        return Err("请先切换至 NAS 来源。".into());
+    }
+    let connection = pref.connection()?;
+    connection.check().await?;
+    if open {
+        if browser.as_ref().is_none_or(|b| !b.active()) {
+            let local = config::load_config().web_port;
+            let preferred = if local == 15175 { 15176 } else { 15175 };
+            *browser = Some(connection.listen(preferred).await?);
+        }
+        open::that(&browser.as_ref().unwrap().url).map_err(|_| "无法打开浏览器。")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_source_is_local_and_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("source.json");
+        let mut source = Source::load(&p).unwrap();
+        assert!(!source.nas);
+        let key = "b".repeat(64);
+        source.edit("https://nas.local:15173/", &key, None).unwrap();
+        source.nas = true;
+        assert!(!source.public().to_string().contains(&key));
+        assert!(source.edit("https://elsewhere.local", "", None).is_err());
+        assert_eq!(source.address, "https://nas.local:15173");
+        let json = serde_json::to_string(&source).unwrap();
+        private_text(&p, &json).unwrap();
+        assert!(Source::load(&p).unwrap().nas);
+        assert_eq!(Source::load(&p).unwrap().key, key);
+    }
+}

@@ -1,0 +1,32 @@
+.source-header{display:flex;align-items:center;gap:14px;max-width:980px;margin:auto;padding:12px 18px 0;flex-wrap:wrap}
+.source-header [role=alert]{color:#853225;font-size:14px}
+.source-switch{display:inline-flex;align-items:center;gap:3px;padding:4px;border-radius:14px;background:rgba(255,253,246,.85);border:1px solid #29302722}
+.source-switch span{padding:0 12px;color:#525f4c;font-size:13px;font-weight:600}
+.source-switch button{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:transparent;font-weight:600;font-size:14px;color:#444f40;border:0;border-radius:10px;min-height:33px;min-width:86px;cursor:pointer}
+.source-switch button:hover{background:#e6eadf}
+.source-switch button[aria-pressed=true]{background:#293027;color:#fffdf6}
+.source-switch button:disabled{cursor:wait}
+.nas-shell{gap:14px}
+.nas-shell .hero-panel{min-height:250px;padding:25px 36px}
+.nas-shell .hero-copy{white-space:normal;margin-top:16px}
+.nas-shell .nas-status{align-content:center;gap:8px}
+.nas-status span{font-size:16px}
+.nas-info.config-panel,.nas-form.config-panel{display:grid;grid-template-columns:1fr;padding:10px 32px;gap:0}
+.nas-info>div{display:flex;align-items:center;padding:23px 0;gap:18px}
+.nas-info>div+div{border-top:1px solid #20211819}
+.nas-info>div>svg{color:#556345;flex-shrink:0}
+.nas-info>div>span:not(.sync-feedback){display:grid;gap:6px;flex:1;min-width:0;overflow-wrap:anywhere}
+.nas-info small{color:#56604f;font-size:14px;line-height:1.65}
+.nas-info .center-trigger{display:inline-flex;align-items:center;justify-content:center;gap:7px;flex-shrink:0;border:1px solid #29302740;border-radius:12px;background:transparent;font-weight:600;min-height:38px;padding:0 14px;cursor:pointer;color:#293027}
+.nas-form.config-panel{gap:16px;padding:22px 32px}
+.nas-form header,.nas-form footer,.nas-cert{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.nas-form header{justify-content:space-between}
+.nas-form h2{font-size:19px;margin:0}
+.nas-form label{display:flex;align-items:center;font-size:14px;font-weight:600;gap:22px}
+.nas-form input{border:1px solid #29302733;background:#fffefa;border-radius:10px;color:#293027;min-height:40px;padding:8px 14px;flex:1;min-width:0;font-size:15px;font-weight:400}
+.nas-form .chip-action{display:inline-flex;align-items:center;gap:6px;padding:0 14px;min-height:36px}
+.nas-form span{font-size:14px;line-height:1.5}
+.nas-cert input{width:248px}
+.nas-cert span{color:#57634f}
+@media(max-width:720px){.nas-shell .hero-panel{display:flex;padding:22px;min-height:auto}.nas-shell .nas-status{width:102px;height:102px;margin:0}.nas-status svg{width:24px;height:24px}.nas-info>div{flex-wrap:wrap}.nas-form.config-panel,.nas-info.config-panel{padding:18px}.nas-form label{gap:12px}.nas-shell .hero-actions{flex-wrap:wrap}}
+@media(max-width:505px){.nas-shell .hero-panel{display:grid;grid-template-columns:1fr}.nas-shell .nas-status{width:auto;height:auto;padding:8px 13px;display:flex;justify-self:start;border-radius:10px}.nas-status span{margin:0;font-size:13px}.nas-info>div>span{min-width:75%}}
