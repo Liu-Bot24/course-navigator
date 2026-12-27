@@ -1,0 +1,162 @@
+[
+  {
+    "coord": "androidx.media3:media3-common:1.6.1:aar",
+    "sha256": "e92ea840d61c60154c28a8ec7003dbd569cd0e570792085bd175125728dccdaf",
+    "classes": "0626f8a02a5d6939cb030cfb412b54fd9b29129b87d51d6276cce806a3ead454"
+  },
+  {
+    "coord": "androidx.media3:media3-container:1.6.1:aar",
+    "sha256": "6b0b1e38875c2f2ac4efb3dcc02bb03bd031f4fe6763b624a4db66ac34338b36",
+    "classes": "ed81cf37649eb2f01d35e58533d18d9954028b0d7e7ce4b3a02f948eb2a023c9"
+  },
+  {
+    "coord": "androidx.media3:media3-datasource:1.6.1:aar",
+    "sha256": "440195cd5ebca949f5e9a6a67341471a9b376ea8cccb95d990f126d462390603",
+    "classes": "b043ac737aa601c6eb6ea79701324ca73ef57672785293b192323700d8dbc8f3"
+  },
+  {
+    "coord": "androidx.media3:media3-decoder:1.6.1:aar",
+    "sha256": "c4bbb24cd4b73ec2f03b748f57d843fae619fb28be8b689a407532a7477c26bf",
+    "classes": "8e752b1be930bedc329950ff0399be734baede3abd22d8765e54913789fa7e28"
+  },
+  {
+    "coord": "androidx.media3:media3-extractor:1.6.1:aar",
+    "sha256": "eb882e90cfb0f3435fbbefafc69faff164dcf11b4c353d776443add90ac258b8",
+    "classes": "75dffbc1875497699510d5625107a0db607e5294ac7400c03e2654e60bbce2f1"
+  },
+  {
+    "coord": "androidx.media3:media3-database:1.6.1:aar",
+    "sha256": "13bf4ccce6bc9e8ef8e04a62e90fa6c1589b89bee8633f0db9f61ae2c23f6ef6",
+    "classes": "d4b0509ee93605d4d43da2d458e78bbf728f865dbcd00aa2a726f4daf91d5da2"
+  },
+  {
+    "coord": "androidx.media3:media3-exoplayer:1.6.1:aar",
+    "sha256": "5310778771e37b0c26b418de72e1cd04f676125b82db22fb6054343277cf4263",
+    "classes": "4bc50071e2e83cf30d0224e69b7b6797535b663a5712297b5a510a7452434dbe"
+  },
+  {
+    "coord": "androidx.media3:media3-exoplayer-hls:1.6.1:aar",
+    "sha256": "cea9f827c5216d6e31d542bf39f6d21493a7b76cb0dcea85823a4f06cfa99881",
+    "classes": "a87e3d6433faa183145094943e174dcc2bbda79f5d94213b60bd0f89214efac2"
+  },
+  {
+    "coord": "androidx.media3:media3-exoplayer-dash:1.6.1:aar",
+    "sha256": "962681941c66c8bbae5040e1d0c9922200db883cfea4d19fb91ba75c5cd97a60",
+    "classes": "a49c324d7cde19eeef818e7b67d53129aa27197a4b7fc99094951986588aae8a"
+  },
+  {
+    "coord": "androidx.core:core:1.8.0:aar",
+    "sha256": "48c64a15ec3eb11bfb33339e5ceb70ec7f821bd2dfa2eb8675ebd5353317e792",
+    "classes": "104b4e98655c03dfc1a80fef663953a6fbe778c67c9a52a4bdda324537ab048d"
+  },
+  {
+    "coord": "androidx.annotation:annotation:1.6.0:jar",
+    "sha256": "fbc64f5c44a7added8b6eab517cf7d70555e25153bf5d44a6ed9b0e5312f7de9",
+    "classes": "fbc64f5c44a7added8b6eab517cf7d70555e25153bf5d44a6ed9b0e5312f7de9"
+  },
+  {
+    "coord": "androidx.annotation:annotation-experimental:1.3.1:aar",
+    "sha256": "e4d49dc3880b7b7437ea54ce71461e02897faa4e1ecc53e63ecadb1a14c20c9c",
+    "classes": "ff935d769cc61ee5b6315767059bc31e33ca38edf80b609d9e1724258ceca746"
+  },
+  {
+    "coord": "androidx.collection:collection:1.2.0:jar",
+    "sha256": "16d77e8c443fa55fe9a6074d00445d520ca5c9f913cefdbf4828356255214e42",
+    "classes": "16d77e8c443fa55fe9a6074d00445d520ca5c9f913cefdbf4828356255214e42"
+  },
+  {
+    "coord": "androidx.exifinterface:exifinterface:1.3.6:aar",
+    "sha256": "1804105e9e05fdd8f760413bad5de498c381aa329f4f9d94c851bc891ac654c6",
+    "classes": "074b42b244b390d5f18dc5f75e5d154ee67fb0c5f9626ea06b805b2acf6e1da7"
+  },
+  {
+    "coord": "com.google.guava:guava:33.3.1-android:jar",
+    "sha256": "2c3e41d1b380f2044d257947a3aa82dabf3ae4b978622745254aa18b6cf89ab0",
+    "classes": "2c3e41d1b380f2044d257947a3aa82dabf3ae4b978622745254aa18b6cf89ab0"
+  },
+  {
+    "coord": "com.google.guava:failureaccess:1.0.2:jar",
+    "sha256": "8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064",
+    "classes": "8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064"
+  },
+  {
+    "coord": "org.jetbrains.kotlin:kotlin-stdlib:1.9.22:jar",
+    "sha256": "6abe146c27864138b874ccccfe5f534e3eb923c99a1b7b5d45494ee5694f3e0a",
+    "classes": "6abe146c27864138b874ccccfe5f534e3eb923c99a1b7b5d45494ee5694f3e0a"
+  },
+  {
+    "coord": "org.jetbrains:annotations:23.0.0:jar",
+    "sha256": "7b0f19724082cbfcbc66e5abea2b9bc92cf08a1ea11e191933ed43801eb3cd05",
+    "classes": "7b0f19724082cbfcbc66e5abea2b9bc92cf08a1ea11e191933ed43801eb3cd05"
+  },
+  {
+    "coord": "androidx.versionedparcelable:versionedparcelable:1.1.1:aar",
+    "sha256": "57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4",
+    "classes": "4733ce6afbb1c7941989ae581ca7bfc28925c0afc8f91c3e5f5f0500da6c9f83"
+  },
+  {
+    "coord": "androidx.concurrent:concurrent-futures:1.1.0:jar",
+    "sha256": "0ce067c514a0d1049d1bebdf709e344ed3266fe9744275682937cdcb13334e9e",
+    "classes": "0ce067c514a0d1049d1bebdf709e344ed3266fe9744275682937cdcb13334e9e"
+  },
+  {
+    "coord": "androidx.interpolator:interpolator:1.0.0:aar",
+    "sha256": "33193135a64fe21fa2c35eec6688f1a76e512606c0fc83dc1b689e37add7732a",
+    "classes": "041d65e8566445b97a2ae741227ce05ab6783c783a83e6fb173d8abc9eabd55b"
+  },
+  {
+    "coord": "androidx.lifecycle:lifecycle-common:2.5.1:jar",
+    "sha256": "20ad1520f625cf455e6afd7290988306d3a9886efa993e0860fbabf4bb3f7bda",
+    "classes": "20ad1520f625cf455e6afd7290988306d3a9886efa993e0860fbabf4bb3f7bda"
+  },
+  {
+    "coord": "androidx.lifecycle:lifecycle-runtime:2.5.1:aar",
+    "sha256": "33b0d73dc2f028fceb3599bacabe563c3db6d26f3513d889595863536a4ac8c0",
+    "classes": "2a1167547be7b1d134129569b46bbfd2a034c596072c5c3f4d1f0a7470f95846"
+  },
+  {
+    "coord": "androidx.arch.core:core-common:2.1.0:jar",
+    "sha256": "fe1237bf029d063e7f29fe39aeaf73ef74c8b0a3658486fc29d3c54326653889",
+    "classes": "fe1237bf029d063e7f29fe39aeaf73ef74c8b0a3658486fc29d3c54326653889"
+  },
+  {
+    "coord": "androidx.tracing:tracing:1.1.0:aar",
+    "sha256": "5b78e2c618fc10b3d14decc01df76158f15954ad746aacf0607766721da081f6",
+    "classes": "5b38ee5a4e85053febd548cb1e9d443af8809c86d209bdcf7d86abb5e7438655"
+  },
+  {
+    "coord": "androidx.annotation:annotation-jvm:1.6.0:jar",
+    "sha256": "60b10b5ef5769b79570172e015b8159405c92f034ba88b9391a977589c9deb4e",
+    "classes": "60b10b5ef5769b79570172e015b8159405c92f034ba88b9391a977589c9deb4e"
+  },
+  {
+    "coord": "com.hierynomus:smbj:0.15.0:jar",
+    "sha256": "af60f2ada54e51e3c511bbff292af516f9cfc007630aa7a53ccc1409403800fe",
+    "classes": "af60f2ada54e51e3c511bbff292af516f9cfc007630aa7a53ccc1409403800fe"
+  },
+  {
+    "coord": "org.slf4j:slf4j-api:2.0.18:jar",
+    "sha256": "44508fd1576500688c790b190acdd16fec4f8c79a3e0b900afd70503cf055f55",
+    "classes": "44508fd1576500688c790b190acdd16fec4f8c79a3e0b900afd70503cf055f55"
+  },
+  {
+    "coord": "org.slf4j:slf4j-nop:2.0.18:jar",
+    "sha256": "40e6be27d583d884183ca466cd20203112691f2a075a650e9e8d5c2e51aa5f49",
+    "classes": "40e6be27d583d884183ca466cd20203112691f2a075a650e9e8d5c2e51aa5f49"
+  },
+  {
+    "coord": "org.bouncycastle:bcprov-jdk18on:1.85.2:jar",
+    "sha256": "986b0fb92ec10e0c66b43e036ce0077e6150cfaecd1db9fb92b56672e157afe5",
+    "classes": "986b0fb92ec10e0c66b43e036ce0077e6150cfaecd1db9fb92b56672e157afe5"
+  },
+  {
+    "coord": "net.engio:mbassador:1.3.2:jar",
+    "sha256": "469e2e9c68271eadaff12483bbb1abc640ea9973af7fa0519250e04f503aca67",
+    "classes": "469e2e9c68271eadaff12483bbb1abc640ea9973af7fa0519250e04f503aca67"
+  },
+  {
+    "coord": "com.hierynomus:asn-one:0.6.0:jar",
+    "sha256": "e4f70fd92849b52240048b8ebace0c9a17d3bb7b9c882b3c7778cec3458495f5",
+    "classes": "e4f70fd92849b52240048b8ebace0c9a17d3bb7b9c882b3c7778cec3458495f5"
+  }
+]
