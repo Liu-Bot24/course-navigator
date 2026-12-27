@@ -87,6 +87,7 @@ async fn standalone_commands_and_retries() {
         data: root.into(),
         token: CancellationToken::new(),
         job: None,
+        desktop_progress: None,
     };
     // Explicit synthetic profiles avoid any lookup of a host browser.
     let request =
@@ -149,6 +150,7 @@ async fn pipeline_reaps_children_and_only_publishes_success() {
             data: d.path().into(),
             token: CancellationToken::new(),
             job: None,
+            desktop_progress: None,
         };
         let op = artifacts.prepare(d.path(), &["audio"]).unwrap();
         let subtitle = op.path().join("transcript.vtt");

@@ -343,6 +343,20 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.error-strip .asr-switch {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 6px;
+  margin-left: 8px;
+  border: 1px solid #c1cceb;
+  background: white;
+  color: #1949ac;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
 .status-strip {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);

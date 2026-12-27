@@ -1,4 +1,4 @@
-import { NAS_COPY, chooseUpload, useNasMedia } from "./NasMedia";
+import { NAS_COPY, chooseUpload, useNasMedia, LauncherNotice } from "./NasMedia";
 import { isNas, linkNasVideos } from "./api";
 import { CourseDetails, summarize } from "./courseDetails";
 import {
@@ -1115,6 +1115,7 @@ export function App() {
   const [cookieSaveBusy, setCookieSaveBusy] = useState(false);
   const [cookieSaveMessage, setCookieSaveMessage] = useState<string | null>(null);
   const [subtitleSource, setSubtitleSource] = useState<SubtitleSourceChoice>("subtitles");
+  const [desktopFailure, setDesktopFailure] = useState<string | null>(null);
   const [uiLanguage, setUiLanguage] = useState<UiLanguage>("zh-CN");
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("zh-CN");
   const [videoCaptionDisplayMode, setVideoCaptionDisplayMode] = useState<CaptionDisplayMode>("bilingual");
@@ -1790,6 +1791,11 @@ export function App() {
   }
 
   function handleSubtitleSourceChange(nextSource: SubtitleSourceChoice) {
+    if (isNas && nextSource === "online_asr") {
+      setSubtitleSource(nextSource);
+      if (onlineAsrSettings?.provider === "none") setSettingsOpen(true);
+      return;
+    }
     if (nextSource === "online_asr" && onlineAsrSettings?.provider === "none") {
       window.alert(copy.onlineAsrNotConfigured);
       return;
@@ -2210,7 +2216,7 @@ export function App() {
     function progressText(status: StudyJobStatus) {
       // The ASR message reports the download or transcription percentage.
       // The progress bar still represents the whole extraction job.
-      return status.phase === "asr" && status.message.endsWith("%")
+      return (status.phase === "asr" || status.phase === "desktop_asr") && status.message.endsWith("%")
         ? status.message
         : `${status.message} ${status.progress}%`;
     }
@@ -2235,6 +2241,7 @@ export function App() {
       setBusy(progressText(current));
     }
     if (current.status === "failed") {
+      setDesktopFailure(current.phase === "desktop_asr" ? current.error ?? current.message : null);
       throw new Error(current.error ?? current.message);
     }
     if (current.status === "cancelled") {
@@ -3501,11 +3508,12 @@ export function App() {
             <span>{copy.subtitleSource}</span>
             <select
               aria-label={copy.subtitleSource}
+              title={isNas ? copy.onlineAsrSettingsHelp : undefined}
               value={subtitleSource}
               onChange={(event) => handleSubtitleSourceChange(event.target.value as SubtitleSourceChoice)}
             >
               <option value="subtitles">{copy.subtitleSourceOriginal}</option>
-              {!isNas && <option value="asr">{copy.subtitleSourceAsr}</option>}
+              <option value="asr">{copy.subtitleSourceAsr}</option>
               <option value="online_asr">{copy.subtitleSourceOnlineAsr}</option>
               <option value="local_upload">{copy.subtitleSourceLocalUpload}</option>
             </select>
@@ -3667,7 +3675,15 @@ export function App() {
         <ImportMessageModal copy={copy} message={importMessage} onClose={() => setImportMessage(null)} />
       ) : null}
 
-      {error ? <div className="error-strip" role="alert" aria-live="polite">{error}</div> : null}
+      {isNas && <LauncherNotice language={uiLanguage}/>}
+      {error ? <div className="error-strip" role="alert" aria-live="polite">
+        {error}
+        {isNas && subtitleSource !== "online_asr" && error === desktopFailure &&
+          <button className="asr-switch" type="button" onClick={()=>{
+            handleSubtitleSourceChange("online_asr");
+            setError(null);
+          }}>{uiLanguage==="en"?"Switch to ASR API":"改用 ASR 接口"}</button>}
+      </div> : null}
       {Object.keys(libraryErrors).length ? (
         <details className="error-strip" role="alert">
           <summary>{uiLanguage === "zh-CN" ? "部分课程文件无法读取，其他课程仍可使用" : "Some course files could not be read; other courses are available"}</summary>

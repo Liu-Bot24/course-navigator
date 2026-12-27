@@ -19,11 +19,15 @@ pub struct Run {
     pub token: CancellationToken,
     pub environment: navigator_core::settings::Environment,
     pub job: Option<Context>,
+    pub desktop_progress: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     pub pin: Option<Pin>,
     pub data: PathBuf,
 }
 impl Run {
     pub fn progress(&self, phase: &str, n: u8, msg: &str) {
+        if let Some(p) = &self.desktop_progress {
+            p.store(n, std::sync::atomic::Ordering::Relaxed)
+        }
         if let Some(c) = &self.job {
             c.progress(n, phase, msg)
         }

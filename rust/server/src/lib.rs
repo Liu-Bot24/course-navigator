@@ -1,5 +1,7 @@
 //! Embeddable local service. Each instance owns its state, scheduler and listener.
 mod ai;
+#[cfg(any(feature = "nas", feature = "picker"))]
+mod assist;
 mod auth;
 pub mod extractor;
 #[cfg(feature = "test-runner")]
@@ -71,6 +73,8 @@ pub struct Service {
     nas_media: Option<PathBuf>,
     #[cfg(feature = "nas")]
     access: Option<nas::Access>,
+    #[cfg(feature = "nas")]
+    transcriptions: assist::queue::Queue,
 }
 // FastAPI does not automatically serve GET handlers for HEAD.
 fn get<H, T>(handler: H) -> axum::routing::MethodRouter<Service>
@@ -124,6 +128,8 @@ impl Service {
             nas_media: lib.media_root().map(std::path::Path::to_owned),
             #[cfg(feature = "nas")]
             access,
+            #[cfg(feature = "nas")]
+            transcriptions: Default::default(),
             lib: Arc::new(Mutex::new(lib)),
             settings: Arc::new(Mutex::new(settings)),
             jobs: Jobs::default(),
@@ -231,6 +237,12 @@ impl Service {
                 "/api/asr-correction-jobs/{id}/result",
                 get(correction_result),
             );
+        #[cfg(feature = "nas")]
+        let routes = if self.access.is_some() {
+            routes.merge(assist::queue::routes())
+        } else {
+            routes
+        };
         let api = routes
             .method_not_allowed_fallback(|| async {
                 failure(Error(405, json!("Method Not Allowed")))
@@ -590,8 +602,18 @@ async fn write(
             } else {
                 req["cookies_path"] = V::Null
             }
-            if req["subtitle_source"] == "asr" {
-                return Err(bad("请在 NAS 上使用局域网或在线 ASR 接口。"));
+            #[cfg(feature = "nas")]
+            if model == "ExtractRequest" {
+                // Only a native relay can pin a job to its own connection.
+                let desktop = header(&headers, assist::DESKTOP);
+                req["_desktop"] = if header(&headers, "authorization").starts_with("Bearer ")
+                    && desktop.len() == 32
+                    && desktop.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    json!(desktop)
+                } else {
+                    V::Null
+                };
             }
         }
         Ok((raw, req))

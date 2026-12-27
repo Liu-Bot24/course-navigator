@@ -22,8 +22,11 @@
 
 - 点「导入视频 → 从电脑上传」可以选择多个视频。上传期间保持网页打开。选择「选择 NAS 视频」会直接引用媒体目录里的文件，原文件应保留在原位。
 - 在线课程的下载和缓存由 NAS 完成。需要登录时可主动导入 Cookie。NAS 无法使用电脑上的浏览器会话。
-- 在网页的模型设置里选择 ASR 接口。支持预设在线服务，也可填兼容 OpenAI 的局域网或在线服务。填写 NAS 可访问的地址、模型名和服务要求的密钥。无认证的自定义服务可以留空密钥。地址可为 /v1 或完整的 /audio/transcriptions 路径。
-- 接口需接收 multipart 音频并返回分段或词级时间戳、SRT 或 VTT。只有纯文本的响应无法定位到视频。私有音频会发送给所选服务，使用「原字幕优先」时若没有站方字幕也可能触发转写。仅在电脑上运行的接口需要该电脑在线。
+- 「字幕来源」默认选「原字幕优先」。找不到原字幕时，NAS 提取音频，交给电脑上的 Whisper 转写。选「电脑转写」可以跳过原字幕，直接识别语音。首次使用会按需下载约 148 MB 的模型，已有模型会直接复用。
+- 电脑启动器选中「NAS」后会自动连接。通过启动器打开网页时，由打开网页的电脑转写。直接用浏览器访问 NAS 时，由一台在线、已连接的空闲电脑接手。电脑只接收压缩音频和语言信息，回传带时间戳的字幕，无需挂载共享或同步课程库。关掉启动器窗口后，托盘或菜单栏仍可保持连接。退出程序或切回本机就会停止。
+- 电脑未连接或中途退出时，请启动客户端并选择「NAS」，重新打开课程库，点击「获取字幕」。也可以在 NAS 网页里把「字幕来源」改成「ASR 接口」，再点「获取字幕」。已有字幕仍需确认才会替换。
+- 选「ASR 接口」时，NAS 直接把音频发送给选定的转写服务，不要求启动桌面端。可以使用预设服务，也可在模型设置中填写兼容 OpenAI 的局域网或在线服务。地址可为 /v1 或完整的 /audio/transcriptions 路径。无认证的自定义服务可以留空密钥。
+- 接口需接收 multipart 音频并返回分段或词级时间戳、SRT 或 VTT。只有纯文本的响应无法定位到视频。仅在电脑上运行的接口需要该电脑在线。
 - 模型和 ASR 使用 NAS 自己的设置。每台电脑的模型配置保持独立。手动同步不会复制登录与模型设置。
 
 ### 保存、冲突与删除
@@ -41,7 +44,7 @@
 ```sh
 npm ci
 npm run build
-docker build -f deploy/nas/Dockerfile -t course-navigator:0.2.2 .
+docker build -f deploy/nas/Dockerfile -t course-navigator:0.2.3 .
 ```
 
 2. 在 NAS 的专用目录放置 [compose.yaml](../deploy/nas/compose.yaml) 与 .env。下面各项都要替换成实际值。地址使用固定局域网 IPv4。共享根应是 Docker 实际可见的绝对路径，另外两项与中心库记录中的相对路径一致。
@@ -58,7 +61,7 @@ MEDIA_REL=Study/Lessons
 ```sh
 docker compose config
 docker volume create course-navigator-private
-docker run --rm --network none -v course-navigator-private:/private --entrypoint sh course-navigator:0.2.2 /app/init.sh 192.0.2.10
+docker run --rm --network none -v course-navigator-private:/private --entrypoint sh course-navigator:0.2.3 /app/init.sh 192.0.2.10
 docker compose up -d --no-build
 docker compose ps
 ```

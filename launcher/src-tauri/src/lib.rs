@@ -346,6 +346,7 @@ pub fn run() {
         .manage(runtime::ServiceState::new())
         .manage(source::Active::default())
         .setup(|app| {
+            source::restore(app.handle().clone());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(ActivationPolicy::Regular);
             runtime::launcher_log(&format!(
@@ -522,6 +523,7 @@ fn stop_configured_from_app(app: &tauri::AppHandle) {
         return;
     }
     runtime::launcher_log("退出启动器，停止服务");
+    source::shutdown(app);
     let Some(state) = app.try_state::<runtime::ServiceState>() else {
         return;
     };

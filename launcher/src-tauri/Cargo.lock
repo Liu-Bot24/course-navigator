@@ -606,7 +606,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "course-navigator-launcher"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "navigator-core",
  "navigator-server",

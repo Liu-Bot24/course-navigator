@@ -24,6 +24,7 @@ impl Service {
         Ok(Run {
             environment: self.environment(),
             job,
+            desktop_progress: None,
             token,
             pin: if remote { Some(Pin::new()?) } else { None },
             data: self.lib.lock().unwrap().data.clone(),
@@ -253,16 +254,8 @@ async fn extract(
     };
     ctx.progress("metadata", 8, "已读取视频信息，正在准备字幕");
     let settings = s.settings.lock().unwrap().online_asr();
-    let (lines, source, language) = transcript(
-        &ctx,
-        r,
-        &item,
-        op.path(),
-        path.as_deref(),
-        &settings,
-        s.nas_media.is_none(),
-    )
-    .await?;
+    let (lines, source, language) =
+        transcript(&ctx, r, &item, op.path(), path.as_deref(), &settings, s).await?;
     if !same(&item["transcript"], &lines) {
         item["study"] = V::Null
     }
@@ -329,8 +322,9 @@ async fn transcript(
     dir: &Path,
     path: Option<&Path>,
     settings: &V,
-    local_asr: bool,
+    service: &Service,
 ) -> Result<(V, V, V)> {
+    let local_asr = service.nas_media.is_none();
     let m = &item["metadata"];
     let id = string(&item["id"]);
     let mode = string(&r["subtitle_source"]);
@@ -338,6 +332,7 @@ async fn transcript(
     if !forced && path.is_none() {
         ctx.progress("subtitles", 15, "正在下载站方字幕");
         match ctx.subtitles(r, m, dir).await {
+            Ok((v, _)) if !local_asr && v == json!([]) => {}
             Ok((v, language)) => {
                 ctx.progress("subtitles", 88, "站方字幕已下载");
                 if v == json!([]) {
@@ -368,6 +363,15 @@ async fn transcript(
     };
     let mut errors = vec![];
     if !local_asr {
+        // A configured API key alone is never consent to send NAS audio to it.
+        #[cfg(feature = "nas")]
+        if mode != "online_asr" {
+            let lines = service
+                .transcriptions
+                .transcribe(ctx, &r, dir, id, path)
+                .await?;
+            return Ok((lines, json!("asr"), language));
+        }
         online::configured(settings)?;
     }
     for online in [true, false] {

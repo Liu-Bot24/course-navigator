@@ -28,6 +28,8 @@ The launcher supports local and NAS sources. Work offline with a local workspace
 - Search validation: optionally validate ASR correction candidates with Tavily, hosted Firecrawl, or self-hosted Firecrawl.
 - Model profiles: share one model profile library across translation, study generation, and ASR correction, with OpenAI-compatible and Anthropic formats.
 
+When speech recognition is needed, the NAS uses Whisper on a connected computer by default. Select **ASR API** under **Subtitle source** to use a configured service instead. Both options save captions directly to the NAS without a library sync.
+
 ## What's New in 0.2.0
 
 These are the main improvements in 0.2.0 over 0.1.9. Courses, subtitles, study material and settings work as before, and an upgrade keeps your existing course library and settings.

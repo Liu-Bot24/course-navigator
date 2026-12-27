@@ -45,39 +45,7 @@ pub async fn transcribe(
     let report = |n, msg: &str| ctx.progress("online_asr", n, msg);
     report(5, "正在为在线 ASR 准备音频");
     let audio = dir.join(format!("{id}.online-asr.mp3"));
-    {
-        let tmp;
-        let download;
-        let input = if let Some(p) = source {
-            p
-        } else {
-            tmp = tempfile::tempdir_in(dir)?;
-            download = ctx.audio(r, tmp.path(), id, true).await?;
-            &download
-        };
-        report(28, "正在压缩在线 ASR 音频");
-        encode(
-            ctx,
-            &[
-                "-y",
-                "-i",
-                &input.to_string_lossy(),
-                "-vn",
-                "-map_metadata",
-                "-1",
-                "-map_chapters",
-                "-1",
-                "-af",
-                "aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono",
-                "-b:a",
-                "64k",
-                &audio.to_string_lossy(),
-            ],
-            &audio,
-            "ffmpeg failed to compress audio for online ASR",
-        )
-        .await?;
-    }
+    prepare_audio(ctx, r, id, source, &audio, "online_asr").await?;
     report(38, "正在检查在线 ASR 音频分块");
     let chunks = chunks(ctx, &audio, dir, id, LIMIT).await?;
     let count = chunks.len();
@@ -98,8 +66,60 @@ pub async fn transcribe(
     report(94, "在线 ASR 已返回，正在合并字幕");
     Ok(merge(lines))
 }
+/// Encode only the first audio track. No source path, cover art or metadata
+/// travels with a transcription request.
+pub(crate) async fn prepare_audio(
+    ctx: &Run,
+    r: &V,
+    id: &str,
+    source: Option<&Path>,
+    audio: &Path,
+    phase: &str,
+) -> Result<()> {
+    let tmp;
+    let download;
+    let input = if let Some(p) = source {
+        p
+    } else {
+        tmp = tempfile::tempdir_in(audio.parent().unwrap())?;
+        download = ctx.audio(r, tmp.path(), id, true).await?;
+        &download
+    };
+    ctx.progress(
+        phase,
+        28,
+        if phase == "online_asr" {
+            "正在压缩在线 ASR 音频"
+        } else {
+            "正在为电脑转写提取音频"
+        },
+    );
+    encode(
+        ctx,
+        &[
+            "-y",
+            "-i",
+            &input.to_string_lossy(),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-af",
+            "aformat=sample_fmts=s16:sample_rates=16000:channel_layouts=mono",
+            "-b:a",
+            "64k",
+            &audio.to_string_lossy(),
+        ],
+        audio,
+        "ffmpeg failed to compress audio for ASR",
+    )
+    .await
+}
 async fn encode(ctx: &Run, args: &[&str], path: &Path, fallback: &str) -> Result<()> {
-    let program = tool("ffmpeg").ok_or_else(|| bad("在线 ASR 需要 ffmpeg 来抽取并压缩音频"))?;
+    let program = tool("ffmpeg").ok_or_else(|| bad("ASR 需要 ffmpeg 来抽取并压缩音频"))?;
     let out = run(&ctx.environment, &program, args, &ctx.token, 0, |_| {}).await?;
     if !out.success || !path.is_file() {
         return Err(bad(if out.stderr.is_empty() {
@@ -593,6 +613,7 @@ mod http_tests {
         let ctx = Run {
             environment: Default::default(),
             job: None,
+            desktop_progress: None,
             token: Default::default(),
             pin: None,
             data: dir.path().into(),

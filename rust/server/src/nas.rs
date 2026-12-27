@@ -297,6 +297,36 @@ mod tests {
             200
         );
         let auth = |method, path: &str| call(method, path).bearer_auth(&secret);
+        use crate::assist::{CLAIM, DESKTOP, VERSION};
+        assert_eq!(
+            call(Method::POST, CLAIM).send().await.unwrap().status(),
+            401
+        );
+        assert_eq!(
+            auth(Method::POST, CLAIM).send().await.unwrap().status(),
+            403
+        );
+        assert_eq!(
+            call(Method::POST, CLAIM)
+                .header("cookie", cookie.split(';').next().unwrap())
+                .header(VERSION, "1")
+                .header(DESKTOP, navigator_core::id())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            auth(Method::POST, CLAIM)
+                .header(VERSION, "1")
+                .header(DESKTOP, "bad")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
         assert_eq!(
             auth(Method::GET, "/api/items")
                 .header("origin", "https://other.invalid")

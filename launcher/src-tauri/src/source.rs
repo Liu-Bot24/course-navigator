@@ -2,7 +2,7 @@
 //! optional SMB sync settings. A NAS connection lives only in this launcher.
 use crate::{center_sync, config, refresh_tray_menu, runtime};
 use navigator_core::library::private_text;
-use navigator_server::relay::{Browser, Connection};
+use navigator_server::relay::{Browser, Connection, Transcriber};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -72,7 +72,51 @@ pub fn is_nas() -> bool {
     Source::load(&path()).map_or(true, |p| p.nas)
 }
 #[derive(Default)]
-pub struct Active(tokio::sync::Mutex<Option<Browser>>);
+pub struct Active(tokio::sync::Mutex<Option<Session>>);
+
+struct Session {
+    connection: Connection,
+    worker: Transcriber,
+    browser: Option<Browser>,
+}
+impl Session {
+    fn new(connection: Connection) -> Self {
+        let worker = connection.start_transcriber(config::application_support_dir());
+        Self {
+            connection,
+            worker,
+            browser: None,
+        }
+    }
+}
+
+// The tray can outlive its panel. A single outbound connection follows the
+// selected library, independent of opening, hiding or recreating the window.
+pub fn restore(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<Active>();
+        let mut active = state.0.lock().await;
+        if active.is_none() {
+            if let Ok(source) = Source::load(&path()) {
+                if source.nas {
+                    *active = source.connection().ok().map(Session::new);
+                }
+            }
+        }
+    });
+}
+pub fn shutdown(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<Active>() else {
+        return;
+    };
+    tauri::async_runtime::block_on(async {
+        let mut active = state.0.lock().await;
+        if let Some(session) = active.take() {
+            drop(session.browser);
+            session.worker.stop().await;
+        }
+    });
+}
 
 #[tauri::command]
 pub fn get_source() -> Result<Value, String> {
@@ -88,7 +132,7 @@ pub async fn save_source(
     certificate: Option<String>,
 ) -> Result<Value, String> {
     let state = app.state::<Active>();
-    let mut browser = state.0.lock().await;
+    let mut active = state.0.lock().await;
     let mut pref = match Source::load(&path()) {
         Ok(s) => s,
         Err(_) if !nas && address.is_none() => Source::default(),
@@ -111,7 +155,11 @@ pub async fn save_source(
     pref.nas = nas;
     let raw = serde_json::to_string(&pref).map_err(|_| "不能保存课程来源。")?;
     private_text(&path(), &raw).map_err(|_| "不能保存课程来源。")?;
-    browser.take();
+    *active = if nas {
+        pref.connection().ok().map(Session::new)
+    } else {
+        None
+    };
     drop(_sync);
     drop(_guard);
     let _ = refresh_tray_menu(&app);
@@ -121,18 +169,22 @@ pub async fn save_source(
 #[tauri::command]
 pub async fn connect_nas(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     let active = app.state::<Active>();
-    let mut browser = active.0.lock().await;
+    let mut session = active.0.lock().await;
     let pref = Source::load(&path())?;
     if !pref.nas {
         return Err("请先切换至 NAS 来源。".into());
     }
-    let connection = pref.connection()?;
-    connection.check().await?;
+    if session.as_ref().is_none_or(|s| !s.worker.running()) {
+        *session = Some(Session::new(pref.connection()?));
+    }
+    let session = session.as_mut().unwrap();
+    session.connection.check().await?;
     if open {
+        let browser = &mut session.browser;
         if browser.as_ref().is_none_or(|b| !b.active()) {
             let local = config::load_config().web_port;
             let preferred = if local == 15175 { 15176 } else { 15175 };
-            *browser = Some(connection.listen(preferred).await?);
+            *browser = Some(session.connection.clone().listen(preferred).await?);
         }
         open::that(&browser.as_ref().unwrap().url).map_err(|_| "无法打开浏览器。")?;
     }

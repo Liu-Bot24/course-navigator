@@ -28,12 +28,15 @@ export const NAS_COPY = {
     deleteWorkspaceVideoTitle:"解除课程与已缓存视频的关联",
     deleteWorkspaceVideoConfirm:"解除关联后，NAS 中的视频文件和课程资料仍会保留。确定继续吗？",
     deleteCourseConfirm:"从 NAS 中心库移除这门课？所有直连设备都会看到这个改动，视频原件会保留。",
+    subtitleSourceAsr:"电脑转写",
     subtitleSourceOnlineAsr:"ASR 接口",
+    onlineAsrSettingsHelp:"原字幕缺失时默认由电脑转写。选「ASR 接口」后，NAS 会把音频发送到你配置的服务。",
+    onlineAsrPresetHelp:"在「字幕来源」选择「ASR 接口」即可使用，不需要电脑参与。",
     onlineAsrSettingsTitle:"ASR 接口",
     onlineAsrProvider:"转写服务",
     onlineAsrProviderCustom:"自定义 · 局域网或在线",
     onlineAsrCustomHelp:"填写 NAS 能访问的 /v1 或完整 /audio/transcriptions 地址。不需要认证时可留空密钥。响应须含时间戳、SRT 或 VTT。",
-    onlineAsrNotConfigured:"请先到模型设置选好转写接口，或上传字幕文件。",
+    onlineAsrNotConfigured:"请在模型设置的「ASR 接口」中选择并保存转写服务。",
     onlineAsrProviderHelp:"可以使用在线服务，也可以连接局域网中的 OpenAI 兼容转写接口。",
     modeCookies:"已导入的 Cookie",
     cookieTextHelp:"保存后仅在此 NAS 服务上使用。支持 cookies.txt、浏览器导出的 JSON 或 Cookie 请求头。",
@@ -62,7 +65,10 @@ export const NAS_COPY = {
     deleteWorkspaceVideoTitle:"Detach cached video",
     deleteWorkspaceVideoConfirm:"Detach this video? The NAS will retain the original file and learning materials.",
     deleteCourseConfirm:"Remove this course for everyone using the NAS library? The original video will be kept.",
+    subtitleSourceAsr:"Computer",
     subtitleSourceOnlineAsr:"ASR API",
+    onlineAsrSettingsHelp:"When source captions are missing, your computer transcribes by default. Selecting ASR API sends audio to the configured service.",
+    onlineAsrPresetHelp:"Select ASR API as the subtitle source to use it without a computer.",
     onlineAsrSettingsTitle:"ASR API",
     onlineAsrProvider:"Transcription service",
     onlineAsrProviderCustom:"Custom · LAN or online",
@@ -73,6 +79,37 @@ export const NAS_COPY = {
     cookieTextHelp:"These cookies will be used by this NAS service. Paste cookies.txt, a browser JSON export or a Cookie header.",
   }
 };
+
+// Check only the local relay. An unavailable NAS must not be mistaken for
+// a closed launcher. Direct HTTPS tabs work with the API independently.
+export function LauncherNotice({language}:{language:UiLanguage}) {
+  const [offline,setOffline]=useState(false);
+  const [origin,setOrigin]=useState("");
+  useEffect(()=>{
+    if (location.hostname!=="127.0.0.1" || location.protocol!=="http:") return;
+    let closed=false;
+    let timer:number;
+    const check=async()=>{
+      try {
+        const response=await fetch("/_launcher/connection",{cache:"no-store",signal:AbortSignal.timeout(3500)});
+        if(!response.ok)throw new Error();
+        const url=new URL((await response.json()).origin);
+        if(url.protocol!=="https:" || url.username || url.password)throw new Error();
+        if(!closed){setOrigin(url.origin);setOffline(false)}
+      }catch{if(!closed)setOffline(true)}
+      if(!closed)timer=window.setTimeout(check,5000);
+    };
+    void check();
+    return ()=>{closed=true;window.clearTimeout(timer)};
+  },[]);
+  if(!offline)return null;
+  return <div className="error-strip" role="alert">
+    {language==="en"?"Please start Course Navigator and reopen the NAS library.":"请启动课程导航客户端，重新打开 NAS 课程库。"}
+    {origin && <a className="asr-switch" href={origin} rel="noreferrer" target="_blank">
+      {language==="en"?"Open NAS directly to use ASR API":"直接打开 NAS 使用 ASR 接口"}
+    </a>}
+  </div>;
+}
 
 export function chooseUpload():Promise<File|null>{
   return new Promise(resolve=>{

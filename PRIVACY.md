@@ -22,6 +22,8 @@ Course Navigator 会在你的电脑上保存：
 
 选「NAS」时，新增的课程资料、上传和缓存的视频直接写入 NAS。服务访问密钥、证书、NAS 的模型配置和主动导入的 Cookie 存在服务私有卷中。启动器把服务地址、连接密钥和公开 CA 证书保存在仅当前用户可读的配置文件里。通过启动器打开时，本机回环端口只在使用期间转发浏览器请求。请使用可信的个人电脑。NAS 上移除课程会保留历史版本和视频原件。
 
+在启动器选中 NAS 时，电脑会主动连接该 NAS，接收转写任务。NAS 默认把需要识别的音频发给打开网页的电脑。直接访问 NAS 的网页时，其他已连接的空闲电脑也可接收音频。临时音频随任务结束清理，识别模型留在电脑上，字幕存回 NAS。只在信任的电脑上连接。选择「ASR 接口」会改用你指定的服务。
+
 Android TV 直接读取 SMB，保存的连接信息由 Android 密钥库保护。播放位置和显示偏好留在电视本机。选择「忘记此连接」可移除保存的连接。播放在线课程时，电视会访问视频所在的网站。
 
 只有在你启用对应功能时，Course Navigator 才会把数据发送到外部服务：
@@ -63,7 +65,8 @@ Course Navigator sends data to external services only when you enable the relate
 
 - Video extraction and download access the video page you entered and may use browser login state or a cookies file when you choose that mode.
 - AI translation, study generation, and ASR correction send relevant transcript text, course titles, video metadata, and your reference notes to the model provider you configured.
-- Online ASR sends extracted audio segments to the speech-to-text provider you configured.
+- With the NAS source selected, the launcher connects to that NAS for transcription. When speech recognition is needed, the NAS sends compressed audio to the computer that opened the web app. Direct NAS browser sessions may use another connected, idle computer. Temporary audio is cleared when the job ends. The model stays on the computer and captions return to the NAS. Only connect trusted computers.
+- Choosing ASR API sends extracted audio segments to the speech-to-text provider you configured.
 - Search-assisted ASR correction sends search queries to the Tavily or Firecrawl service you configured.
 
 Only process videos, subtitles, and course material you have the right to use, and choose model, ASR, and search providers you trust.

@@ -1,5 +1,6 @@
 //! Optional, launcher-owned browser connection to a single HTTPS origin.
 //! It has no workspace, sync loop, model keys, persistent cache or child process.
+mod transcription;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -12,12 +13,14 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+pub use transcription::Transcriber;
 
 #[derive(Clone)]
 pub struct Connection {
     client: Client,
     origin: Url,
     secret: String,
+    desktop: String,
 }
 impl Connection {
     pub fn new(address: &str, key: &str, ca: &str) -> Result<Self, String> {
@@ -55,6 +58,7 @@ impl Connection {
             origin,
             client,
             secret: key.into(),
+            desktop: navigator_core::id(),
         })
     }
     pub async fn check(&self) -> Result<(), String> {
@@ -130,8 +134,16 @@ async fn forward(State((link, host)): State<(Connection, String)>, request: Requ
     if !same_origin(request.headers(), &host)
         || request.uri().authority().is_some()
         || request.uri().path() == "/session"
+        || request.uri().path().starts_with("/api/nas/transcription/")
     {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if request.uri().path() == "/_launcher/connection" && request.method() == "GET" {
+        return (
+            [("cache-control", "no-store")],
+            axum::Json(serde_json::json!({"origin":link.origin.as_str()})),
+        )
+            .into_response();
     }
     let (parts, body) = request.into_parts();
     let mut url = link.origin.clone();
@@ -140,6 +152,7 @@ async fn forward(State((link, host)): State<(Connection, String)>, request: Requ
     let mut upstream = link
         .client
         .request(parts.method, url)
+        .header(crate::assist::DESKTOP, &link.desktop)
         .bearer_auth(&link.secret);
     for h in [
         "accept",

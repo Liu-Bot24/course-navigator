@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowUpRight, CheckCircle2, HardDrive, Laptop, Settings2, Server, ShieldCheck, X } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, HardDrive, Laptop, Settings2, Server, ShieldCheck, AudioLines, X } from "lucide-react";
 import { CenterSync } from "./CenterSync";
 import "./source.css";
 
@@ -107,6 +107,7 @@ function ConnectionPanel({source,update}:{source:Source;update:(v:Source)=>void}
       <footer><button type="submit" disabled={pending} className="chip-action"><CheckCircle2 size={16}/>{pending?"正在验证…":"验证并保存"}</button><span role="status">{notice}</span></footer>
     </form>:<section className="config-panel nas-info">
       <div><ShieldCheck/><span><strong>{source.address}</strong><small>在课程库内打开设置，可管理 NAS 的模型和转写接口。</small></span></div>
+      <div><AudioLines/><span><strong>默认用电脑转写</strong><small>启动器打开时自动连接。首次转写会下载约 148 MB 的模型。想用接口，可在网页的「字幕来源」中选择「ASR 接口」。</small></span></div>
       <div><HardDrive/><span><strong>本机课程保持独立</strong><small>仅在手动同步时比较本机与中心库。切回本机即可离线使用。</small></span>
       <CenterSync running={false} workspace="" manualOnly/></div>
     </section>}

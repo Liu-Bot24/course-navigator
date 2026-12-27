@@ -358,6 +358,7 @@ impl Jobs {
         if job.token.is_cancelled() {
             p.stage("cancelled", &format!("{}已取消", job.kind.name()));
         } else if let Err(e) = result {
+            let desktop = p.phase == "desktop_asr";
             p.stage(
                 "failed",
                 &format!(
@@ -369,6 +370,9 @@ impl Jobs {
                     }
                 ),
             );
+            if desktop {
+                p.phase = "desktop_asr".into();
+            }
             p.error = Some(e);
         } else if p.status != "succeeded" {
             p.stage("succeeded", job.kind.done());

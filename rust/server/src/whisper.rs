@@ -185,7 +185,8 @@ fn language(s: &str) -> &str {
     match s {
         "zh" | "zh-CN" | "zh-Hans" | "zh-Hant" | "zh-TW" => "Chinese",
         "" => "auto",
-        _ => s,
+        // Whisper accepts a base language (en), not a locale (en-US).
+        _ => s.split(['-', '_']).next().unwrap_or(s),
     }
 }
 pub(crate) async fn select_worker(
@@ -249,24 +250,19 @@ pub(crate) async fn pipeline(
     ctx.check()?;
     ctx.progress("asr", 55, "本地 ASR 正在解码音频");
     let (input, output) = std::io::pipe()?;
+    let path = source.to_string_lossy();
+    let mut args = vec!["-nostdin", "-loglevel", "error"];
+    if ctx.desktop_progress.is_some() {
+        // A remote payload is never a playlist, URL or arbitrary local file.
+        args.extend(["-protocol_whitelist", "file,pipe", "-f", "mp3"]);
+    }
+    args.extend([
+        "-i", &path, "-vn", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1",
+    ]);
     let mut decoder = processes::spawn(
         &ctx.environment,
         ffmpeg,
-        &[
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-i",
-            &source.to_string_lossy(),
-            "-vn",
-            "-ar",
-            "16000",
-            "-ac",
-            "1",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ],
+        &args,
         Stdio::null(),
         output.into(),
     )?;
@@ -417,13 +413,22 @@ pub async fn transcribe(
     } else {
         pipe(ctx, source, &subtitle, lang).await?
     }
+    read_result(ctx, &subtitle)
+}
+#[cfg(feature = "picker")]
+pub(crate) async fn assisted(ctx: &Run, audio: &Path, language_tag: &str, dir: &Path) -> Result<V> {
+    let subtitle = dir.join("transcript.vtt");
+    let tag = subtitles::language(language_tag).unwrap_or_else(|| "auto".into());
+    pipe(ctx, audio, &subtitle, language(&tag)).await?;
+    read_result(ctx, &subtitle)
+}
+fn read_result(ctx: &Run, subtitle: &Path) -> Result<V> {
     ctx.check()?;
     if !subtitle.is_file() {
         return Err(bad("本地 ASR 没有生成字幕文件"));
     }
     ctx.progress("asr", 92, "本地 ASR 已生成字幕，正在整理文本");
-    let mut lines =
-        subtitles::parse(&fs::read_to_string(&subtitle)?, "vtt").map_err(|s| bad(&s))?;
+    let mut lines = subtitles::parse(&fs::read_to_string(subtitle)?, "vtt").map_err(|s| bad(&s))?;
     for v in lines.as_array_mut().unwrap() {
         v["text"] = json!(simplify::convert(string(&v["text"])))
     }
@@ -443,6 +448,8 @@ fn range_and_language() {
         100
     );
     assert_eq!(language("zh-TW"), "Chinese");
+    assert_eq!(language("en-US"), "en");
+    assert_eq!(language("pt_BR"), "pt");
     assert_eq!(language("ja"), "ja")
 }
 
@@ -464,6 +471,7 @@ mod tests {
         let ctx = Run {
             environment: Default::default(),
             job: None,
+            desktop_progress: None,
             token: Default::default(),
             pin: None,
             data: root.clone(),

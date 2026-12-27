@@ -26,6 +26,8 @@ describe("course source",()=>{
     render(<SourceSelector><div>本机测试</div></SourceSelector>);
     await screen.findByText("已连接");
     expect(screen.queryByText("本机测试")).toBeNull();
+    expect(screen.getByText("默认用电脑转写")).toBeTruthy();
+    expect(screen.getByText(/启动器打开时自动连接/)).toBeTruthy();
     expect(bridge.mock.calls.map(([cmd])=>cmd)).toEqual(["get_source","connect_nas"]);
     fireEvent.click(screen.getByText("打开课程库"));
     await waitFor(()=>expect(bridge).toHaveBeenCalledWith("connect_nas",{open:true}));
