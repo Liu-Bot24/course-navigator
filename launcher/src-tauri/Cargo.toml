@@ -1,6 +1,6 @@
 [package]
 name = "course-navigator-launcher"
-version = "0.2.1"
+version = "0.2.2"
 description = "Course Navigator Mac Launcher"
 authors = ["Course Navigator"]
 edition = "2021"
