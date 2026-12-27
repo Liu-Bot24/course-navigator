@@ -192,6 +192,7 @@ fn legacy_instance_id(resolved: PathBuf, created_at: &str) -> String {
 
 struct Record {
     stamp: (SystemTime, u64),
+    revision: Option<String>,
     // The full transcript can be hundreds of times larger than the summary.
     // Keep validated bytes, and share a parsed snapshot only while callers hold it.
     payload: Vec<u8>,
@@ -221,6 +222,7 @@ pub struct Library {
     pub artifacts: crate::artifacts::Artifacts,
     pub errors: BTreeMap<String, String>,
     records: HashMap<String, Record>,
+    center: Option<crate::center::Direct>,
 }
 pub type Probe = fn(&Path) -> Option<f64>;
 pub type ProbeCallback<'a> = dyn Fn(&Path) -> Option<f64> + 'a;
@@ -248,6 +250,7 @@ impl Library {
             artifacts: Default::default(),
             errors: BTreeMap::new(),
             records: HashMap::new(),
+            center: None,
         };
         let _lock = lib.lock()?;
         migrate(&lib.data, &lib.root)?;
@@ -255,9 +258,37 @@ impl Library {
         lib.startup(probe)?;
         Ok(lib)
     }
+    pub fn open_center(workspace: &Path, data: &Path, share: &Path, media: &Path) -> Result<Self> {
+        let root = dunce::canonicalize(workspace)?;
+        let data = dunce::canonicalize(data)?;
+        let center = crate::center::Direct::open(&root, &data, share, media)?;
+        let lib = Self {
+            root,
+            data,
+            center: Some(center),
+            models: Models::default(),
+            errors: Default::default(),
+            artifacts: Default::default(),
+            records: Default::default(),
+        };
+        lib.state()?;
+        Ok(lib)
+    }
+    pub fn media_root(&self) -> Option<&Path> {
+        self.center.as_ref().map(|c| c.media())
+    }
+    pub fn contains(&self, id: &str) -> Result<bool> {
+        if let Some(center) = &self.center {
+            return Ok(center.catalog()?["entries"].get(id).is_some());
+        }
+        Ok(self.path(id)?.try_exists()?)
+    }
     // Mutators take this advisory lock across revalidation and replacement.
     // The server additionally serializes access to the stamp cache.
     fn lock(&self) -> Result<fs::File> {
+        if let Some(center) = &self.center {
+            return center.lock();
+        }
         let f = fs::File::options()
             .read(true)
             .write(true)
@@ -273,7 +304,76 @@ impl Library {
         }
         Ok(self.root.join("items").join(format!("{id}.json")))
     }
+    fn cache(
+        &mut self,
+        id: &str,
+        item: &V,
+        stamp: (SystemTime, u64),
+        revision: Option<String>,
+        upgrade: bool,
+    ) {
+        let summary = summary(item);
+        let mut header = json!({});
+        for key in [
+            "id",
+            "collection_title",
+            "course_index",
+            "sort_order",
+            "duration",
+            "local_video_path",
+            "source_url",
+            "video_source_type",
+        ] {
+            header[key] = item[key].clone();
+        }
+        let mut payload = Vec::new();
+        serde_json::to_writer(&mut payload, item).unwrap();
+        payload.shrink_to_fit();
+        self.records.insert(
+            id.into(),
+            Record {
+                stamp,
+                revision,
+                summary,
+                sort: sort_key(item),
+                header,
+                payload,
+                snapshot: Weak::new(),
+                send_verbatim: false,
+                upgrade,
+            },
+        );
+    }
+    fn read_center(&mut self, id: &str, entry: &V) -> Result<&mut Record> {
+        if !safe_id(id) || entry.is_null() {
+            self.records.remove(id);
+            return Err(missing("Course item not found"));
+        }
+        let rev = string(&entry["revision"]);
+        if self
+            .records
+            .get(id)
+            .is_none_or(|r| r.revision.as_deref() != Some(rev))
+        {
+            let item = self
+                .center
+                .as_ref()
+                .unwrap()
+                .course(&self.models, id, entry)?;
+            self.cache(
+                id,
+                &item,
+                (SystemTime::UNIX_EPOCH, 0),
+                Some(rev.to_owned()),
+                false,
+            );
+        }
+        Ok(self.records.get_mut(id).unwrap())
+    }
     fn read(&mut self, id: &str, metadata: Option<fs::Metadata>) -> Result<&mut Record> {
+        if let Some(center) = &self.center {
+            return self.read_center(id, &center.catalog()?["entries"][id]);
+        }
         let path = self.path(id)?;
         let meta = match metadata.map_or_else(|| path.symlink_metadata(), Ok) {
             Ok(m) if m.is_file() => m,
@@ -309,36 +409,7 @@ impl Library {
             if item["id"] != id {
                 return Err(bad("ValueError: Course id does not match its filename"));
             }
-            let summary = summary(&item);
-            let mut header = json!({});
-            for key in [
-                "id",
-                "collection_title",
-                "course_index",
-                "sort_order",
-                "duration",
-                "local_video_path",
-                "source_url",
-                "video_source_type",
-            ] {
-                header[key] = item[key].clone();
-            }
-            let mut payload = Vec::with_capacity(raw.len());
-            serde_json::to_writer(&mut payload, &item).unwrap();
-            payload.shrink_to_fit();
-            self.records.insert(
-                id.into(),
-                Record {
-                    stamp,
-                    summary,
-                    sort: sort_key(&item),
-                    header,
-                    payload,
-                    snapshot: Weak::new(),
-                    send_verbatim: false,
-                    upgrade,
-                },
-            );
+            self.cache(id, &item, stamp, None, upgrade);
         }
         Ok(self.records.get_mut(id).unwrap())
     }
@@ -348,29 +419,44 @@ impl Library {
     fn scan(&mut self) -> Result<Vec<String>> {
         let mut ids = vec![];
         let mut errors = BTreeMap::new();
-        for entry in fs::read_dir(self.root.join("items"))? {
-            let entry = entry?;
-            let p = entry.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json")
-                || !entry.file_type()?.is_file()
-            {
-                continue;
+        if let Some(center) = &self.center {
+            let catalog = center.catalog()?;
+            for (key, entry) in catalog["entries"].as_object().unwrap() {
+                if key == "@library" {
+                    continue;
+                }
+                match self.read_center(key, entry) {
+                    Ok(_) => ids.push(key.clone()),
+                    Err(e) => {
+                        errors.insert(key.clone(), string(&e.1).chars().take(200).collect());
+                    }
+                }
             }
-            let Some(id) = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .filter(|s| safe_id(s))
-            else {
-                continue;
-            };
-            match self.read(id, entry.metadata().ok()) {
-                Ok(_) => ids.push(id.to_owned()),
-                Err(Error(404, _)) => (),
-                Err(e) => {
-                    errors.insert(
-                        format!("{id}.json"),
-                        string(&e.1).chars().take(200).collect(),
-                    );
+        } else {
+            for entry in fs::read_dir(self.root.join("items"))? {
+                let entry = entry?;
+                let p = entry.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("json")
+                    || !entry.file_type()?.is_file()
+                {
+                    continue;
+                }
+                let Some(id) = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| safe_id(s))
+                else {
+                    continue;
+                };
+                match self.read(id, entry.metadata().ok()) {
+                    Ok(_) => ids.push(id.to_owned()),
+                    Err(Error(404, _)) => (),
+                    Err(e) => {
+                        errors.insert(
+                            format!("{id}.json"),
+                            string(&e.1).chars().take(200).collect(),
+                        );
+                    }
                 }
             }
         }
@@ -504,6 +590,12 @@ impl Library {
     }
     fn write(&mut self, item: &V) -> Result<()> {
         let key = string(&item["id"]);
+        if let Some(center) = &self.center {
+            let expected = self.records.get(key).and_then(|r| r.revision.as_deref());
+            center.write(&self.models, item, expected)?;
+            self.records.remove(key);
+            return Ok(());
+        }
         let path = self.path(key)?;
         atomic(&path, &inputs::dumps(item, true))?;
         self.records.remove(key);
@@ -512,9 +604,10 @@ impl Library {
     pub fn create(&mut self, value: &V) -> Result<V> {
         let _lock = self.lock()?;
         let item = self.models.validate("CourseItem", value)?;
-        if self.path(string(&item["id"]))?.exists() {
+        if self.contains(string(&item["id"]))? {
             return Err(conflict("Course already exists; reload before updating"));
         }
+        self.records.remove(string(&item["id"]));
         self.write(&item)?;
         Ok(item)
     }
@@ -553,6 +646,9 @@ impl Library {
         Ok(item)
     }
     pub fn state(&self) -> Result<V> {
+        if let Some(center) = &self.center {
+            return self.models.validate("LibraryState", &center.state()?);
+        }
         let path = self.root.join("library-state.json");
         let value = if path.exists() {
             serde_json::from_slice(&fs::read(path)?).map_err(|_| bad("Invalid library state"))?
@@ -582,6 +678,10 @@ impl Library {
                     .collect();
             }
         }
+        if let Some(center) = &self.center {
+            center.save_state(&v)?;
+            return Ok(v);
+        }
         atomic(
             &self.root.join("library-state.json"),
             &inputs::dumps(&v, true),
@@ -590,7 +690,10 @@ impl Library {
     }
     pub fn snapshots(&mut self) -> Result<Vec<Arc<V>>> {
         let ids = self.scan()?;
-        ids.into_iter().map(|id| self.get(&id)).collect()
+        Ok(ids
+            .into_iter()
+            .map(|id| self.records.get_mut(&id).unwrap().item())
+            .collect())
     }
     pub fn import_key(&self, preferred: &str) -> Result<String> {
         let safe: String = preferred
@@ -607,7 +710,7 @@ impl Library {
         let base = if base.is_empty() { "course" } else { base };
         let mut key = base.to_owned();
         let mut i = 1;
-        while self.path(&key)?.exists() {
+        while self.contains(&key)? {
             key = match i {
                 1 => format!("{base}-imported"),
                 2..=9999 => format!("{base}-imported-{i}"),
@@ -666,6 +769,12 @@ impl Library {
     pub fn delete(&mut self, key: &str) -> Result<Arc<V>> {
         let _lock = self.lock()?;
         let item = self.get(key)?;
+        if let Some(center) = &self.center {
+            let expected = self.records[key].revision.as_deref().unwrap();
+            center.delete(key, expected)?;
+            self.records.remove(key);
+            return Ok(item);
+        }
         fs::remove_file(self.path(key)?)?;
         self.records.remove(key);
         if !external(&item) {
@@ -702,7 +811,11 @@ impl Library {
             .as_u64()
             .unwrap_or_default()
             .saturating_add(1));
-        self.commit_detach(v, &next, Self::write)?;
+        if self.center.is_some() {
+            self.write(&next)?;
+        } else {
+            self.commit_detach(v, &next, Self::write)?;
+        }
         Ok(next)
     }
     fn commit_detach(

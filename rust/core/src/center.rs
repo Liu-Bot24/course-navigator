@@ -713,6 +713,7 @@ impl Center {
             return Err("已关闭本机启动同步。".into());
         }
         let first = catalog["center"].is_null();
+        let before = (!first).then(|| digest(&catalog));
         if first {
             catalog["center"] = json!(crate::id())
         }
@@ -812,42 +813,7 @@ impl Center {
                 if !remote_parts["info"].is_object() {
                     return Err("新课程须同时选择课程信息。".into());
                 }
-                let rev = digest(&remote_parts);
-                let file = child(&dir, "records")?.join(format!("{rev}.json"));
-                if file.exists() {
-                    if digest(&json_file(&file)?) != rev {
-                        return Err(INVALID.into());
-                    }
-                } else {
-                    save(&file, &remote_parts)?;
-                    if digest(&json_file(&file)?) != rev {
-                        return Err(INVALID.into());
-                    }
-                }
-                let mut summary = select(
-                    &remote_parts["info"],
-                    &[
-                        "title",
-                        "collection_title",
-                        "collection_group_title",
-                        "course_index",
-                        "sort_order",
-                        "created_at",
-                        "duration",
-                    ],
-                );
-                summary["id"] = json!(id);
-                summary["hashes"] = part_hashes(&remote_parts);
-                summary["revision"] = json!(rev);
-                summary["translated_title"] =
-                    remote_parts["translation"]["translated_title"].clone();
-                summary["bytes"] = remote_parts["video"]["bytes"].clone();
-                summary["online"] =
-                    json!(string(&remote_parts["info"]["source_url"]).starts_with("https://"));
-                catalog["entries"][id] = summary;
-                if id == ORDER {
-                    catalog["library"] = remote_parts["info"].clone()
-                }
+                write_revision(&dir, &mut catalog, id, &remote_parts)?;
                 uploaded += 1;
             }
             if download {
@@ -867,19 +833,7 @@ impl Center {
             progress(done, actions.len());
         }
         if uploaded > 0 {
-            catalog["updated"] = json!(now());
-            let path = dir.join("catalog.json");
-            if !first {
-                let old = json_file(&path)?;
-                let archive = child(&dir, "history")?.join(format!("{}.json", digest(&old)));
-                if !archive.exists() {
-                    save(&archive, &old)?
-                }
-            }
-            save(&path, &catalog)?;
-            if json_file(&path)? != catalog {
-                return Err(INVALID.into());
-            }
+            publish(&dir, &mut catalog, before)?;
         }
         for (id, old, item) in pending {
             self.store_local(id, old, &item)?
@@ -903,6 +857,94 @@ impl Center {
         self.save_memory(&memory)?;
         Ok(json!({"uploaded":uploaded,"downloaded":downloaded}))
     }
+}
+
+mod direct;
+pub(crate) use direct::Direct;
+
+fn write_revision(dir: &Path, catalog: &mut V, id: &str, remote_parts: &V) -> Result<()> {
+    let rev = digest(remote_parts);
+    let file = child(dir, "records")?.join(format!("{rev}.json"));
+    if file.exists() {
+        if digest(&json_file(&file)?) != rev {
+            return Err(INVALID.into());
+        }
+    } else {
+        save(&file, remote_parts)?;
+        if digest(&json_file(&file)?) != rev {
+            return Err(INVALID.into());
+        }
+    }
+    let mut summary = select(
+        &remote_parts["info"],
+        &[
+            "title",
+            "collection_title",
+            "collection_group_title",
+            "course_index",
+            "sort_order",
+            "created_at",
+            "duration",
+        ],
+    );
+    summary["id"] = json!(id);
+    summary["hashes"] = part_hashes(remote_parts);
+    summary["revision"] = json!(rev);
+    summary["translated_title"] = remote_parts["translation"]["translated_title"].clone();
+    summary["bytes"] = remote_parts["video"]["bytes"].clone();
+    summary["online"] = json!(string(&remote_parts["info"]["source_url"]).starts_with("https://"));
+    let previous = &catalog["entries"][id];
+    if let Some(instance) = previous.get("instance_id") {
+        summary["instance_id"] = instance.clone();
+        summary["media_revision"] = json!(previous["media_revision"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(u64::from(
+                previous["hashes"]["video"] != summary["hashes"]["video"]
+            )));
+        if previous["hashes"]["info"] == summary["hashes"]["info"] {
+            summary["source_identity"] = previous["source_identity"].clone();
+        }
+    }
+    catalog["entries"][id] = summary;
+    if id == ORDER {
+        catalog["library"] = remote_parts["info"].clone()
+    }
+    Ok(())
+}
+struct Publication(PathBuf);
+impl Drop for Publication {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+fn publish(dir: &Path, catalog: &mut V, before: Option<String>) -> Result<()> {
+    catalog["updated"] = json!(now());
+    let path = dir.join("catalog.json");
+    // SMB and a native mount need not share advisory locks. Serialize the
+    // short compare-and-publish section using an exclusive directory create.
+    let path_lock = dir.join(".publishing");
+    fs::create_dir(&path_lock).map_err(|_| "中心库正在发布，请稍后重试。")?;
+    let _publication = Publication(path_lock);
+    let first = before.is_none();
+    if first && path.try_exists().map_err(|_| OFFLINE)? {
+        return Err(RELOAD.into());
+    }
+    if !first {
+        let old = json_file(&path)?;
+        if Some(digest(&old)) != before {
+            return Err(RELOAD.into());
+        }
+        let archive = child(dir, "history")?.join(format!("{}.json", digest(&old)));
+        if !archive.exists() {
+            save(&archive, &old)?
+        }
+    }
+    save(&path, catalog)?;
+    if json_file(&path)? != *catalog {
+        return Err(INVALID.into());
+    }
+    Ok(())
 }
 
 fn read_revision(root: &Path, entry: &V) -> Result<V> {

@@ -230,13 +230,13 @@ pub fn prepare(lib: &mut Library, url: &str, m: &V) -> Result<(Option<Arc<V>>, V
         if key.trim_matches(['-', '_']).is_empty() {
             key = "course".into()
         }
-        let used = |id: &str| lib.root.join("items").join(format!("{id}.json")).exists();
-        if used(&key) {
+        let used = |id: &str| lib.contains(id);
+        if used(&key)? {
             key.truncate(80);
             key.push('-');
             key.push_str(&format!("{:x}", Sha256::digest(identity.as_bytes()))[..16]);
         }
-        while used(&key) {
+        while used(&key)? {
             key = navigator_core::id()
         }
         json!({"id":key,"created_at":navigator_core::now(),"source_url":url})

@@ -67,8 +67,17 @@ pub fn video_path(v: &V, root: &Path) -> Option<PathBuf> {
         ) {
             return None;
         }
-    } else if !target.starts_with(dunce::canonicalize(root.join("downloads")).ok()?) {
-        return None;
+    } else if !dunce::canonicalize(root.join("downloads")).is_ok_and(|d| target.starts_with(d)) {
+        // v1 center videos are immutable objects. Only accept digest names,
+        // never an arbitrary path under the broader share.
+        let name = target.file_stem()?.to_str()?;
+        if !root.join("catalog.json").is_file()
+            || target.parent() != Some(root.join("videos").as_path())
+            || name.len() != 64
+            || !name.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
     }
     Some(if external(v) {
         crate::library::ordinary_unc_path(target)
