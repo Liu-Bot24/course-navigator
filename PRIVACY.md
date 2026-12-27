@@ -18,6 +18,10 @@ Course Navigator 会在你的电脑上保存：
 
 ### 发送到外部服务的数据
 
+启用中心库后，已选课程的资料、来源链接、视频或共享内相对路径会写入你选择的 NAS。同步偏好保存在每台电脑上，模型配置和浏览器登录文件不参与同步。删除本地课程不会自动删除 NAS 副本和历史版本。请限制共享目录的访问权限。
+
+Android TV 直接读取 SMB，保存的连接信息由 Android 密钥库保护。播放位置和显示偏好留在电视本机。选择「忘记此连接」可移除保存的连接。播放在线课程时，电视会访问视频所在的网站。
+
 只有在你启用对应功能时，Course Navigator 才会把数据发送到外部服务：
 
 - 视频提取和下载会访问你输入的视频页面，并可能按你的选择使用浏览器登录状态或 cookies 文件。
@@ -46,6 +50,10 @@ Course Navigator stores these files on your machine:
 You control these files on your own machine. Do not share directories that contain API keys, cookies, private videos, or course material with people you do not trust.
 
 ### Data Sent To External Services
+
+When you enable sync, your NAS receives the selected course material, source URLs, video files or paths relative to the share. Decisions stay on each computer. Model settings and browser login files are excluded. Deleting a local course does not delete NAS copies or historical revisions. Restrict access to the share.
+
+Android TV reads SMB directly. Android Keystore protects saved connection details. Playback positions and display preferences stay on the TV. Use the forget option to remove a saved connection. Online playback contacts the video host.
 
 Course Navigator sends data to external services only when you enable the related feature:
 

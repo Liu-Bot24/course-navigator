@@ -16,6 +16,8 @@ It is built for learners, researchers, and course-heavy teams who need to unders
 
 ## Highlights
 
+Optional [NAS sync and Android TV](docs/center-and-tv.md) keep a local workspace on each computer. Select what to sync in either direction. The TV reads the SMB share directly, so you can watch a lesson and read its transcript even with the computers off.
+
 - Course library and workspace: organize lessons into collections, edit titles and order, import local videos, cache online videos, and keep course records, AI study material, and local video files in one workspace.
 - Course package sharing: import or export single lessons and full collections with corrected subtitles, translated subtitles, AI study material, notes, collection names, and lesson order.
 - Subtitle acquisition: extract platform subtitles with `yt-dlp`, or use local upload, local ASR, online ASR, source-first fallback, and Simplified Chinese normalization.
