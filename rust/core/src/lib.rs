@@ -1,4 +1,5 @@
 pub mod artifacts;
+pub mod center;
 pub mod inputs;
 pub mod models;
 

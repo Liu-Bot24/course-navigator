@@ -41,6 +41,7 @@ import type {
   WorkspaceMigrationPlan,
 } from "./types";
 import "./styles.css";
+import { CenterSync } from "./CenterSync";
 
 const fallbackStatus: LauncherStatus = {
   state: "stopped",
@@ -397,6 +398,7 @@ function MainLauncher({
               <Square size={20} />
               {status.state === "starting" ? "取消" : "停止"}
             </button>
+            <CenterSync running={status.state === "running"} workspace={config?.workspaceDir ?? ""} />
             {notice ? <p>{notice}</p> : null}
           </div>
           <p className="status-message" aria-label="状态消息">

@@ -1,4 +1,5 @@
 mod asr_cache;
+mod center_sync;
 mod config;
 mod model_config;
 mod models;
@@ -165,6 +166,18 @@ fn start_services_from_app(app: &tauri::AppHandle) -> LauncherStatus {
     };
     runtime::launcher_log(&format!("启动结果（{}）：{}", status.state, status.message));
     drop(guard);
+    // With the panel closed a tray start has no mounted React listener.
+    // Check in the background and reopen the panel only for new decisions.
+    if status.state == "running" && app.get_webview_window("main").is_none() {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(plan) = center_sync::center_plan(handle.clone(), false).await {
+                if plan["rows"].as_array().is_some_and(|rows| !rows.is_empty()) {
+                    show_main_window(&handle);
+                }
+            }
+        });
+    }
     let _ = refresh_tray_menu(app);
     status.with_emit(app)
 }
@@ -275,6 +288,7 @@ async fn set_workspace_directory(
         else {
             return Err("服务正在启动或停止，请稍后再切换 Workspace。".to_string());
         };
+        let _sync = center_sync::SYNC.try_lock().map_err(|_| "课程库正在同步，请稍后再切换。")?;
         let mut config = config::load_config();
         if runtime::service_may_be_running(Some(state.inner()), &config) {
             return Err("请先停止服务，再切换 Workspace。".to_string());
@@ -405,6 +419,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            center_sync::center_location,
+            center_sync::center_configure,
+            center_sync::center_plan,
+            center_sync::center_apply,
+            center_sync::center_disable,
             get_config,
             save_config,
             get_status,
