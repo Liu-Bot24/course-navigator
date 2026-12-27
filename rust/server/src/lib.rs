@@ -7,9 +7,13 @@ mod fake;
 mod files;
 mod local;
 mod media;
+#[cfg(feature = "nas")]
+pub mod nas;
 mod network;
 mod online;
 mod processes;
+#[cfg(feature = "picker")]
+pub mod relay;
 mod whisper;
 mod ytdlp;
 pub use processes::{platform_tool_dir, tool};
@@ -64,6 +68,9 @@ pub struct Service {
     stop: tokio_util::sync::CancellationToken,
     dist: Option<PathBuf>,
     guard: guard::Guard,
+    nas_media: Option<PathBuf>,
+    #[cfg(feature = "nas")]
+    access: Option<nas::Access>,
 }
 // FastAPI does not automatically serve GET handlers for HEAD.
 fn get<H, T>(handler: H) -> axum::routing::MethodRouter<Service>
@@ -80,6 +87,19 @@ where
 }
 impl Service {
     pub fn open(c: Config) -> Result<Self> {
+        Self::open_storage(c, None)
+    }
+    #[cfg(feature = "nas")]
+    pub fn open_center(c: Config, share: PathBuf, media: PathBuf) -> Result<Self> {
+        Self::open_storage(c, Some((share, media)))
+    }
+    fn open_storage(c: Config, center: Option<(PathBuf, PathBuf)>) -> Result<Self> {
+        #[cfg(feature = "nas")]
+        let access = if center.is_some() {
+            Some(nas::Access::load(&c.data, &c.web_host, c.web_port)?)
+        } else {
+            None
+        };
         let settings = Settings::load(
             c.env,
             c.data.clone(),
@@ -94,9 +114,16 @@ impl Service {
             }
             c.probe.and_then(|probe| probe(path, &environment))
         };
-        let mut lib = Library::open_with_probe(&c.workspace, &c.data, Some(&probe))?;
+        let mut lib = if let Some((share, media)) = center {
+            Library::open_center(&c.workspace, &c.data, &share, &media)?
+        } else {
+            Library::open_with_probe(&c.workspace, &c.data, Some(&probe))?
+        };
         lib.artifacts = settings.artifacts.clone();
         Ok(Self {
+            nas_media: lib.media_root().map(std::path::Path::to_owned),
+            #[cfg(feature = "nas")]
+            access,
             lib: Arc::new(Mutex::new(lib)),
             settings: Arc::new(Mutex::new(settings)),
             jobs: Jobs::default(),
@@ -174,6 +201,17 @@ impl Service {
         let routes = Router::new()
             .merge(writes)
             .route(
+                "/api/runtime",
+                get(|State(s): State<Service>| async move {
+                    Json(json!({"source":if s.nas_media.is_some(){"nas"}else{"local"},"version":1}))
+                }),
+            )
+            .route("/api/nas/media", get(local::browse))
+            .route(
+                "/api/items/{id}/upload-video",
+                post(local::upload_binding).layer(DefaultBodyLimit::disable()),
+            )
+            .route(
                 "/api/health",
                 get(|| async { Json(json!({"ok":true,"name":"Course Navigator"})) }),
             )
@@ -201,21 +239,47 @@ impl Service {
             .with_state(self.clone());
         // Run the guard outside method matching. Otherwise Axum appends an
         // Allow header even to CORS responses handled before routing.
-        Router::new()
+        let router = Router::new()
             .fallback_service(api)
             .layer(middleware::from_fn_with_state(
                 self.guard.clone(),
                 guard::guard,
-            ))
+            ));
+        #[cfg(feature = "nas")]
+        if let Some(access) = self.access.clone() {
+            return router.layer(middleware::from_fn_with_state(access, nas::authorize));
+        }
+        router
     }
     pub async fn serve(
         &self,
         listener: TcpListener,
         stop: impl Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
+        if self.nas_media.is_some() {
+            return Err(std::io::Error::other("NAS requires HTTPS"));
+        }
+        self.serve_listener(listener, stop).await
+    }
+    #[cfg(feature = "nas")]
+    pub async fn serve_https(
+        &self,
+        listener: nas::Https,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        if self.access.is_none() {
+            return Err(std::io::Error::other("NAS authentication required"));
+        }
+        self.serve_listener(listener, stop).await
+    }
+    async fn serve_listener<L: axum::serve::Listener<Addr: std::fmt::Debug>>(
+        &self,
+        listener: L,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
         let jobs = self.jobs.clone();
         let shutdown = self.stop.clone();
-        let r = axum::serve(listener, self.router())
+        let r = axum::serve(listener, self.router().into_make_service())
             .with_graceful_shutdown(async move {
                 stop.await;
                 shutdown.cancel();
@@ -308,11 +372,18 @@ async fn item(State(s): State<Service>, Path(key): Path<String>) -> Response {
     })
     .await
 }
+fn expected_revision(h: &HeaderMap) -> Option<String> {
+    h.get("if-match")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim_matches('"').to_owned())
+}
 async fn delete_item(
     State(s): State<Service>,
     Path(key): Path<String>,
     route: MatchedPath,
+    headers: HeaderMap,
 ) -> Response {
+    let revision = expected_revision(&headers);
     if route.as_str().ends_with("/local-video") {
         let snapshot = s.lib.lock().unwrap().get(&key);
         #[cfg(feature = "test-runner")]
@@ -323,6 +394,7 @@ async fn delete_item(
         }
         return reply(move || {
             let v = snapshot?;
+            Library::ensure_current(&v, revision.as_deref())?;
             let mut lib = s.lib.lock().unwrap();
             let next = lib.detach(&v)?;
             Ok(courses::response(&next, &lib.root))
@@ -331,7 +403,7 @@ async fn delete_item(
     }
     reply(move || {
         let mut lib = s.lib.lock().unwrap();
-        let old = lib.delete(&key)?;
+        let old = lib.delete_if(&key, revision.as_deref())?;
         s.sources.invalidate(&old);
         s.jobs.invalidate(
             &key,
@@ -353,6 +425,9 @@ async fn file(
     let path = blocking(move || {
         let mut lib = s.lib.lock().unwrap();
         if download {
+            if lib.media_root().is_some() {
+                return Err(missing("Invalid center revision"));
+            }
             let p = lib.root.join("items").join(&key);
             if !lib.errors.contains_key(&key) || p.is_symlink() {
                 return Err(missing("Unreadable course record not found"));
@@ -402,6 +477,13 @@ async fn web(State(s): State<Service>, method: Method, uri: Uri, h: HeaderMap) -
     if !p.is_file() || !p.canonicalize().is_ok_and(|path| path.starts_with(&root)) {
         return err();
     }
+    if s.nas_media.is_some() && p == root.join("index.html") {
+        let Ok(text) = tokio::fs::read_to_string(p).await else {
+            return err();
+        };
+        return axum::response::Html(text.replacen("<html ", r#"<html data-library="nas" "#, 1))
+            .into_response();
+    }
     files::serve(&p, &h, None).await.unwrap_or_else(failure)
 }
 fn decode(bytes: &Bytes, headers: &HeaderMap) -> Result<V> {
@@ -434,6 +516,7 @@ async fn write(
     uri: Uri,
     body: Bytes,
 ) -> Response {
+    let revision = expected_revision(&headers);
     let kind = route.as_str().rsplit('/').next().unwrap().to_owned();
     let model = match kind.as_str() {
         "asr-correction-jobs" => "AsrCorrectionRequest",
@@ -442,7 +525,7 @@ async fn write(
         "local-video-file-picker" => "LocalVideoFilePickerRequest",
         "video-source" => "VideoSourceBindingRequest",
         "video-source-picker" | "workspace-video-picker" => {
-            return local::bind(&s, &params["id"], &kind, V::Null)
+            return local::bind(&s, &params["id"], &kind, V::Null, None)
                 .await
                 .map(|v| Json(v).into_response())
                 .unwrap_or_else(failure)
@@ -496,7 +579,21 @@ async fn write(
                 json!([{"type":"missing","loc":["body"],"msg":"Field required","input":null}]),
             ));
         }
-        let req = lib.lock().unwrap().models.validate(model, &raw)?;
+        let lib = lib.lock().unwrap();
+        let mut req = lib.models.validate(model, &raw)?;
+        if lib.media_root().is_some() && matches!(model, "ExtractRequest" | "DownloadRequest") {
+            if req["mode"] == "browser" {
+                return Err(bad("NAS 无法读取电脑浏览器，请选择普通模式或导入 Cookie。"));
+            }
+            if req["mode"] == "cookies" {
+                req["cookies_path"] = json!(lib.data.join("cookies/manual.cookies.txt"));
+            } else {
+                req["cookies_path"] = V::Null
+            }
+            if req["subtitle_source"] == "asr" {
+                return Err(bad("请在 NAS 上使用局域网或在线 ASR 接口。"));
+            }
+        }
         Ok((raw, req))
     })
     .await;
@@ -524,7 +621,7 @@ async fn write(
     }
     if kind.starts_with("local-video-") || kind == "video-source" {
         let result = if kind == "video-source" {
-            local::bind(&s, &params["id"], &kind, req).await
+            local::bind(&s, &params["id"], &kind, req, revision.as_deref()).await
         } else {
             local::import(&s, req).await
         };
@@ -559,9 +656,10 @@ async fn write(
             Ok(json!({"path":path}))
         }
         "import" => s.lib.lock().unwrap().import(&req),
-        "library-state" => s.lib.lock().unwrap().save_state(req),
+        "library-state" => s.lib.lock().unwrap().save_state_if(req, raw.get("_base")),
         "{id}" | "transcript" => {
             let item = s.lib.lock().unwrap().get(&params["id"])?;
+            Library::ensure_current(&item, revision.as_deref())?;
             let updates = if kind == "transcript" {
                 courses::edit_transcript(&item, &req, &raw)?
             } else {
@@ -617,6 +715,7 @@ async fn fetch_models(
 mod tool_tests;
 
 /// The host dispatches this helper before single-instance handling.
+#[cfg(feature = "picker")]
 pub fn video_picker(mode: &str) {
     let dialog = rfd::FileDialog::new()
         .set_title("选择要导入的课程视频")

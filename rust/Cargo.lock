@@ -1002,6 +1002,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-native-tls",
  "tokio-util",
  "unicode-casefold",
  "zip",

@@ -48,6 +48,7 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./api", () => ({
+  isNas:false,
   getLibraryErrors: vi.fn(async () => ({})),
   cleanupAsrCache: vi.fn(async () => ({
     size_bytes: 0,

@@ -27,6 +27,12 @@ import type {
   VideoSourceBindingInput,
 } from "./types";
 
+export const isNas = typeof document !== "undefined" && document.documentElement.dataset.library === "nas";
+let lastNasState: LibraryState | undefined;
+
+function ifCurrent(revision?:string):RequestInit {
+  return revision ? {headers:{"If-Match":'"'+revision+'"'}} : {};
+}
 export function apiPath(path: string): string {
   if (path.startsWith("/api/")) {
     return path;
@@ -47,14 +53,19 @@ export async function getItem(itemId: string): Promise<CourseItem> {
 }
 
 export async function getLibraryState(): Promise<LibraryState> {
-  return requestJson<LibraryState>("/library-state");
+  const value = await requestJson<LibraryState>("/library-state");
+  if (isNas) lastNasState = structuredClone(value);
+  return value;
 }
 
 export async function saveLibraryState(input: LibraryState): Promise<LibraryState> {
-  return requestJson<LibraryState>("/library-state", {
+  if (isNas && JSON.stringify(input) === JSON.stringify(lastNasState)) return input;
+  const value = await requestJson<LibraryState>("/library-state", {
     method: "PUT",
-    body: JSON.stringify(input),
+    body: JSON.stringify(isNas ? {...input, _base:lastNasState} : input),
   });
+  if (isNas) lastNasState = structuredClone(value);
+  return value;
 }
 
 export async function importCoursePackage(input: CourseSharePackage): Promise<CourseImportResponse> {
@@ -64,16 +75,25 @@ export async function importCoursePackage(input: CourseSharePackage): Promise<Co
   });
 }
 
-export async function importLocalVideo(file: File): Promise<CourseItem> {
+export type MediaEntry = {name:string;folder:boolean};
+export function nasFolder(path:string){
+  return requestJson<MediaEntry[]>("/nas/media?path="+encodeURIComponent(path));
+}
+export function linkNasVideos(paths:string[]){
+  return requestJson<CourseItem[]>("/local-video-paths",{method:"POST",body:JSON.stringify({paths,mode:"external"})});
+}
+
+export async function importLocalVideo(file: File, itemId?:string, revision?:string): Promise<CourseItem> {
   const formData = new FormData();
   formData.append("file", file);
-  const response = await fetch(apiPath("/local-videos"), {
+  const response = await fetch(apiPath(itemId ? "/items/"+encodeURIComponent(itemId)+"/upload-video" : "/local-videos"), {
     method: "POST",
+    ...ifCurrent(revision),
     body: formData,
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.detail ?? `Request failed: ${response.status}`);
+    throw Object.assign(new Error(payload?.detail ?? `Request failed: ${response.status}`),{status:response.status});
   }
   return response.json() as Promise<CourseItem>;
 }
@@ -85,8 +105,9 @@ export async function importLocalVideosFromPicker(mode: LocalVideoImportMode): P
   });
 }
 
-export async function bindVideoSource(itemId: string, input: VideoSourceBindingInput): Promise<CourseItem> {
+export async function bindVideoSource(itemId: string, input: VideoSourceBindingInput,revision?:string): Promise<CourseItem> {
   return requestJson<CourseItem>(`/items/${itemId}/video-source`, {
+    ...ifCurrent(revision),
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -202,8 +223,10 @@ export async function saveTranscript(
   itemId: string,
   transcript: TranscriptSegment[],
   language?: string | null,
+  revision?: string,
 ): Promise<CourseItem> {
   return requestJson<CourseItem>(`/items/${itemId}/transcript`, {
+    ...ifCurrent(revision),
     method: "PUT",
     body: JSON.stringify(language === undefined ? { transcript } : { transcript, language }),
   });
@@ -268,8 +291,9 @@ export async function cleanupAsrCache(): Promise<AsrCacheCleanupResult> {
   });
 }
 
-export async function deleteCourse(itemId: string): Promise<{ deleted: boolean }> {
+export async function deleteCourse(itemId: string,revision?:string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/items/${itemId}`, {
+    ...ifCurrent(revision),
     method: "DELETE",
   });
 }
@@ -284,15 +308,18 @@ export async function updateCourseItem(
     course_index?: number | null;
     sort_order?: number | null;
   },
+  revision?:string,
 ): Promise<CourseItem> {
   return requestJson<CourseItem>(`/items/${itemId}`, {
+    ...ifCurrent(revision),
     method: "PATCH",
     body: JSON.stringify(input),
   });
 }
 
-export async function deleteLocalVideo(itemId: string): Promise<CourseItem> {
+export async function deleteLocalVideo(itemId: string,revision?:string): Promise<CourseItem> {
   return requestJson<CourseItem>(`/items/${itemId}/local-video`, {
+    ...ifCurrent(revision),
     method: "DELETE",
   });
 }
@@ -346,8 +373,8 @@ export function itemVideoPath(itemId: string): string {
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(apiPath(path), {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);

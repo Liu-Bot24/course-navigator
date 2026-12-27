@@ -4392,3 +4392,21 @@ body.is-resizing-layout {
     border-bottom: 1px solid #e2e6ee;
   }
 }
+
+.nas-picker { width:min(620px,92vw);max-height:86vh;padding:20px;border:1px solid #d4dce7;border-radius:14px;color:#152339;background:#fff;box-shadow:0 18px 48px #18233825 }
+.nas-picker[open] { display:flex;flex-direction:column;gap:14px }
+.nas-picker::backdrop { background:#15233966 }
+.nas-picker header,.nas-picker footer,.nas-path { display:flex;align-items:center;justify-content:space-between;gap:10px }
+.nas-picker h2 {margin:0;font-size:18px}
+.nas-picker button {display:flex;align-items:center;gap:10px;flex-shrink:0;background:#f0f4f9;color:#233a54;border:0;border-radius:7px;padding:9px;cursor:pointer}
+.nas-picker button:disabled {opacity:.5;cursor:default}
+.nas-picker input {height:38px;flex-shrink:0;border:1px solid #c5cedb;border-radius:8px;padding:0 10px}
+.nas-entries {min-height:145px;max-height:50vh;overflow:auto}
+.nas-entries button {width:100%;background:none;padding:11px;text-align:left;min-height:40px}
+.nas-entries button:hover {background:#f0f4f9}
+.nas-entries button[aria-pressed=true] {background:#e6edff;color:#234fc9}
+.nas-path {justify-content:flex-start;font-size:13px;color:#637287}
+.nas-picker span {line-height:1.55;overflow-wrap:anywhere;white-space:normal}
+.nas-entries svg {flex-shrink:0;color:#567db5}
+.nas-picker footer {border-top:1px solid #e0e5ec;padding-top:12px}
+.nas-picker footer button {background:#2454d6;color:white;padding:9px 14px}

@@ -5,6 +5,7 @@ export function summarize(item: CourseItem): CourseSummary {
   const { id, instance_id, media_revision, source_url, title, collection_group_title, collection_title,
     course_index, sort_order, created_at, video_source_type, local_video_path } = item;
   return {
+    ...(item.nas_revision ? {nas_revision:item.nas_revision} : {}),
     id, instance_id, media_revision, source_url, title, collection_group_title, collection_title,
     course_index, sort_order, created_at, video_source_type, local_video_path,
     duration: item.duration ?? item.metadata?.duration ?? (
@@ -40,7 +41,7 @@ export class CourseDetails {
 
   get(row: CourseSummary) {
     const item = this.entries.get(row.id);
-    if (!item || item.instance_id !== row.instance_id || item.media_revision !== row.media_revision) return null;
+    if (!item || item.instance_id !== row.instance_id || item.media_revision !== row.media_revision || item.nas_revision !== row.nas_revision) return null;
     this.put(item);
     return item;
   }

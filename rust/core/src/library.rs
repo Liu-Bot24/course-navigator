@@ -1,3 +1,4 @@
+use crate::center::MovieProof;
 use crate::courses::*;
 use crate::{bad, conflict, id, inputs, missing, models::Models, now, string, Error, Result};
 use serde_json::{json, Value as V};
@@ -312,7 +313,10 @@ impl Library {
         revision: Option<String>,
         upgrade: bool,
     ) {
-        let summary = summary(item);
+        let mut summary = summary(item);
+        if let Some(rev) = &revision {
+            summary["nas_revision"] = json!(rev);
+        }
         let mut header = json!({});
         for key in [
             "id",
@@ -588,28 +592,37 @@ impl Library {
         }
         Ok(())
     }
-    fn write(&mut self, item: &V) -> Result<()> {
+    fn save_course(&mut self, mut item: V, proof: Option<&MovieProof>) -> Result<V> {
         let key = string(&item["id"]);
         if let Some(center) = &self.center {
             let expected = self.records.get(key).and_then(|r| r.revision.as_deref());
-            center.write(&self.models, item, expected)?;
+            let revision = center.write(&self.models, &item, expected, proof)?;
             self.records.remove(key);
-            return Ok(());
+            item["nas_revision"] = json!(revision);
+        } else {
+            self.write(&item)?;
         }
+        Ok(item)
+    }
+    fn write(&mut self, item: &V) -> Result<()> {
+        debug_assert!(self.center.is_none());
+        let key = string(&item["id"]);
         let path = self.path(key)?;
         atomic(&path, &inputs::dumps(item, true))?;
         self.records.remove(key);
         Ok(())
     }
     pub fn create(&mut self, value: &V) -> Result<V> {
+        self.create_with_movie(value, None)
+    }
+    pub fn create_with_movie(&mut self, value: &V, proof: Option<&MovieProof>) -> Result<V> {
         let _lock = self.lock()?;
         let item = self.models.validate("CourseItem", value)?;
         if self.contains(string(&item["id"]))? {
             return Err(conflict("Course already exists; reload before updating"));
         }
         self.records.remove(string(&item["id"]));
-        self.write(&item)?;
-        Ok(item)
+        self.save_course(item, proof)
     }
     pub fn validate_snapshot(&mut self, expected: &V) -> Result<Arc<V>> {
         let item = self.get(string(&expected["id"]));
@@ -622,6 +635,15 @@ impl Library {
         }
     }
     pub fn update(&mut self, expected: &V, changes: V, guard: Option<fn(&V) -> V>) -> Result<V> {
+        self.update_with_movie(expected, changes, guard, None)
+    }
+    pub fn update_with_movie(
+        &mut self,
+        expected: &V,
+        changes: V,
+        guard: Option<fn(&V) -> V>,
+        proof: Option<&MovieProof>,
+    ) -> Result<V> {
         let _lock = self.lock()?;
         let current = self.validate_snapshot(expected)?;
         if guard.is_some_and(|f| f(&current) != f(expected)) {
@@ -642,8 +664,7 @@ impl Library {
             updated[k] = x.clone();
         }
         let item = self.models.validate("CourseItem", &updated)?;
-        self.write(&item)?;
-        Ok(item)
+        self.save_course(item, proof)
     }
     pub fn state(&self) -> Result<V> {
         if let Some(center) = &self.center {
@@ -657,7 +678,10 @@ impl Library {
         };
         self.models.validate("LibraryState", &value)
     }
-    pub fn save_state(&self, mut v: V) -> Result<V> {
+    pub fn save_state(&self, v: V) -> Result<V> {
+        self.save_state_if(v, None)
+    }
+    pub fn save_state_if(&self, mut v: V, expected: Option<&V>) -> Result<V> {
         let _lock = self.lock()?;
         for (_, val) in v.as_object_mut().unwrap() {
             if let Some(arr) = val.as_array_mut() {
@@ -679,6 +703,13 @@ impl Library {
             }
         }
         if let Some(center) = &self.center {
+            let old = self.state()?;
+            if v == old {
+                return Ok(v);
+            }
+            if expected.is_some_and(|previous| previous != &old) {
+                return Err(conflict("另一台设备已修改专辑，请刷新课程库再调整顺序。"));
+            }
             center.save_state(&v)?;
             return Ok(v);
         }
@@ -766,9 +797,19 @@ impl Library {
         let msg = string(&pkg["message"]).trim();
         Ok(json!({"items":items,"message":(!msg.is_empty()).then_some(msg)}))
     }
+    pub fn ensure_current(item: &V, revision: Option<&str>) -> Result<()> {
+        if item["nas_revision"].is_string() && revision.is_some_and(|s| item["nas_revision"] != s) {
+            return Err(conflict("另一台设备已修改这门课，请刷新后再试。"));
+        }
+        Ok(())
+    }
     pub fn delete(&mut self, key: &str) -> Result<Arc<V>> {
+        self.delete_if(key, None)
+    }
+    pub fn delete_if(&mut self, key: &str, revision: Option<&str>) -> Result<Arc<V>> {
         let _lock = self.lock()?;
         let item = self.get(key)?;
+        Self::ensure_current(&item, revision)?;
         if let Some(center) = &self.center {
             let expected = self.records[key].revision.as_deref().unwrap();
             center.delete(key, expected)?;
@@ -812,7 +853,7 @@ impl Library {
             .unwrap_or_default()
             .saturating_add(1));
         if self.center.is_some() {
-            self.write(&next)?;
+            return self.save_course(next, None);
         } else {
             self.commit_detach(v, &next, Self::write)?;
         }

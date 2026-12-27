@@ -24,7 +24,8 @@ percent-encoding = "2"
 reqwest = {version="0.12",default-features=false,features=["json","native-tls","multipart","stream","socks"]}
 
 process-wrap = {version="11",features=["tokio1"]}
-rfd = "0.18"
+rfd = { version="0.18", optional=true }
+tokio-native-tls = { version="0.3", optional=true }
 sha2 = "0.10"
 regex.workspace = true
 dunce = "1"
@@ -33,4 +34,7 @@ zip = {version="9.4",default-features=false,features=["deflate"]}
 tempfile.workspace = true
 
 [features]
+default = ["picker"]
+picker = ["dep:rfd"]
+nas = ["dep:tokio-native-tls"]
 test-runner = []

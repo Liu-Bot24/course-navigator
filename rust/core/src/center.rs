@@ -137,6 +137,36 @@ fn part_hashes(v: &V) -> V {
     h
 }
 
+/// Computed while streaming the upload, or outside the library mutex for
+/// downloads. Never accept an HTTP client's claim about a file's checksum.
+pub struct MovieProof {
+    path: PathBuf,
+    stamp: V,
+    sha: String,
+}
+impl MovieProof {
+    pub fn streamed(path: &Path, size: u64, hash: Sha256) -> crate::Result<Self> {
+        let meta = stamp(path).map_err(|s| crate::bad(&s))?;
+        if meta[1] != size {
+            return Err(crate::conflict(RELOAD));
+        }
+        Ok(Self {
+            path: canonical(path).map_err(|s| crate::bad(&s))?,
+            stamp: meta,
+            sha: format!("{:x}", hash.finalize()),
+        })
+    }
+    pub fn downloaded(path: &Path) -> crate::Result<Self> {
+        let meta = stamp(path).map_err(|s| crate::bad(&s))?;
+        let sha = file_digest(path).map_err(|s| crate::bad(&s))?;
+        Ok(Self {
+            path: canonical(path).map_err(|s| crate::bad(&s))?,
+            stamp: meta,
+            sha,
+        })
+    }
+}
+
 pub struct Center {
     pub workspace: PathBuf,
     pub support: PathBuf,

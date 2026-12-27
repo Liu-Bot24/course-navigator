@@ -264,6 +264,7 @@ export type VideoMetadata = {
 };
 
 export type CourseItem = {
+  nas_revision?:string;
   instance_id?: string;
   source_identity?: string | null;
   media_revision?: number;
@@ -287,7 +288,7 @@ export type CourseItem = {
 };
 
 export type CourseSummary = Pick<CourseItem,
-  "id" | "instance_id" | "media_revision" | "source_url" | "title" | "collection_group_title" |
+  "id" | "instance_id" | "nas_revision" | "media_revision" | "source_url" | "title" | "collection_group_title" |
   "collection_title" | "course_index" | "sort_order" | "duration" | "created_at" |
   "video_source_type" | "local_video_path"
 > & {

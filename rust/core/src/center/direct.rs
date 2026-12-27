@@ -146,10 +146,12 @@ impl Direct {
                 v["video_source_type"] = json!("external");
             }
         }
-        models.validate("CourseItem", &v)
+        let mut item = models.validate("CourseItem", &v)?;
+        item["nas_revision"] = entry["revision"].clone();
+        Ok(item)
     }
 
-    fn video(&self, item: &V, old: &V) -> CoreResult<V> {
+    fn video(&self, item: &V, old: &V, proof: Option<&MovieProof>) -> CoreResult<V> {
         let Some(raw) = item["local_video_path"].as_str().filter(|s| !s.is_empty()) else {
             return Ok(V::Null);
         };
@@ -171,7 +173,14 @@ impl Direct {
             return Ok(json!({"share":key}));
         }
         let before = stamp(&file).map_err(error)?;
-        let sha = file_digest(&file).map_err(error)?;
+        let sha = if let Some(proof) = proof {
+            if proof.stamp != before || proof.path != canonical(&file).map_err(error)? {
+                return Err(conflict(RELOAD));
+            }
+            proof.sha.clone()
+        } else {
+            file_digest(&file).map_err(error)?
+        };
         if stamp(&file).map_err(error)? != before {
             return Err(conflict(RELOAD));
         }
@@ -183,7 +192,8 @@ impl Direct {
         models: &Models,
         item: &V,
         expected: Option<&str>,
-    ) -> CoreResult<()> {
+        proof: Option<&MovieProof>,
+    ) -> CoreResult<String> {
         let id = string(&item["id"]);
         if !safe_id(id) || id.starts_with('.') {
             return Err(bad(INVALID));
@@ -208,7 +218,7 @@ impl Direct {
             .local(without_video, models, &V::Null)
             .map_err(error)?
             .parts;
-        let video = self.video(item, &old["video"])?;
+        let video = self.video(item, &old["video"], proof)?;
         if !video.is_null() {
             parts["video"] = video;
         }
@@ -217,7 +227,9 @@ impl Direct {
         for field in ["instance_id", "media_revision", "source_identity"] {
             summary[field] = item[field].clone();
         }
-        publish(&self.layout.workspace, &mut catalog, Some(before)).map_err(error)
+        let revision = string(&summary["revision"]).to_owned();
+        publish(&self.layout.workspace, &mut catalog, Some(before)).map_err(error)?;
+        Ok(revision)
     }
 
     pub(crate) fn state(&self) -> CoreResult<V> {

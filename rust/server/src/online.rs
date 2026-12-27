@@ -20,7 +20,7 @@ pub fn configured(settings: &V) -> Result<()> {
             "请先选择在线 ASR 服务，或把字幕来源改为原字幕优先/本地 ASR。",
         ));
     }
-    if string(&service["api_key"]).is_empty() {
+    if p != "custom" && string(&service["api_key"]).is_empty() {
         return Err(bad("在线 ASR 需要先在模型配置中填写 API Key"));
     }
     if p == "custom"
@@ -269,21 +269,18 @@ async fn request(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(err)?;
-    let response = tokio::time::timeout(
-        timeout,
-        client
-            .post(url)
-            .bearer_auth(string(&service["api_key"]))
-            .multipart(form.part("file", part))
-            .send(),
-    )
-    .await
-    .map_err(|_| {
-        bad(&format!(
-            "{label} 在线 ASR 请求超时，请稍后重试或换用更短的视频。"
-        ))
-    })?
-    .map_err(err)?;
+    let mut request = client.post(url);
+    if let Some(key) = service["api_key"].as_str().filter(|s| !s.trim().is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    let response = tokio::time::timeout(timeout, request.multipart(form.part("file", part)).send())
+        .await
+        .map_err(|_| {
+            bad(&format!(
+                "{label} 在线 ASR 请求超时，请稍后重试或换用更短的视频。"
+            ))
+        })?
+        .map_err(err)?;
     let status = response.status().as_u16();
     let is_json = response
         .headers()
@@ -539,6 +536,36 @@ mod http_tests {
             handle,
         )
     }
+    #[tokio::test]
+    async fn keyless_endpoint_omits_authorization() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("sample.mp3");
+        std::fs::write(&file, b"synthetic audio").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handler = post(|h: HeaderMap, b: Bytes| async move {
+            assert!(!h.contains_key("authorization"));
+            assert!(String::from_utf8_lossy(&b).contains("\r\n\r\nzh\r\n"));
+            Json(json!({"segments":[{"start":0,"end":1.0,"text":"测试"}]}))
+        });
+        let serve = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/v1/audio/transcriptions", handler),
+            )
+            .await
+            .unwrap()
+        });
+        let settings = json!({"provider":"custom","custom":{"base_url":format!("http://{address}/v1"),"model":"test"}});
+        configured(&settings).unwrap();
+        assert!(configured(&json!({"provider":"openai","openai":{}})).is_err());
+        let result = request(&settings, &file, "zh-CN", &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result["segments"][0]["text"], "测试");
+        serve.abort();
+    }
+
     #[tokio::test]
     async fn multipart_and_http_error() {
         let (dir, mut settings, task) = fixture().await;

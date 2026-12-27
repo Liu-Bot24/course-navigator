@@ -1,3 +1,5 @@
+import { NAS_COPY, chooseUpload, useNasMedia } from "./NasMedia";
+import { isNas, linkNasVideos } from "./api";
 import { CourseDetails, summarize } from "./courseDetails";
 import {
   ArrowLeft,
@@ -1224,7 +1226,8 @@ export function App() {
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const localVideoInputRef = useRef<HTMLInputElement | null>(null);
   const subtitleUploadInputRef = useRef<HTMLInputElement | null>(null);
-  const copy = COPY[uiLanguage];
+  const copy = useMemo(() => isNas ? {...COPY[uiLanguage],...NAS_COPY[uiLanguage]} : COPY[uiLanguage], [uiLanguage]);
+  const mediaPicker = useNasMedia(uiLanguage);
 
   useEffect(
     () => {
@@ -1303,7 +1306,7 @@ export function App() {
         .then((remoteState) => {
           if (cancelled) return;
           const localState = loadLocalLibraryState();
-          const nextState = isLibraryStateEmpty(remoteState) && !isLibraryStateEmpty(localState)
+          const nextState = !isNas && isLibraryStateEmpty(remoteState) && !isLibraryStateEmpty(localState)
             ? localState
             : remoteState;
           applyLibraryStateToLocalStorage(nextState);
@@ -1523,6 +1526,7 @@ export function App() {
   }
 
   function updateCourseItem(...args: Parameters<typeof patchCourse>) {
+    if (isNas) args[2]=itemsRef.current.find(item=>item.id===args[0])?.nas_revision;
     return writeCourse(patchCourse(...args));
   }
 
@@ -1671,26 +1675,30 @@ export function App() {
   }
 
   async function importWorkspaceVideoForItem(item: CourseItem | CourseSummary): Promise<CourseItem> {
-    const next = await writeCourse(importWorkspaceVideoFromPicker(item.id));
+    const file = isNas ? await chooseUpload() : null;
+    if(isNas && !file) return getItem(item.id);
+    const next = await writeCourse(file ? importLocalVideo(file,item.id,item.nas_revision) : importWorkspaceVideoFromPicker(item.id));
     applyVideoSourceUpdate(next);
     return next;
   }
 
   async function bindFileVideoSourceForItem(item: CourseItem | CourseSummary): Promise<CourseItem> {
-    const next = await writeCourse(bindVideoSourceFromPicker(item.id));
+    const [path] = isNas ? await mediaPicker.pick(false) : [];
+    if(isNas && !path) return getItem(item.id);
+    const next = await writeCourse(path ? bindVideoSource(item.id,{source_type:"external",path},item.nas_revision) : bindVideoSourceFromPicker(item.id));
     applyVideoSourceUpdate(next);
     return next;
   }
 
   async function saveVideoSourceForItem(item: CourseItem | CourseSummary, value: string): Promise<CourseItem> {
     const input = videoSourceBindingInputFromValue(value);
-    const next = await writeCourse(bindVideoSource(item.id, input));
+    const next = await writeCourse(isNas ? bindVideoSource(item.id,input,item.nas_revision) : bindVideoSource(item.id, input));
     applyVideoSourceUpdate(next);
     return next;
   }
 
   async function deleteWorkspaceVideoForItem(item: CourseItem | CourseSummary): Promise<CourseItem> {
-    const next = await writeCourse(deleteLocalVideo(item.id));
+    const next = await writeCourse(isNas ? deleteLocalVideo(item.id,item.nas_revision) : deleteLocalVideo(item.id));
     applyVideoSourceUpdate(next);
     return next;
   }
@@ -1858,18 +1866,20 @@ export function App() {
   }
 
   async function handleLocalVideoFile(event: ReactChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0] ?? null;
+    const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
-    if (!file) return;
+    if (!files.length) return;
     setError(null);
     setJobStatus(null);
     setLocalVideoBusy(true);
     setBusy(copy.importingLocalVideo);
     try {
-      const item = await importLocalVideo(file);
-      applyCourseUpdates([item], true);
-      selectCourse(item);
-      setSourceMode("local");
+      for (const [index,file] of files.entries()) {
+        if (isNas) setBusy((uiLanguage==="en"?"Uploading to NAS":"正在上传到 NAS")+" "+(index+1)+"/"+files.length+" · "+file.name);
+        const item = await importLocalVideo(file);
+        applyCourseUpdates([item], true);
+        if (!index) { selectCourse(item); setSourceMode("local"); }
+      }
     } catch (err) {
       setError(errorMessage(err, copy.unknownError));
     } finally {
@@ -1886,7 +1896,13 @@ export function App() {
     setVideoImportModalOpen(false);
     setBusy(importMode === "external" ? copy.linkingLocalVideo : copy.importingLocalVideo);
     try {
-      const imported = await importLocalVideosFromPicker(importMode);
+      if(isNas && importMode==="workspace"){
+        localVideoInputRef.current?.click();
+        return;
+      }
+      const paths = isNas ? await mediaPicker.pick(true) : [];
+      if (isNas && !paths.length) return;
+      const imported = isNas ? await linkNasVideos(paths) : await importLocalVideosFromPicker(importMode);
       if (!imported.length) return;
       applyCourseUpdates(imported, true);
       selectCourse(imported[0]);
@@ -2249,7 +2265,7 @@ export function App() {
     if (!window.confirm(copy.removeLocalCacheConfirm)) return;
     setError(null);
     try {
-      const next = await writeCourse(deleteLocalVideo(selected.id));
+      const next = await writeCourse(isNas ? deleteLocalVideo(selected.id,selected.nas_revision) : deleteLocalVideo(selected.id));
       await refreshItems(next.id);
       setSourceMode("embed");
     } catch (err) {
@@ -2266,7 +2282,7 @@ export function App() {
     deletingCourseIdsRef.current.add(item.id);
     setDeletingCourseIds(new Set(deletingCourseIdsRef.current));
     try {
-      await writeCourse(deleteCourse(item.id));
+      await writeCourse(isNas ? deleteCourse(item.id,item.nas_revision) : deleteCourse(item.id));
       // Gone on the server: drop it here at once, so a failed or late list
       // refresh cannot leave it open for editing.
       changeMarks.current.set(item.id, listRequestCountRef.current);
@@ -2940,7 +2956,7 @@ export function App() {
     transcript: TranscriptSegment[],
     language?: string | null,
   ): Promise<CourseItem> {
-    const next = await writeCourse(saveTranscript(itemId, transcript, language));
+    const next = await writeCourse(isNas ? saveTranscript(itemId, transcript, language, itemsRef.current.find(row=>row.id===itemId)?.nas_revision) : saveTranscript(itemId, transcript, language));
     applyCourseUpdates([next]);
     return next;
   }
@@ -3409,6 +3425,7 @@ export function App() {
           </button>
           <input
             ref={localVideoInputRef}
+            multiple={isNas}
             aria-label={copy.importLocalVideoFile}
             className="visually-hidden"
             type="file"
@@ -3439,7 +3456,7 @@ export function App() {
             <span>{copy.extractAuth}</span>
             <select value={mode} onChange={(event) => setMode(event.target.value as ExtractMode)}>
               <option value="normal">{copy.modeNormal}</option>
-              <option value="browser">{copy.modeBrowser}</option>
+              {!isNas && <option value="browser">{copy.modeBrowser}</option>}
               <option value="cookies">{copy.modeCookies}</option>
             </select>
           </label>
@@ -3455,7 +3472,7 @@ export function App() {
             </label>
           ) : mode === "cookies" ? (
             <div className="auth-cookie-field">
-              <label className="control-field auth-source-field">
+              {!isNas && <label className="control-field auth-source-field">
                 <span>{copy.cookieFile}</span>
                 <input
                   className="path-input"
@@ -3463,7 +3480,7 @@ export function App() {
                   onChange={(event) => setCookiesPath(event.target.value)}
                   placeholder="/path/to/cookies.txt"
                 />
-              </label>
+              </label>}
               <button
                 aria-label={copy.fillCookieText}
                 className="top-icon-button cookie-text-button"
@@ -3488,7 +3505,7 @@ export function App() {
               onChange={(event) => handleSubtitleSourceChange(event.target.value as SubtitleSourceChoice)}
             >
               <option value="subtitles">{copy.subtitleSourceOriginal}</option>
-              <option value="asr">{copy.subtitleSourceAsr}</option>
+              {!isNas && <option value="asr">{copy.subtitleSourceAsr}</option>}
               <option value="online_asr">{copy.subtitleSourceOnlineAsr}</option>
               <option value="local_upload">{copy.subtitleSourceLocalUpload}</option>
             </select>
@@ -3582,6 +3599,7 @@ export function App() {
         />
       ) : null}
 
+      {mediaPicker.dialog}
       {videoImportModalOpen ? (
         <VideoImportModal
           copy={copy}

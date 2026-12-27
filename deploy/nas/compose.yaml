@@ -1,0 +1,42 @@
+name: course-navigator
+services:
+  app:
+    image: course-navigator:0.2.2
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 192
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    ports:
+      - "${NAS_ADDRESS:?LAN IPv4 address}:15173:15173"
+    volumes:
+      - type: bind
+        source: "${SHARE_ROOT:?absolute path}/${CENTER_REL:?center path}"
+        target: "/share/${CENTER_REL}"
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${SHARE_ROOT}/${MEDIA_REL:?media path}"
+        target: "/share/${MEDIA_REL}"
+        read_only: true
+        bind:
+          create_host_path: false
+      - private:/private
+    command: ["--web-host", "${NAS_ADDRESS}", "--web-port", "15173", "--workspace", "/share/${CENTER_REL}", "--media", "/share/${MEDIA_REL}"]
+    healthcheck:
+      test: ["CMD", "curl", "--noproxy", "*", "--cacert", "/private/ca.crt", "--connect-to", "${NAS_ADDRESS}:15173:127.0.0.1:15173", "-fsS", "--max-time", "6", "-o", "/dev/null", "https://${NAS_ADDRESS}:15173/"]
+      interval: 60s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+volumes:
+  private:
+    external: true
+    name: course-navigator-private

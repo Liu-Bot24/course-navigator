@@ -104,12 +104,18 @@ async fn download(s: &Service, ctx: &Run, item: &V, r: &V) -> Result<V> {
     let op = local::prepare(s, item)?;
     let path = ctx.video(r, op.path(), string(&item["id"])).await?;
     let reference = local::relative(s, &op, &path)?;
+    let proof = if s.nas_media.is_some() {
+        Some(crate::blocking(move || navigator_core::center::MovieProof::downloaded(&path)).await?)
+    } else {
+        None
+    };
     let mut lib = s.lib.lock().unwrap();
     let updated = publish(ctx, || {
-        lib.update(
+        lib.update_with_movie(
             item,
             json!({"video_source_type":"workspace","local_video_path":reference}),
             Some(media_input),
+            proof.as_ref(),
         )
     })?;
     op.commit();
@@ -130,7 +136,7 @@ pub async fn playback(s: Service, id: &str, force: bool) -> Result<V> {
     }
     let ctx = s.runner(None, true)?;
     let m = ctx
-        .metadata(&json!({"url":item["source_url"],"mode":"browser","browser":"chrome"}))
+        .metadata(&json!({"url":item["source_url"],"mode":if s.nas_media.is_some(){"normal"}else{"browser"},"browser":"chrome"}))
         .await?;
     if !playable(&m) {
         return Err(bad("No playable online video URL found"));
@@ -247,8 +253,16 @@ async fn extract(
     };
     ctx.progress("metadata", 8, "已读取视频信息，正在准备字幕");
     let settings = s.settings.lock().unwrap().online_asr();
-    let (lines, source, language) =
-        transcript(&ctx, r, &item, op.path(), path.as_deref(), &settings).await?;
+    let (lines, source, language) = transcript(
+        &ctx,
+        r,
+        &item,
+        op.path(),
+        path.as_deref(),
+        &settings,
+        s.nas_media.is_none(),
+    )
+    .await?;
     if !same(&item["transcript"], &lines) {
         item["study"] = V::Null
     }
@@ -315,6 +329,7 @@ async fn transcript(
     dir: &Path,
     path: Option<&Path>,
     settings: &V,
+    local_asr: bool,
 ) -> Result<(V, V, V)> {
     let m = &item["metadata"];
     let id = string(&item["id"]);
@@ -352,7 +367,13 @@ async fn transcript(
         "站方字幕不可用"
     };
     let mut errors = vec![];
+    if !local_asr {
+        online::configured(settings)?;
+    }
     for online in [true, false] {
+        if !online && !local_asr {
+            break;
+        }
         if forced && (mode == "online_asr") != online {
             continue;
         }
@@ -392,7 +413,7 @@ async fn transcript(
             Err(e) if forced => return Err(e),
             Err(e) => {
                 errors.push(format!("{name} ASR 失败：{}", string(&e.1)));
-                if online {
+                if online && local_asr {
                     ctx.progress("asr", 39, "在线 ASR 不可用，正在切换本地 ASR")
                 }
             }

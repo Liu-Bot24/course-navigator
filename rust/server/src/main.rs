@@ -13,6 +13,7 @@ async fn main() -> std::io::Result<()> {
         ));
     }
     let arg = |k: &str| args.windows(2).find(|a| a[0] == k).map(|a| a[1].clone());
+    #[cfg(feature = "picker")]
     if let Some(mode) = arg("--video-picker") {
         navigator_server::video_picker(&mode);
         return Ok(());
@@ -38,6 +39,35 @@ async fn main() -> std::io::Result<()> {
             .unwrap_or(addr.port()),
         probe: Some(navigator_server::probe_duration),
     };
+    if let Some(share) = arg("--center-share") {
+        #[cfg(not(feature = "nas"))]
+        {
+            let _ = share;
+            return Err(std::io::Error::other("NAS build required"));
+        }
+        #[cfg(feature = "nas")]
+        {
+            let media = arg("--media").ok_or_else(|| std::io::Error::other("--media required"))?;
+            let tls = navigator_server::nas::Https::new(listener, &config.data)?;
+            let service = Service::open_center(config, share.into(), media.into())
+                .map_err(|e| std::io::Error::other(format!("Cannot open NAS center ({})", e.0)))?;
+            println!("https://{addr}");
+            return service
+                .serve_https(tls, async {
+                    #[cfg(unix)]
+                    {
+                        let mut terminate = tokio::signal::unix::signal(
+                            tokio::signal::unix::SignalKind::terminate(),
+                        )
+                        .expect("SIGTERM");
+                        tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate.recv()=>{}}
+                    }
+                    #[cfg(not(unix))]
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await;
+        }
+    }
     let service = Service::open(config)
         .map_err(|e| std::io::Error::other(format!("Cannot open workspace ({})", e.0)))?;
     println!("http://{addr}");
