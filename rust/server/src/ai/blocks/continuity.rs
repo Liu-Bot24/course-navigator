@@ -7,7 +7,8 @@ const BEFORE: &str = "Earlier speech (context only)";
 const AFTER: &str = "Following speech (context only)";
 
 pub(super) fn allowance(window: usize, output: u64, inputs: &[&str]) -> usize {
-    // Reserve completion tokens, chat framing and the optional question note.
+    // The supplied messages include the entire narration instruction.
+    // Reserve completion tokens and chat framing.
     // Drop context before touching any of the assigned source or output budget.
     let window = if window == 0 { 16_384 } else { window };
     let reserve = usize::try_from(output).unwrap_or(usize::MAX);
@@ -65,15 +66,23 @@ pub(super) fn neighbors(tasks: &[Task<'_>], slot: usize, room: usize) -> String 
     } else {
         room
     };
-    [
-        left.map(|t| side(&t.recap, true, share)),
-        right.map(|t| side(&t.recap, false, share)),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n")
+    let before = |n| left.map(|t| side(&t.recap, true, n)).unwrap_or_default();
+    let after = |n| right.map(|t| side(&t.recap, false, n)).unwrap_or_default();
+    let mut earlier = before(share);
+    let mut following = after(share);
+    // An indivisible long cue can leave its share completely unused.
+    // Prefer the preceding utterance when only one direction can fit.
+    if share < room && following.is_empty() {
+        earlier = before(room);
+    }
+    if share < room && earlier.is_empty() {
+        following = after(room);
+    }
+    [earlier, following]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -114,6 +123,27 @@ mod tests {
         assert_eq!(allowance(0, u64::MAX, &[]), 0);
         assert_eq!(allowance(32000, 8000, &[&"文".repeat(25000)]), 0);
     }
+    #[test]
+    fn recap_only_offers_unused_room_to_the_neighbor_that_fits() {
+        let line = json!({});
+        let long = "无".repeat(600);
+        let excerpt = "段".repeat(60);
+        let make = |i, source| Task {
+            i,
+            original: vec![],
+            prose: vec![],
+            recap: vec![cue(&line, source)],
+            base: Value::Null,
+            neighbor: String::new(),
+        };
+        for (left, right, expect) in [(&long, &excerpt, AFTER), (&excerpt, &long, BEFORE)] {
+            let tasks = [make(0, left), make(1, "own"), make(2, right)];
+            let text = neighbors(&tasks, 1, 112);
+            assert_eq!(text, format!("{expect}: {excerpt}"));
+            assert!(estimate(&text) <= 112);
+        }
+    }
+
     #[test]
     fn never_bridge_an_empty_topic_or_include_the_current_assignment() {
         let line = json!({});

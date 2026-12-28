@@ -200,18 +200,15 @@ impl Run<'_> {
                 }
                 _ => {
                     self.progress(20, section, &format!("正在重新生成{label}"))?;
-                    let mode = if !ranges.is_empty()
-                        && (section == "detailed"
-                            || !string(&old["detailed_notes"]).trim().is_empty())
-                    {
-                        section
-                    } else {
-                        "all"
-                    };
+                    // A recap depends on the speech, never on the presence of
+                    // an interpretation. Avoid regenerating unrelated layers.
                     let fresh;
                     let reset = ranges.is_empty();
+                    let recap = section == "high";
+                    let mode = if reset && !recap { "all" } else { section };
                     let ranges = if reset {
-                        fresh = self.ranges(&learning, &prompt).await?;
+                        let provider = if recap { &global } else { &learning };
+                        fresh = self.ranges(provider, &prompt).await?;
                         &fresh[..]
                     } else {
                         ranges
@@ -226,7 +223,12 @@ impl Run<'_> {
                             reset,
                         )
                         .await?;
-                    let key = if section == "high" {
+                    if reset && recap {
+                        // Publish the missing map together with a successful
+                        // recap. Leave any existing outline or notes intact.
+                        s["time_map"] = json!(ranges);
+                    }
+                    let key = if recap {
                         "high_fidelity_text"
                     } else {
                         "detailed_notes"

@@ -428,27 +428,21 @@ impl Run<'_> {
             };
             let prose = recap_user("");
             let system = prompt!("fidelity_system", self.target());
+            let base_request = narration_user(&prose, &serialized);
             let limit = budget(s.base, s.rate, 2200, s.cap);
             let remaining = continuity::allowance(
                 p.window(),
                 p.output_limit("high_fidelity", limit),
-                &[&system, &prose, &serialized],
+                &[&system, &base_request],
             );
             let reference = continuity::neighbors(tasks, slot, remaining);
-            let passage = if reference.is_empty() {
-                prose
+            let request = if reference.is_empty() {
+                base_request
             } else {
-                recap_user(&reference)
+                narration_user(&recap_user(&reference), &serialized)
             };
             let payload = p
-                .chat(
-                    system,
-                    narration_user(&passage, &serialized),
-                    "high_fidelity",
-                    json!(s.temp),
-                    limit,
-                    180,
-                )
+                .chat(system, request, "high_fidelity", json!(s.temp), limit, 180)
                 .await?;
             if !payload.is_object() {
                 return Err(bad(
@@ -476,7 +470,7 @@ impl Run<'_> {
     ) -> Result<Vec<V>> {
         let mut blocks = from_ranges(
             ranges,
-            if mode == "all" {
+            if mode == "all" || whole {
                 &V::Null
             } else {
                 &self.item["study"]
