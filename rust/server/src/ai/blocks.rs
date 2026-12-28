@@ -60,6 +60,22 @@ fn structure(v: &V) -> String {
         false,
     )
 }
+// Questions inferred by the indexing pass are not classroom events. Preserve
+// the index for other uses. The narration still receives every spoken question
+// in the source and translation, including any the teacher left open.
+fn narration_user(prose: &str, index: &str) -> String {
+    if let Ok(mut value) = serde_json::from_str::<V>(index) {
+        if !list(&value["open_questions"]).is_empty() {
+            value["open_questions"] = json!([]);
+            return prompt!(
+                "fidelity_user",
+                format!("{}\n{}", prompt!("narration_questions").trim_end(), prose),
+                dumps(&value, false)
+            );
+        }
+    }
+    prompt!("fidelity_user", prose, index)
+}
 fn repair_field(s: &str, lang: &str) -> bool {
     let has = s.chars().any(cjk);
     if matches!(lang, "zh-CN" | "ja") {
@@ -371,7 +387,7 @@ impl Run<'_> {
             let payload = p
                 .chat(
                     prompt!("fidelity_system", self.target()),
-                    prompt!("fidelity_user", prose, serialized),
+                    narration_user(&prose, &serialized),
                     "high_fidelity",
                     json!(s.temp),
                     budget(s.base, s.rate, 2200, s.cap),
@@ -531,6 +547,34 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inferred_questions_are_not_source_dialogue() {
+        let original = json!({
+            "key_points":[{"text":"Why is the response biased?"}],
+            "title":"Evidence", "open_questions":["Was a test performed?"]
+        });
+        let stored = structure(&original);
+        let source = "Why is the response biased?";
+        let request = narration_user(source, &stored);
+        let (speech, copy) = request
+            .split_once("\n\nLearning block structure:\n")
+            .unwrap();
+        assert!(speech.starts_with(prompt!("narration_questions").trim_end()));
+        assert!(speech.ends_with(source));
+        let mut expected: V = serde_json::from_str(&stored).unwrap();
+        assert_eq!(expected["open_questions"][0], "Was a test performed?");
+        expected["open_questions"] = json!([]);
+        assert_eq!(serde_json::from_str::<V>(copy).unwrap(), expected);
+        assert_eq!(stored, structure(&original));
+        assert_eq!(
+            narration_user(source, copy),
+            prompt!("fidelity_user", source, copy)
+        );
+        assert_eq!(
+            narration_user(source, "legacy notes"),
+            prompt!("fidelity_user", source, "legacy notes")
+        );
+    }
     #[test]
     fn inherited_ids_do_not_send_a_later_child_to_the_previous_block() {
         let blocks = [
