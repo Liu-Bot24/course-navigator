@@ -118,6 +118,83 @@ pub(super) fn join<'a>(left: &mut Vec<Cue<'a>>, right: &mut Vec<Cue<'a>>) {
     }
 }
 
+// A cue can close an example and immediately qualify it: "... is fine.
+// But ...". In a stand-alone account that qualification belongs to the
+// evaluation, not to the next illustration. Move it at most once, only when
+// the same cue was split by join(), and only with a bilingual sentence end.
+pub(super) fn finish_contrast<'a>(
+    left: &mut Vec<Cue<'a>>,
+    right: &mut Vec<Cue<'a>>,
+    first_original: &V,
+) {
+    let (Some(prev), Some(first)) = (left.last().copied(), right.first().copied()) else {
+        return;
+    };
+    if !std::ptr::eq(prev.line, first.line)
+        || !std::ptr::eq(first.line, first_original)
+        || !split_of_same_utterance(prev, first)
+    {
+        return;
+    }
+    let begins = first.source.trim_start().to_lowercase();
+    if begins.starts_with("但凡")
+        || ![
+            "but ",
+            "yet ",
+            "however,",
+            "however ",
+            "nevertheless,",
+            "但",
+            "可是",
+            "不过",
+            "不過",
+            "然而",
+            "しかし",
+            "ただし",
+            "でも",
+        ]
+        .iter()
+        .any(|s| begins.starts_with(s))
+    {
+        return;
+    }
+    let complete = |s: &str| s.trim_end().trim_end_matches(CLOSE).ends_with(STOPS);
+    let mut size = 0;
+    for i in 0..right.len().min(2) {
+        let cue = right[i];
+        if i != 0 && !(0.0..=2.0).contains(&(num(&cue.line["start"]) - num(&first.line["end"]))) {
+            return;
+        }
+        size += cue.source.chars().count() + cue.translation.chars().count();
+        if size > 600 || num(&cue.line["end"]) - num(&first.line["start"]) > 20.0 {
+            return;
+        }
+        if !cuts(cue.source).is_empty() || !cuts(cue.translation).is_empty() {
+            if let Some((tail, rest)) = cue.split(true) {
+                left.extend(right.drain(..i));
+                left.push(tail);
+                right[0] = rest;
+            }
+            return;
+        }
+        let (a, b) = (complete(cue.source), complete(cue.translation));
+        if a || b {
+            if a && b && i + 1 < right.len() {
+                left.extend(right.drain(..=i));
+            }
+            return;
+        }
+    }
+}
+
+fn split_of_same_utterance(prev: Cue<'_>, next: Cue<'_>) -> bool {
+    let original = super::string(&prev.line["text"]);
+    !prev.source.trim().is_empty()
+        && original
+            .strip_prefix(prev.source)
+            .is_some_and(|rest| rest.trim_start() == next.source)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +206,59 @@ mod tests {
             source,
             translation,
         }
+    }
+
+    #[test]
+    fn the_short_contrast_ends_before_the_next_demonstration() {
+        let a = json!({"start":1,"end":4,"text":"It works. But another choice"});
+        let b = json!({"start":4,"end":9,"text":"is possible. Consider this route."});
+        let mut left = vec![cue(&a, "It works.", "这可行。")];
+        let mut right = vec![
+            cue(&a, "But another choice", "但还有"),
+            cue(
+                &b,
+                "is possible. Consider this route.",
+                "另一种选择。看看这条路线。",
+            ),
+        ];
+        finish_contrast(&mut left, &mut right, &a);
+        assert_eq!(
+            left.iter().map(|x| x.source).collect::<Vec<_>>().join(" "),
+            "It works. But another choice is possible."
+        );
+        assert_eq!(left.last().unwrap().translation, "另一种选择。");
+        assert_eq!(right.len(), 1);
+        assert_eq!(right[0].source, "Consider this route.");
+        assert_eq!(right[0].translation, "看看这条路线。");
+    }
+
+    #[test]
+    fn ambiguous_or_unfinished_contrasts_do_not_move() {
+        for (prefix, rest, tr, delay) in [
+            ("But next", "we turn", "转向", 0),
+            ("But next", "we turn. Another step.", "换个做法", 0),
+            (
+                "But next",
+                "we turn. Another step.",
+                "换个做法。下一步。",
+                9,
+            ),
+            ("Another", "topic. Another step.", "话题。下一步。", 0),
+            ("Butter", "melts. Another step.", "融化。下一步。", 0),
+        ] {
+            let a = json!({"start":0,"end":3,"text":format!("Ready. {prefix}")});
+            let b = json!({"start":3+delay,"end":9+delay,"text":rest});
+            let mut left = vec![cue(&a, "Ready.", "就绪。")];
+            let mut right = vec![cue(&a, prefix, "接着"), cue(&b, rest, tr)];
+            let keep = (pairs(&left), pairs(&right));
+            finish_contrast(&mut left, &mut right, &a);
+            assert_eq!((pairs(&left), pairs(&right)), keep);
+        }
+        let one = json!({"start":0,"end":3,"text":"Ready. But wait."});
+        let mut left = vec![cue(&one, "Ready.", "就绪。")];
+        let mut right = vec![cue(&one, "But wait.", "但请等一下。")];
+        finish_contrast(&mut left, &mut right, &one);
+        assert_eq!(right.len(), 1);
     }
 
     #[test]

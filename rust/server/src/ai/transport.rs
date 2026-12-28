@@ -301,6 +301,13 @@ impl Provider {
     pub fn window(&self) -> usize {
         self.profile["context_window"].as_u64().unwrap_or_default() as usize
     }
+    pub(super) fn output_limit(&self, task: &str, default: usize) -> u64 {
+        let cap = self.profile["max_tokens"].as_u64().unwrap_or(u64::MAX);
+        self.tasks[task]["max_tokens"]
+            .as_u64()
+            .unwrap_or(default as u64)
+            .min(cap)
+    }
     fn body(&self, system: &str, user: &str, task: &str, temp: V, max: usize) -> V {
         let p = &self.profile;
         let t = &self.tasks[task];
@@ -309,8 +316,7 @@ impl Provider {
         } else {
             temp
         };
-        let cap = p["max_tokens"].as_u64().unwrap_or(u64::MAX);
-        let tokens = t["max_tokens"].as_u64().unwrap_or(max as u64).min(cap);
+        let tokens = self.output_limit(task, max);
         let msg = json!({"role":"user","content":user});
         if p["provider_type"] == "anthropic" {
             json!({"model":p["model"],"system":system,"messages":[msg],"temperature":temperature,"max_tokens":tokens})

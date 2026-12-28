@@ -3,6 +3,7 @@ use futures_util::stream::FuturesUnordered;
 use ranges::{first, overlaps};
 use translation::{cjk, time};
 mod anchors;
+mod continuity;
 mod sentences;
 use sentences::{pairs, Cue};
 fn span(x: &V) -> String {
@@ -65,17 +66,16 @@ fn structure(v: &V) -> String {
 // the index for other uses. The narration still receives every spoken question
 // in the source and translation, including any the teacher left open.
 fn narration_user(prose: &str, index: &str) -> String {
+    // Both initial generation and "regenerate recap" may have no open_questions.
+    // The rules for retelling real exchanges apply on both paths.
+    let passage = format!("{}\n{}", prompt!("narration_questions").trim_end(), prose);
     if let Ok(mut value) = serde_json::from_str::<V>(index) {
         if !list(&value["open_questions"]).is_empty() {
             value["open_questions"] = json!([]);
-            return prompt!(
-                "fidelity_user",
-                format!("{}\n{}", prompt!("narration_questions").trim_end(), prose),
-                dumps(&value, false)
-            );
+            return prompt!("fidelity_user", passage, dumps(&value, false));
         }
     }
-    prompt!("fidelity_user", prose, index)
+    prompt!("fidelity_user", passage, index)
 }
 fn repair_field(s: &str, lang: &str) -> bool {
     let has = s.chars().any(cjk);
@@ -235,6 +235,7 @@ struct Task<'a> {
     i: usize,
     original: Vec<Cue<'a>>,
     prose: Vec<Cue<'a>>,
+    recap: Vec<Cue<'a>>,
     base: V,
     neighbor: String,
 }
@@ -266,19 +267,27 @@ impl Run<'_> {
             V::Array(nodes)
         })
     }
-    async fn block(&self, p: &Provider, context: &str, t: &Task<'_>, mode: &str) -> Result<V> {
+    async fn block(
+        &self,
+        p: &Provider,
+        context: &str,
+        tasks: &[Task<'_>],
+        slot: usize,
+        mode: &str,
+    ) -> Result<V> {
+        let t = &tasks[slot];
         let i = t.i;
         let n = i + 1;
         let start = num(&t.original[0].line["start"]);
         let end = num(&t.original.last().unwrap().line["end"]);
-        let user = |near: &str, lines: &[Cue<'_>]| {
+        let passage = |near: &str, lines: &[Cue<'_>], from: f64, until: f64| {
             prompt!(
                 "block",
                 self.title(),
                 context,
                 n,
-                time(start),
-                time(end),
+                time(from),
+                time(until),
                 if near.is_empty() {
                     "No adjacent context."
                 } else {
@@ -287,6 +296,7 @@ impl Run<'_> {
                 pairs(lines)
             )
         };
+        let user = |near: &str, lines: &[Cue<'_>]| passage(near, lines, start, end);
         let s = self.strategy();
         let minutes = ((end - start) / 60.).max(0.25);
         let budget = |base: f64, rate: f64, low: usize, high: usize| {
@@ -362,12 +372,11 @@ impl Run<'_> {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| structure(&b));
-        let prose = user("", &t.prose);
         if mode != "high" {
             let payload = p
                 .chat(
                     prompt!("interpretation_system", self.target()),
-                    prompt!("interpretation_user", prose, serialized),
+                    prompt!("interpretation_user", user("", &t.prose), serialized),
                     "interpretation",
                     json!(s.temp),
                     budget(s.base * 0.75, 700., 1800, s.cap),
@@ -386,13 +395,39 @@ impl Run<'_> {
             b["detailed_notes"] = json!(text)
         }
         if mode != "detailed" {
+            // Only the recap gets adjacent speech. It is never appended to the
+            // assigned lines, the stored transcript, or the interpretation request.
+            // A sentence may extend beyond the navigation clock. State the
+            // full span of the assigned cues so the final clause is in scope.
+            let recap_user = |near: &str| {
+                passage(
+                    near,
+                    &t.recap,
+                    num(&t.recap[0].line["start"]),
+                    num(&t.recap.last().unwrap().line["end"]),
+                )
+            };
+            let prose = recap_user("");
+            let system = prompt!("fidelity_system", self.target());
+            let limit = budget(s.base, s.rate, 2200, s.cap);
+            let remaining = continuity::allowance(
+                p.window(),
+                p.output_limit("high_fidelity", limit),
+                &[&system, &prose, &serialized],
+            );
+            let reference = continuity::neighbors(tasks, slot, remaining);
+            let passage = if reference.is_empty() {
+                prose
+            } else {
+                recap_user(&reference)
+            };
             let payload = p
                 .chat(
-                    prompt!("fidelity_system", self.target()),
-                    narration_user(&prose, &serialized),
+                    system,
+                    narration_user(&passage, &serialized),
                     "high_fidelity",
                     json!(s.temp),
-                    budget(s.base, s.rate, 2200, s.cap),
+                    limit,
                     180,
                 )
                 .await?;
@@ -458,6 +493,7 @@ impl Run<'_> {
             pending.push(Task {
                 i,
                 prose: original.clone(),
+                recap: Vec::new(),
                 original,
                 base: blocks[i].clone(),
                 neighbor: nearby(ranges, i),
@@ -470,6 +506,22 @@ impl Run<'_> {
             let (left, right) = (&mut before[i - 1], &mut after[0]);
             if left.i + 1 == right.i {
                 sentences::join(&mut left.prose, &mut right.prose);
+            }
+        }
+        if mode != "detailed" {
+            for t in &mut pending {
+                t.recap.clone_from(&t.prose);
+            }
+            for i in 1..pending.len() {
+                let (before, after) = pending.split_at_mut(i);
+                let (left, right) = (&mut before[i - 1], &mut after[0]);
+                if left.i + 1 == right.i {
+                    sentences::finish_contrast(
+                        &mut left.recap,
+                        &mut right.recap,
+                        right.original[0].line,
+                    );
+                }
             }
         }
         let (start, span, message) = if whole {
@@ -507,7 +559,7 @@ impl Run<'_> {
             let make = |j: usize| {
                 let t = &pending[j];
                 let i = t.i;
-                let f = self.block(p, context, t, mode);
+                let f = self.block(p, context, &pending, j, mode);
                 async move { (i, f.await) }
             };
             for t in next.by_ref().take(workers) {
@@ -587,14 +639,12 @@ mod tests {
         expected["open_questions"] = json!([]);
         assert_eq!(serde_json::from_str::<V>(copy).unwrap(), expected);
         assert_eq!(stored, structure(&original));
-        assert_eq!(
-            narration_user(source, copy),
-            prompt!("fidelity_user", source, copy)
-        );
-        assert_eq!(
-            narration_user(source, "legacy notes"),
-            prompt!("fidelity_user", source, "legacy notes")
-        );
+        for notes in [copy, "legacy notes", "{}"] {
+            assert_eq!(
+                narration_user(source, notes),
+                prompt!("fidelity_user", speech, notes)
+            );
+        }
     }
     #[test]
     fn inherited_ids_do_not_send_a_later_child_to_the_previous_block() {

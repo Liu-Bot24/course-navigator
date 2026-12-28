@@ -262,6 +262,93 @@ async fn full_generation_and_section_reuse() {
 }
 
 #[tokio::test]
+async fn recap_can_follow_a_contrast_across_blocks_without_reassigning_the_example() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let capture = requests.clone();
+    let handler = move |Json(v): Json<V>| {
+        let capture = capture.clone();
+        async move {
+            let system = string(&v["messages"][0]["content"]);
+            let result = if system.starts_with("Extract") {
+                json!({"title":"示例","summary":"说明","key_points":["这一项"]})
+            } else if system.starts_with("Write the interpretation") {
+                json!({"detailed_notes":"why"})
+            } else {
+                json!({"high_fidelity_text":"narrative"})
+            };
+            capture.lock().unwrap().push(v);
+            reply_json(result)
+        }
+    };
+    let (base, h) = local(Router::new().route("/chat/completions", post(handler))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir);
+    let mut r = task(&s, &base);
+    Arc::make_mut(&mut r.item)["transcript"] = json!([
+        {"start":0.0,"end":30.0,"text":"Suppose you ask about the fare. An answer like that,"},
+        {"start":30.0,"end":32.0,"text":"which is fine. But planning a trip takes more than a fare."},
+        {"start":32.0,"end":60.0,"text":"Compare the timetables and connections."}
+    ]);
+    r.model["profiles"][0]["context_window"] = json!(32000);
+    r.model["task_parameters"]["high_fidelity"] = json!({"max_tokens":8000,"temperature":0.0});
+    let ranges = [
+        json!({"start":0.0,"end":30.0,"title":"票价","summary":"示例"}),
+        json!({"start":30.0,"end":60.0,"title":"安排","summary":"示例"}),
+    ];
+    for mode in ["all", "high", "detailed"] {
+        requests.lock().unwrap().clear();
+        let b = r
+            .blocks(
+                &r.provider(&["learning"]).unwrap(),
+                "topic",
+                r.lines(),
+                &ranges,
+                mode,
+                mode == "all",
+            )
+            .await
+            .unwrap();
+        assert_eq!(b[0]["end"], 30.);
+        assert_eq!(b[1]["start"], 30.);
+        let log = requests.lock().unwrap();
+        assert_eq!(log.len(), if mode == "all" { 6 } else { 2 });
+        for entry in log.iter() {
+            let system = string(&entry["messages"][0]["content"]);
+            let user = string(&entry["messages"][1]["content"]);
+            let first = user.contains("Block index: 1\n");
+            if system.starts_with("Write the high") {
+                assert!(user.starts_with(prompt!("narration_questions").trim_end()));
+                let (context, assigned) = user.split_once("\nTranscript lines:\n").unwrap();
+                assert!(context.contains(if first {
+                    "Time range: 00:00-00:32"
+                } else {
+                    "Time range: 00:32-01:00"
+                }));
+                assert_eq!(entry["max_tokens"], 8000);
+                assert_eq!(entry["temperature"], 0.0);
+                assert!(context.contains(if first {
+                    "Compare the timetables"
+                } else {
+                    "ask about the fare"
+                }));
+                assert_eq!(assigned.contains("which is fine."), first);
+                assert_eq!(assigned.contains("Compare the timetables"), !first);
+                assert_eq!(assigned.contains("But planning a trip"), first);
+                assert_eq!(assigned.contains("ask about the fare"), first);
+            } else if system.starts_with("Write the interpretation") {
+                assert!(user.contains("No adjacent context."));
+                assert_eq!(user.contains("But planning a trip"), !first);
+                assert_eq!(user.contains("Compare the timetables"), !first);
+                assert_eq!(user.contains("which is fine."), first);
+            } else {
+                assert!(system.starts_with("Extract"));
+                assert_eq!(user.contains("which is fine."), !first);
+            }
+        }
+    }
+    h.abort()
+}
+#[tokio::test]
 async fn learning_workers_keep_in_flight_successes() {
     let live = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
