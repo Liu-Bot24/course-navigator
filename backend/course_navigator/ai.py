@@ -479,7 +479,7 @@ def _regenerate_study_section_impl(
         _report(progress, "complete", 95, "解读已重新生成")
     elif section == "high":
         next_study.high_fidelity_text = _high_fidelity_text_from_blocks(learning_blocks)
-        _report(progress, "complete", 95, "详解已重新生成")
+        _report(progress, "complete", 95, "回顾已重新生成")
     return next_study
 
 
@@ -1047,7 +1047,7 @@ def _generate_with_provider(
     except Exception:
         study.outline = _outline_from_blocks(blocks)
     _send_partial_study(partial_study, study)
-    _report(progress, "assembly", 96, "正在组装时间地图、解读和详解文本")
+    _report(progress, "assembly", 96, "正在组装时间地图、解读和回顾文本")
     study.translation_complete = True
     return study
 
@@ -2879,7 +2879,7 @@ def _section_label(section: StudySection) -> str:
         "guide": "导览",
         "outline": "大纲",
         "detailed": "解读",
-        "high": "详解",
+        "high": "回顾",
     }[section]
 
 

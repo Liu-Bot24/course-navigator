@@ -119,7 +119,7 @@ impl Run<'_> {
             "guide" => "导览",
             "outline" => "大纲",
             "detailed" => "解读",
-            "high" => "详解",
+            "high" => "回顾",
             _ => "学习地图",
         };
         if single {
@@ -287,7 +287,7 @@ impl Run<'_> {
             s["outline"] = nodes
         }
         self.publish(&merge(&draft, s.clone()))?;
-        self.progress(96, "assembly", "正在组装时间地图、解读和详解文本")?;
+        self.progress(96, "assembly", "正在组装时间地图、解读和回顾文本")?;
         s["translation_complete"] = json!(true);
         Ok(self.stamp(s, true))
     }

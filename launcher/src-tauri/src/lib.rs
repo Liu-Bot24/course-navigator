@@ -724,7 +724,7 @@ fn build_model_submenu(
     append_role_menu(
         app,
         &llm,
-        "详解模型",
+        "回顾模型",
         "learning_model_id",
         &model_config.learning_model_id,
         &model_config.profiles,

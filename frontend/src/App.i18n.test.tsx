@@ -249,7 +249,7 @@ describe("App language defaults", () => {
     expect(screen.getByRole("button", { name: "导览" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "大纲" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "解读" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "详解" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "回顾" })).toBeTruthy();
     expect(screen.queryByPlaceholderText("en")).toBeNull();
   });
 
@@ -2593,7 +2593,7 @@ describe("App language defaults", () => {
     fireEvent.click(screen.getByRole("button", { name: "模型设置" }));
 
     expect(await screen.findByText("字幕模型")).toBeTruthy();
-    expect(screen.getByText("详解模型")).toBeTruthy();
+    expect(screen.getByText("回顾模型")).toBeTruthy();
     expect(screen.getByText("结构模型")).toBeTruthy();
     expect(screen.queryByText("学习材料详细程度")).toBeNull();
     expect(screen.getByText("模型档案")).toBeTruthy();
@@ -2767,7 +2767,7 @@ describe("App language defaults", () => {
     expect(baseUrl.placeholder).toBe("https://api.anthropic.com/v1");
   });
 
-  it.each([null, /^字幕模型/, /^详解模型/, /^结构模型/])(
+  it.each([null, /^字幕模型/, /^回顾模型/, /^结构模型/])(
     "saves every role with the first profile, including a draft choice for %s", async (label) => {
     vi.mocked(getModelSettings).mockResolvedValueOnce({
       profiles: [],
@@ -3546,8 +3546,8 @@ describe("App language defaults", () => {
     fireEvent.click(await screen.findByRole("button", { name: "全部重新生成" }));
 
     fireEvent.click(getLibraryCourseButtons("Lesson C")[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "详解" }));
-    fireEvent.click(await screen.findByRole("button", { name: "重新生成详解" }));
+    fireEvent.click(await screen.findByRole("button", { name: "回顾" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新生成回顾" }));
 
     await waitFor(() => expect(startStudyJob).toHaveBeenCalledTimes(3), { timeout: 4200 });
     expect(startStudyJob).toHaveBeenNthCalledWith(1, "lesson-a", "zh-CN", "outline", "standard");
@@ -3598,8 +3598,8 @@ describe("App language defaults", () => {
     fireEvent.click(await screen.findByRole("button", { name: "全部重新生成" }));
 
     fireEvent.click(getLibraryCourseButtons("Lesson C")[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "详解" }));
-    fireEvent.click(await screen.findByRole("button", { name: "重新生成详解" }));
+    fireEvent.click(await screen.findByRole("button", { name: "回顾" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新生成回顾" }));
 
     const queueButton = await screen.findByRole("button", { name: "学习地图生成队列 2" });
     fireEvent.click(queueButton);
@@ -3610,7 +3610,7 @@ describe("App language defaults", () => {
     expect(screen.queryByRole("button", { name: "学习地图生成队列 3" })).toBeNull();
 
     fireEvent.click(within(drawer).getByRole("button", { name: "取消排队任务 Lesson B 全部重新生成" }));
-    fireEvent.click(within(drawer).getByRole("button", { name: "取消排队任务 Lesson C 重新生成详解" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "取消排队任务 Lesson C 重新生成回顾" }));
     await waitFor(() => expect(getStudyJob).toHaveBeenCalledTimes(1), { timeout: 3500 });
     const resolveLessonA = lessonAResolver.current;
     if (!resolveLessonA) {
@@ -3677,8 +3677,8 @@ describe("App language defaults", () => {
     fireEvent.click(await screen.findByRole("button", { name: "全部重新生成" }));
 
     fireEvent.click(getLibraryCourseButtons("Lesson C")[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "详解" }));
-    fireEvent.click(await screen.findByRole("button", { name: "重新生成详解" }));
+    fireEvent.click(await screen.findByRole("button", { name: "回顾" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重新生成回顾" }));
 
     const queueButton = await screen.findByRole("button", { name: "学习地图生成队列 2" });
     fireEvent.click(queueButton);
