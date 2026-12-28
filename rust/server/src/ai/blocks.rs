@@ -2,6 +2,8 @@ use super::*;
 use futures_util::stream::FuturesUnordered;
 use ranges::{first, overlaps};
 use translation::{cjk, time};
+mod sentences;
+use sentences::{pairs, Cue};
 fn span(x: &V) -> String {
     format!("{}-{}", time(num(&x["start"])), time(num(&x["end"])))
 }
@@ -192,8 +194,8 @@ fn calibrate(n: &V, blocks: &[V]) -> V {
 }
 struct Task<'a> {
     i: usize,
-    source: Vec<&'a V>,
-    translated: Vec<&'a V>,
+    original: Vec<Cue<'a>>,
+    prose: Vec<Cue<'a>>,
     base: V,
     neighbor: String,
 }
@@ -232,23 +234,9 @@ impl Run<'_> {
     async fn block(&self, p: &Provider, context: &str, t: &Task<'_>, mode: &str) -> Result<V> {
         let i = t.i;
         let n = i + 1;
-        let start = num(&t.source[0]["start"]);
-        let end = num(&t.source.last().unwrap()["end"]);
-        let pairs = t
-            .source
-            .iter()
-            .zip(&t.translated)
-            .map(|(x, y)| {
-                format!(
-                    "[{}] source: {}\ntranslation: {}",
-                    span(x),
-                    string(&x["text"]),
-                    string(&y["text"])
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let user = |near: &str| {
+        let start = num(&t.original[0].line["start"]);
+        let end = num(&t.original.last().unwrap().line["end"]);
+        let user = |near: &str, lines: &[Cue<'_>]| {
             prompt!(
                 "block",
                 self.title(),
@@ -261,7 +249,7 @@ impl Run<'_> {
                 } else {
                     near
                 },
-                pairs
+                pairs(lines)
             )
         };
         let s = self.strategy();
@@ -271,11 +259,7 @@ impl Run<'_> {
         };
         let mut b = t.base.clone();
         if mode == "all" {
-            let texts = t
-                .translated
-                .iter()
-                .map(|x| string(&x["text"]))
-                .collect::<Vec<_>>();
+            let texts = t.original.iter().map(|x| x.translation).collect::<Vec<_>>();
             let prefix = match self.output() {
                 "zh-CN" => format!("第 {n} 段："),
                 "ja" => format!("セクション {n}: "),
@@ -288,7 +272,7 @@ impl Run<'_> {
             let response = p
                 .chat(
                     prompt!("structure_system", self.target(), self.target()),
-                    user(&t.neighbor),
+                    user(&t.neighbor, &t.original),
                     "interpretation",
                     json!(s.temp),
                     budget(s.base * 0.45, 360., 1600, 4000),
@@ -303,7 +287,7 @@ impl Run<'_> {
                     let repaired = p
                         .chat(
                             prompt!("language_system", self.target()),
-                            prompt!("language_user", user(""), structure(&v)),
+                            prompt!("language_user", user("", &t.original), structure(&v)),
                             "interpretation",
                             json!(0.1),
                             1200,
@@ -343,11 +327,12 @@ impl Run<'_> {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| structure(&b));
+        let prose = user("", &t.prose);
         if mode != "high" {
             let payload = p
                 .chat(
                     prompt!("interpretation_system", self.target()),
-                    prompt!("interpretation_user", user(""), serialized),
+                    prompt!("interpretation_user", prose, serialized),
                     "interpretation",
                     json!(s.temp),
                     budget(s.base * 0.75, 700., 1800, s.cap),
@@ -369,7 +354,7 @@ impl Run<'_> {
             let payload = p
                 .chat(
                     prompt!("fidelity_system", self.target()),
-                    prompt!("fidelity_user", user(""), serialized),
+                    prompt!("fidelity_user", prose, serialized),
                     "high_fidelity",
                     json!(s.temp),
                     budget(s.base, s.rate, 2200, s.cap),
@@ -427,17 +412,30 @@ impl Run<'_> {
             if source.is_empty() {
                 continue;
             }
-            let translated = source
-                .iter()
-                .map(|x| lookup.get(&key(x)).copied().unwrap_or(*x))
+            let original: Vec<_> = source
+                .into_iter()
+                .map(|line| Cue {
+                    line,
+                    source: string(&line["text"]),
+                    translation: string(&lookup.get(&key(line)).copied().unwrap_or(line)["text"]),
+                })
                 .collect();
             pending.push(Task {
                 i,
-                source,
-                translated,
+                prose: original.clone(),
+                original,
                 base: blocks[i].clone(),
                 neighbor: nearby(ranges, i),
             })
+        }
+        // Keep the time map and the indexed subtitles unchanged. Both prose
+        // layers need the complete utterance, also on single-layer regeneration.
+        for i in 1..pending.len() {
+            let (before, after) = pending.split_at_mut(i);
+            let (left, right) = (&mut before[i - 1], &mut after[0]);
+            if left.i + 1 == right.i {
+                sentences::join(&mut left.prose, &mut right.prose);
+            }
         }
         let (start, span, message) = if whole {
             (78, 10., "正在生成学习块")
