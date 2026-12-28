@@ -1,0 +1,198 @@
+//! Refine child navigation against the captions without moving block boundaries.
+use super::{calibrate, list, num, string, translation, V};
+use serde_json::json;
+
+// If an index would crowd out the answer, keep the established block-only
+// request. Never ask for line references to text the model did not receive.
+pub(super) fn add_index<'a>(
+    system: &mut String,
+    user: &mut String,
+    lines: &'a [V],
+    window: usize,
+) -> &'a [V] {
+    let rules = include_str!("../prompts/outline_cues.txt");
+    let window = if window == 0 { 16_384 } else { window };
+    let remaining = window.saturating_sub(
+        7200 + translation::estimate(system)
+            + translation::estimate(user)
+            + translation::estimate(rules),
+    );
+    let mut available = remaining.saturating_mul(3) / 4;
+    let mut index = String::from("\nNumbered transcript cues in this index:\n");
+    if lines.is_empty() || lines.len() > available / 4 {
+        return &[];
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let s = format!(
+            "{}. [{}] {}\n",
+            i + 1,
+            translation::time(num(&line["start"])),
+            string(&line["text"])
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let Some(rest) = available.checked_sub(translation::estimate(&s) + 4) else {
+            return &[];
+        };
+        available = rest;
+        index.push_str(&s);
+    }
+    system.push_str("\n\n");
+    system.push_str(rules);
+    user.push_str(&index);
+    lines
+}
+
+fn plain(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn position(source: &[V], raw: &V, node: &V) -> Option<f64> {
+    // The server, not a generated clock, supplies the exact start. Do not
+    // relocate a topic on the strength of an unverified number or paraphrase.
+    let n = usize::try_from(raw["cue"].as_u64()?).ok()?.checked_sub(1)?;
+    let line = source.get(n)?;
+    let start = line["start"].as_f64()?;
+    if start < node["start"].as_f64()? || start >= node["end"].as_f64()? {
+        return None;
+    }
+    let quote = plain(raw["quote"].as_str()?);
+    if quote.chars().filter(|c| c.is_alphanumeric()).count() < 3
+        || !plain(line["text"].as_str()?).contains(&quote)
+    {
+        return None;
+    }
+    Some(start)
+}
+
+fn trim_end(node: &mut V, end: f64) {
+    if num(&node["end"]) <= end {
+        return;
+    }
+    node["end"] = json!(end);
+    if let Some(children) = node["children"].as_array_mut() {
+        for child in children {
+            trim_end(child, end);
+        }
+    }
+}
+
+// Return the latest start in this subtree. A new sibling can close the previous
+// interval only when no existing descendant would lie beyond that interval.
+fn align(node: &mut V, raw: &V, source: &[V], top: bool) -> f64 {
+    let original = num(&node["start"]);
+    let mut start = if top {
+        original
+    } else {
+        position(source, raw, node).unwrap_or(original)
+    };
+    let mut latest = start;
+    if let Some(children) = node["children"].as_array_mut() {
+        let mut previous = None;
+        for (i, entry) in list(&raw["children"])
+            .iter()
+            .filter(|x| x.is_object())
+            .enumerate()
+        {
+            let Some(child) = children.get_mut(i) else {
+                break;
+            };
+            let last = align(child, entry, source, false);
+            let current = num(&child["start"]);
+            if current >= original {
+                start = start.min(current);
+            }
+            latest = latest.max(last);
+            if previous.is_some_and(|p| p < current) {
+                trim_end(&mut children[i - 1], current);
+            }
+            previous = Some(last);
+        }
+    }
+    if start > original {
+        node["start"] = json!(start);
+    }
+    latest
+}
+
+pub(super) fn timed(raw: &V, validated: &V, blocks: &[V], source: &[V]) -> V {
+    let mut adjusted = calibrate(validated, blocks);
+    if !source.is_empty() {
+        align(&mut adjusted, raw, source, true);
+    }
+    adjusted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::normalize_outline;
+    use super::*;
+
+    #[test]
+    fn no_evidence_or_malformed_evidence_keeps_block_start() {
+        let block = json!({"id":"block-4","start":4.2,"end":10.3});
+        let source = [
+            json!({"start":0.0,"text":"wrong block"}),
+            json!({"start":5.6,"text":"this clue is valid"}),
+            json!({"start":10.3,"text":"next block"}),
+        ];
+        for (cue, quote) in [
+            (json!(0), "valid"),
+            (json!(1), "wrong block"),
+            (json!(3), "next block"),
+            (json!(2), "different"),
+            (json!(2), ""),
+            (json!(4), "valid"),
+            (json!(1.2), "valid"),
+            (json!(-1), "valid"),
+            (json!(null), "valid"),
+        ] {
+            let raw =
+                json!({"id":"block-4","children":[{"id":"block-4-test","cue":cue,"quote":quote}]});
+            let node = normalize_outline(&raw);
+            let range = std::slice::from_ref(&block);
+            let fixed = timed(&raw, &node, range, &source);
+            assert_eq!(fixed, calibrate(&node, range));
+            assert!(fixed["children"][0].get("quote").is_none());
+        }
+    }
+
+    #[test]
+    fn nested_references_preserve_time_ranges_and_honor_source_order() {
+        let blocks = [json!({"id":"block-2","start":0,"end":50})];
+        let source = [
+            json!({"start":1.25,"text":"First case"}),
+            json!({"start":10.50,"text":"A detail"}),
+            json!({"start":21.75,"text":"Other case"}),
+        ];
+        let raw = json!({"id":"block-2","children":[
+            {"id":"block-2-one","cue":1,"quote":"FIRST case","children":[
+                {"id":"block-2-detail","cue":2,"quote":"a detail"}]},
+            {"id":"block-2-two","cue":3,"quote":"other case"}
+        ]});
+        let node = normalize_outline(&raw);
+        let fixed = timed(&raw, &node, &blocks, &source);
+        assert_eq!(fixed["children"][0]["start"], 1.25);
+        assert_eq!(fixed["children"][0]["children"][0]["start"], 10.50);
+        assert_eq!(fixed["children"][0]["children"][0]["end"], 21.75);
+        assert_eq!(fixed["children"][1]["start"], 21.75);
+        assert_eq!(timed(&raw, &node, &blocks, &[]), calibrate(&node, &blocks));
+    }
+
+    #[test]
+    fn cue_index_has_a_bounded_context_fallback() {
+        let mut s = String::from("system");
+        let mut u = String::from("user");
+        let lines = [json!({"start":61.9,"text":"human\nvoice"})];
+        assert!(add_index(&mut s, &mut u, &lines, 4096).is_empty());
+        assert_eq!(s, "system");
+        assert_eq!(u, "user");
+        assert_eq!(add_index(&mut s, &mut u, &lines, 32000), &lines);
+        assert!(u.ends_with("1. [01:01] human voice\n"));
+        assert!(s.contains("\"quote\""));
+    }
+}

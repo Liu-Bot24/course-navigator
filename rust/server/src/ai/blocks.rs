@@ -2,6 +2,7 @@ use super::*;
 use futures_util::stream::FuturesUnordered;
 use ranges::{first, overlaps};
 use translation::{cjk, time};
+mod anchors;
 mod sentences;
 use sentences::{pairs, Cue};
 fn span(x: &V) -> String {
@@ -161,6 +162,11 @@ pub(super) fn outline(blocks: &[V]) -> V {
 }
 fn normalize_outline(n: &V) -> V {
     let mut node = n.clone();
+    // Location evidence is for validation only, never part of the public model.
+    if let Some(fields) = node.as_object_mut() {
+        fields.remove("cue");
+        fields.remove("quote");
+    }
     // Pydantic accepts single underscores inside float strings.
     for key in ["start", "end"] {
         let value = string(&n[key]).trim();
@@ -239,15 +245,11 @@ impl Run<'_> {
             .map(|x| format!("- {} {}", string(&x["id"]), describe(x)))
             .collect::<Vec<_>>()
             .join("\n");
+        let mut system = prompt!("outline_system", self.target());
+        let mut user = prompt!("outline_user", self.title(), context, index);
+        let evidence = anchors::add_index(&mut system, &mut user, self.lines(), p.window());
         let v = p
-            .chat(
-                prompt!("outline_system", self.target()),
-                prompt!("outline_user", self.title(), context, index),
-                "outline",
-                json!(0.25),
-                5000,
-                180,
-            )
+            .chat(system, user, "outline", json!(0.25), 5000, 180)
             .await?;
         if !v.is_object() {
             return Err(bad("Outline payload must be an object"));
@@ -256,7 +258,7 @@ impl Run<'_> {
         let lib = self.service.lib.lock().unwrap();
         for x in list(&v["outline"]).iter().filter(|x| x.is_object()) {
             let node = lib.models.validate("OutlineNode", &normalize_outline(x))?;
-            nodes.push(calibrate(&node, blocks));
+            nodes.push(anchors::timed(x, &node, blocks, evidence));
         }
         Ok(if nodes.is_empty() {
             outline(blocks)
@@ -547,6 +549,25 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn subtopics_from_one_block_can_seek_to_different_source_lines() {
+        let block = json!({"id":"block-3","start":120.0,"end":180.0});
+        let source = [
+            json!({"start":120.0,"end":125.0,"text":"First identify the problem."}),
+            json!({"start":141.53,"end":146.0,"text":"Now choose a reference point."}),
+            json!({"start":164.24,"end":170.0,"text":"Finally verify the result."}),
+        ];
+        let raw = json!({"id":"block-3-main","start":120,"end":180,"children":[
+            {"id":"block-3-a","start":120,"end":180,"cue":2,"quote":"choose a reference point"},
+            {"id":"block-3-b","start":120,"end":180,"cue":3,"quote":"verify the result"}
+        ]});
+        let fixed = anchors::timed(&raw, &normalize_outline(&raw), &[block], &source);
+        assert_eq!(fixed["children"][0]["start"], source[1]["start"]);
+        assert_eq!(fixed["children"][0]["end"], source[2]["start"]);
+        assert_eq!(fixed["children"][1]["start"], source[2]["start"]);
+        assert_eq!(fixed["start"], 120.0);
+        assert_eq!(fixed["end"], 180.0);
+    }
     #[test]
     fn inferred_questions_are_not_source_dialogue() {
         let original = json!({
