@@ -73,7 +73,7 @@ type OnlineAsrDraft = {
 
 const MODEL_ROLE_OPTIONS: { field: ModelRoleField; label: string; hint: string }[] = [
   { field: "translationModelId", label: "字幕模型", hint: "字幕翻译和标题翻译" },
-  { field: "learningModelId", label: "详解模型", hint: "解读、详解和高保真文本" },
+  { field: "learningModelId", label: "回顾模型", hint: "解读、回顾和高保真文本" },
   { field: "globalModelId", label: "结构模型", hint: "上下文、分块、导览和大纲" },
   { field: "asrModelId", label: "ASR 校正模型", hint: "ASR 字幕校正建议" },
 ];
