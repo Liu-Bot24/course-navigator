@@ -324,7 +324,7 @@ impl Provider {
             json!({"model":p["model"],"messages":[{"role":"system","content":system},msg],"temperature":temperature,"max_tokens":tokens,"response_format":{"type":"json_object"}})
         }
     }
-    async fn text(&self, body: V, timeout: u64) -> Result<String> {
+    async fn text(&self, body: V, timeout: u64, task: &str) -> Result<String> {
         let (kind, base) = navigator_core::settings::identity(&self.profile);
         let anthropic = kind == "anthropic";
         let url = format!(
@@ -354,6 +354,14 @@ impl Provider {
             match result {
                 Ok(v) => {
                     check(&self.token)?;
+                    if task == "high_fidelity"
+                        && (v["choices"][0]["finish_reason"] == "length"
+                            || v["stop_reason"] == "max_tokens")
+                    {
+                        return Err(bad(
+                            "模型截断了回顾，未保存不完整的内容。请提高回顾的输出上限。",
+                        ));
+                    }
                     if anthropic {
                         return Ok(rows(&v["content"])
                             .iter()
@@ -385,13 +393,22 @@ impl Provider {
         timeout: u64,
     ) -> Result<V> {
         let text = self
-            .text(self.body(&system, &user, task, temp, max), timeout)
+            .text(self.body(&system, &user, task, temp, max), timeout, task)
             .await?;
         let (msg, line, col) = match parse(&text) {
             Ok(v) => return Ok(v),
             Err(e) => e,
         };
-        let payload = trim_middle(&text, 24000);
+        // A missing middle cannot be reconstructed by JSON repair. Never
+        // silently save a shortened account in place of a full recap.
+        const REPAIR_RESPONSE: usize = 24000;
+        const REPAIR_REQUEST: usize = 12000;
+        if task == "high_fidelity" && text.chars().count() > REPAIR_RESPONSE {
+            return Err(bad(
+                "回顾的 JSON 格式有误，内容过长，无法完整修复。未替换原有材料。",
+            ));
+        }
+        let payload = trim_middle(&text, REPAIR_RESPONSE);
         let (sys, usr, tokens) = if task.starts_with("asr") {
             let all = format!("{system}\n{user}");
             let key = if all.contains("\"background\"") {
@@ -407,18 +424,28 @@ impl Provider {
                 5000,
             )
         } else {
-            let original = trim_middle(&format!("SYSTEM:\n{system}\n\nUSER:\n{user}"), 12000);
+            let request = format!("SYSTEM:\n{system}\n\nUSER:\n{user}");
+            if task == "high_fidelity" && request.chars().count() > REPAIR_REQUEST {
+                return Err(bad(
+                    "回顾的 JSON 格式有误，无法在保留完整原文的情况下修复。未替换原有材料。",
+                ));
+            }
+            let original = trim_middle(&request, REPAIR_REQUEST);
             (
                 prompt!("repair_system"),
                 prompt!("repair_user", msg, line, col, original, payload),
-                self.profile["max_tokens"]
-                    .as_u64()
-                    .unwrap_or(5000)
-                    .clamp(3000, 8000) as usize,
+                if task == "high_fidelity" {
+                    max
+                } else {
+                    self.profile["max_tokens"]
+                        .as_u64()
+                        .unwrap_or(5000)
+                        .clamp(3000, 8000) as usize
+                },
             )
         };
         let repaired = self
-            .text(self.body(&sys, &usr, task, json!(0), tokens), timeout)
+            .text(self.body(&sys, &usr, task, json!(0), tokens), timeout, task)
             .await?;
         parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))
     }
@@ -529,6 +556,6 @@ mod tests {
             tasks: V::Null,
             token,
         };
-        assert!(p.text(V::Null, 60).await.is_err())
+        assert!(p.text(V::Null, 60, "high_fidelity").await.is_err())
     }
 }

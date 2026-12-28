@@ -3,6 +3,7 @@ use futures_util::stream::FuturesUnordered;
 use ranges::{first, overlaps};
 use translation::{cjk, time};
 mod anchors;
+mod assignment;
 mod continuity;
 mod sentences;
 use sentences::{pairs, Cue};
@@ -85,6 +86,19 @@ fn repair_field(s: &str, lang: &str) -> bool {
         has
     }
 }
+static BLOCK_ID: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"block-\d+").unwrap());
+
+fn index_matches(node: &V, id: &str, range: &V) -> bool {
+    let key = string(&node["id"]);
+    if BLOCK_ID.is_match(key) {
+        BLOCK_ID.find_iter(key).any(|m| m.as_str() == id)
+    } else {
+        ["start", "end"]
+            .iter()
+            .all(|k| (num(&node[*k]) - num(&range[*k])).abs() < 1.)
+    }
+}
 pub(super) fn from_ranges(ranges: &[V], old: &V) -> Vec<V> {
     let from_outline = ranges.is_empty();
     let source = if from_outline {
@@ -107,17 +121,24 @@ pub(super) fn from_ranges(ranges: &[V], old: &V) -> Vec<V> {
             b["high_fidelity_text"] = r["summary"].clone();
             let mut points = vec![];
             for node in rows(&old["outline"]) {
-                if string(&node["id"]).contains(&id)
-                    || ["start", "end"]
-                        .iter()
-                        .all(|k| (num(&node[*k]) - num(&r[*k])).abs() < 1.)
-                {
+                if index_matches(node, &id, r) {
                     points = rows(&node["children"])
                         .iter()
+                        .filter(|child| {
+                            if child["start"].is_number() && child["end"].is_number() {
+                                overlaps(child, r)
+                            } else {
+                                !BLOCK_ID.is_match(string(&child["id"]))
+                                    || index_matches(child, &id, r)
+                            }
+                        })
                         .map(|x| string(&x["title"]))
                         .filter(|s| !s.trim().is_empty())
                         .collect();
-                    if points.is_empty() && !string(&node["summary"]).trim().is_empty() {
+                    if points.is_empty()
+                        && BLOCK_ID.find_iter(string(&node["id"])).count() <= 1
+                        && !string(&node["summary"]).trim().is_empty()
+                    {
                         points.push(string(&node["summary"]))
                     }
                     break;
@@ -192,14 +213,12 @@ fn normalize_outline(n: &V) -> V {
     node
 }
 fn calibrate(n: &V, blocks: &[V]) -> V {
-    static ID: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"block-\d+").unwrap());
     let children: Vec<_> = list(&n["children"])
         .iter()
         .filter(|x| x.is_object())
         .map(|x| calibrate(x, blocks))
         .collect();
-    let mut references: Vec<_> = ID
+    let mut references: Vec<_> = BLOCK_ID
         .find_iter(string(&n["id"]))
         .filter_map(|m| blocks.iter().find(|b| b["id"] == m.as_str()))
         .collect();
@@ -463,33 +482,12 @@ impl Run<'_> {
                 &self.item["study"]
             },
         );
-        let key = |x: &V| format!("{:.2}", num(&x["start"]));
-        let lookup: HashMap<_, _> = translated.iter().map(|x| (key(x), x)).collect();
+        let groups = assignment::partition(self.lines(), ranges, translated, mode)?;
         let mut pending = vec![];
-        for (i, r) in ranges.iter().enumerate() {
-            let mut source = self
-                .lines()
-                .iter()
-                .filter(|x| overlaps(x, r))
-                .collect::<Vec<_>>();
-            if source.is_empty() {
-                source.extend(
-                    self.lines()
-                        .iter()
-                        .find(|x| (num(&r["start"])..=num(&r["end"])).contains(&num(&x["start"]))),
-                );
-            }
-            if source.is_empty() {
+        for (i, original) in groups.into_iter().enumerate() {
+            if original.is_empty() {
                 continue;
             }
-            let original: Vec<_> = source
-                .into_iter()
-                .map(|line| Cue {
-                    line,
-                    source: string(&line["text"]),
-                    translation: string(&lookup.get(&key(line)).copied().unwrap_or(line)["text"]),
-                })
-                .collect();
             pending.push(Task {
                 i,
                 prose: original.clone(),
@@ -601,6 +599,21 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn regenerated_index_rejects_lookalike_block_ids_and_unrelated_children() {
+        let ranges = [json!({"start":0.0,"end":60.0,"title":"a","summary":"Summary"})];
+        let saved = json!({"outline":[
+            {"id":"block-10-a","start":540,"end":600,"summary":"Wrong block"},
+            {"id":"block-1_block-2","start":0,"end":120,"children":[
+                {"id":"block-1-a","start":2,"end":16,"title":"Inside"},
+                {"id":"block-2-a","start":64,"end":110,"title":"Outside"}
+            ]}
+        ]});
+        assert_eq!(
+            from_ranges(&ranges, &saved)[0]["key_points"],
+            json!(["Inside"])
+        );
+    }
     #[test]
     fn subtopics_from_one_block_can_seek_to_different_source_lines() {
         let block = json!({"id":"block-3","start":120.0,"end":180.0});

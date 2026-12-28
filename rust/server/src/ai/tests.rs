@@ -262,6 +262,159 @@ async fn full_generation_and_section_reuse() {
 }
 
 #[tokio::test]
+async fn recap_preserves_each_cue_once_across_overlaps_gaps_and_instantaneous_rows() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let count = seen.clone();
+    let handler = move |Json(v): Json<V>| {
+        let count = count.clone();
+        async move {
+            let req = string(&v["messages"][1]["content"]);
+            let primary = req
+                .split_once("\nTranscript lines:\n")
+                .unwrap()
+                .1
+                .split_once("\n\nLearning block structure:\n")
+                .unwrap()
+                .0;
+            count.lock().unwrap().push(primary.to_owned());
+            reply_json(json!({"high_fidelity_text":"ok"}))
+        }
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir);
+    let mut r = task(&s, &base);
+    let lines = json!([
+        {"start":0.0,"end":39.0,"text":"Opening."},
+        {"start":40.1,"end":40.9,"text":"Gap."},
+        {"start":41.0,"end":41.0,"text":"Instant."},
+        {"start":49.001,"end":55.0,"text":"Overlap."},
+        {"start":49.002,"end":50.0,"text":"Simultaneous."},
+        {"start":79.0,"end":82.0,"text":"Bridge."},
+        {"start":85.0,"end":120.0,"text":"Conclusion."},
+        {"start":120.0,"end":120.0,"text":"End."}
+    ]);
+    Arc::make_mut(&mut r.item)["transcript"] = lines.clone();
+    let ranges = [
+        json!({"start":0.,"end":40.}),
+        json!({"start":41.,"end":80.}),
+        json!({"start":80.,"end":120.}),
+    ];
+    let provider = r.provider(&["learning"]).unwrap();
+    let blocks = r
+        .blocks(&provider, "context", r.lines(), &ranges, "high", false)
+        .await
+        .unwrap();
+    assert_eq!(blocks.len(), 3);
+    let mut pieces = seen.lock().unwrap().clone();
+    pieces.sort();
+    let joined = pieces.join("\n");
+    let expected: Vec<_> = r.lines().iter().map(|l| string(&l["text"])).collect();
+    let delivered: Vec<_> = joined
+        .lines()
+        .filter_map(|l| l.split_once("] source: ").map(|x| x.1))
+        .collect();
+    assert_eq!(delivered, expected);
+    assert!(joined.contains("source: Overlap.\ntranslation: Overlap."));
+    let stale = [
+        json!({"start":0.,"end":40.}),
+        json!({"start":40.,"end":120.}),
+        json!({"start":190.,"end":200.}),
+    ];
+    assert!(r
+        .blocks(&provider, "context", r.lines(), &stale, "high", false)
+        .await
+        .is_err());
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    h.abort();
+}
+
+#[tokio::test]
+async fn failed_guide_must_not_erase_previous_learning_advice() {
+    let handler = |Json(v): Json<V>| async move {
+        let system = string(&v["messages"][0]["content"]);
+        if system.starts_with("Output") {
+            return reply_json(json!({"one_line":"Intro","beginner_focus":["Basic"]}));
+        }
+        if system.starts_with("Segment") {
+            return reply_json(json!({"blocks":[{"start":0.0,"end":60.0}]}));
+        }
+        reply_json(
+            json!({"summary":"Summary","title":"Intro","detailed_notes":"Notes","high_fidelity_text":"Recap","outline":[]}),
+        )
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir);
+    let mut r = task(&s, &base);
+    r.req["output_language"] = json!("en");
+    let mut old = empty_study("Earlier");
+    old["experienced_guidance"] = json!(["Check the intermediate draft."]);
+    old["high_fidelity_text"] = json!("Earlier recap");
+    old["detailed_notes"] = json!("Earlier notes");
+    old["context_summary"] = json!("Earlier context");
+    let old = r.stamp(old, true);
+    Arc::make_mut(&mut r.item)["study"] = old.clone();
+    for section in ["guide", "all"] {
+        r.req["section"] = json!(section);
+        let result = r.study().await;
+        assert!(
+            result.is_err(),
+            "A partial guide cannot replace stored advice in {section}"
+        );
+        assert_eq!(r.item["study"], old);
+    }
+    h.abort();
+}
+
+#[tokio::test]
+async fn a_truncated_recap_cannot_be_saved_as_a_successful_shorter_story() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let handler = move |Json(v): Json<V>| {
+        let count = count.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            let sys = string(&v["messages"][0]["content"]);
+            if sys == "long" {
+                return Json(
+                    json!({"choices":[{"message":{"content":"{".to_string()+&"x".repeat(24001)}}]}),
+                );
+            }
+            if sys == "cut" {
+                return Json(
+                    json!({"choices":[{"message":{"content":"{\"high_fidelity_text\":\"truncated\"}"},"finish_reason":"length"}]}),
+                );
+            }
+            reply_json(json!({"high_fidelity_text":"incorrectly shortened"}))
+        }
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir);
+    let r = task(&s, &base);
+    let provider = r.provider(&["learning"]).unwrap();
+    for system in ["long", "cut"] {
+        assert!(
+            provider
+                .chat(
+                    system.into(),
+                    "source".into(),
+                    "high_fidelity",
+                    json!(0),
+                    8000,
+                    30
+                )
+                .await
+                .is_err(),
+            "{system}"
+        );
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    h.abort();
+}
+
+#[tokio::test]
 async fn recap_can_follow_a_contrast_across_blocks_without_reassigning_the_example() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let capture = requests.clone();

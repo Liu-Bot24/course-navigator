@@ -25,6 +25,21 @@ fn apply_guide(s: &mut V, g: &V) {
         )
     }
 }
+// The final save is atomic. Refuse an incomplete replacement before publishing
+// a draft; a placeholder is not a successful replacement for existing advice.
+fn protect_guide(old: &V, guide: &V) -> Result<()> {
+    let present = |v: &V| list(v).iter().any(|item| !string(item).trim().is_empty());
+    let had_content = |key: &str| present(&old[key]);
+    let lost = GUIDE
+        .iter()
+        .any(|key| had_content(key) && !present(&guide[*key]));
+    let empty = string(&guide["one_line"]).trim().is_empty()
+        && !GUIDE.iter().any(|key| present(&guide[*key]));
+    if lost || empty {
+        return Err(bad("导览返回不完整，未替换原有学习材料。"));
+    }
+    Ok(())
+}
 pub(super) fn merge(old: &V, mut s: V) -> V {
     if old.is_object() {
         for k in GUIDE.into_iter().chain([
@@ -171,8 +186,9 @@ impl Run<'_> {
                 "guide" => {
                     self.progress(35, "guide", "正在重新生成导览")?;
                     let guide = self.guide(&global, &prompt).await?;
+                    protect_guide(old, &guide)?;
                     apply_guide(&mut s, &guide);
-                    if !ranges.is_empty() && string(&guide["one_line"]).trim().is_empty() {
+                    if !ranges.is_empty() && string(&s["one_line"]).trim().is_empty() {
                         s["one_line"] = json!(self.line(&prompt, Some(ranges.len())))
                     }
                 }
@@ -233,11 +249,18 @@ impl Run<'_> {
             self.translated_title(&translation, &summary).await?
         };
         self.progress(12, "guide", "正在生成学习导览")?;
-        let g = self.guide(&global, &prompt).await.unwrap_or_default();
+        let g = self.guide(&global, &prompt).await?;
+        protect_guide(old, &g)?;
         let mut s = empty_study(&self.line(&summary, None));
         s["translated_title"] = title;
         s["context_summary"] = json!(summary);
         apply_guide(&mut s, &g);
+        let keep_intro = string(&g["one_line"]).trim().is_empty()
+            && usable(old, self.output(), &self.fingerprint)
+            && !string(&old["one_line"]).trim().is_empty();
+        if keep_intro {
+            s["one_line"] = old["one_line"].clone();
+        }
         let mut draft = merge(old, s.clone());
         self.publish(&draft)?;
         let translated = if self.same() {
@@ -258,7 +281,7 @@ impl Run<'_> {
         s["translated_transcript"] = json!(translated);
         s["time_map"] = json!(ranges);
         s["outline"] = outline(&from_ranges(&ranges, &V::Null));
-        if string(&g["one_line"]).trim().is_empty() {
+        if !keep_intro && string(&g["one_line"]).trim().is_empty() {
             s["one_line"] = json!(self.line(&summary, Some(ranges.len())))
         }
         draft = merge(&draft, s.clone());
