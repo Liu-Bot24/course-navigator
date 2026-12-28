@@ -92,7 +92,8 @@ fn align(node: &mut V, raw: &V, source: &[V], top: bool) -> f64 {
     };
     let mut latest = start;
     if let Some(children) = node["children"].as_array_mut() {
-        let mut previous = None;
+        let mut group_start = 0;
+        let mut group_latest = f64::NEG_INFINITY;
         for (i, entry) in list(&raw["children"])
             .iter()
             .filter(|x| x.is_object())
@@ -107,10 +108,19 @@ fn align(node: &mut V, raw: &V, source: &[V], top: bool) -> f64 {
                 start = start.min(current);
             }
             latest = latest.max(last);
-            if previous.is_some_and(|p| p < current) {
-                trim_end(&mut children[i - 1], current);
+            // Several details can share a single caption. Close the entire
+            // group together so its first button cannot stay active too long.
+            if i > 0 && num(&children[group_start]["start"]) != current {
+                if group_latest < current {
+                    for previous in &mut children[group_start..i] {
+                        trim_end(previous, current);
+                    }
+                }
+                group_start = i;
+                group_latest = last;
+            } else {
+                group_latest = group_latest.max(last);
             }
-            previous = Some(last);
         }
     }
     if start > original {
@@ -181,6 +191,25 @@ mod tests {
         assert_eq!(fixed["children"][0]["children"][0]["end"], 21.75);
         assert_eq!(fixed["children"][1]["start"], 21.75);
         assert_eq!(timed(&raw, &node, &blocks, &[]), calibrate(&node, &blocks));
+    }
+
+    #[test]
+    fn two_topics_beginning_in_one_caption_end_when_the_next_topic_begins() {
+        let blocks = [json!({"id":"block-1","start":0,"end":60})];
+        let source = [
+            json!({"start":12,"text":"one thing and another"}),
+            json!({"start":31.25,"text":"later example"}),
+        ];
+        let raw = json!({"id":"block-1","children":[
+            {"id":"block-1-a","cue":1,"quote":"one thing"},
+            {"id":"block-1-b","cue":1,"quote":"another"},
+            {"id":"block-1-c","cue":2,"quote":"later example"}
+        ]});
+        let fixed = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        for n in &fixed["children"].as_array().unwrap()[..2] {
+            assert_eq!(n["start"], 12.0);
+            assert_eq!(n["end"], 31.25);
+        }
     }
 
     #[test]
