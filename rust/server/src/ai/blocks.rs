@@ -181,6 +181,23 @@ fn calibrate(n: &V, blocks: &[V]) -> V {
         .find_iter(string(&n["id"]))
         .filter_map(|m| blocks.iter().find(|b| b["id"] == m.as_str()))
         .collect();
+    // Some providers prefix each child's id with all of its parent's block ids.
+    // Preserve a unique, whole-block interval when BOTH supplied times identify
+    // it (the model sees second-resolution clocks). Keep merged intervals and
+    // ambiguous or unsupported times on the ordinary union path.
+    if references.len() > 1 {
+        let mut matching = references.iter().copied().filter(|b| {
+            ["start", "end"]
+                .iter()
+                .all(|k| n[*k].as_f64().is_some_and(|t| (t - num(&b[*k])).abs() < 1.))
+                && children.iter().all(|c| {
+                    num(&c["start"]) >= num(&b["start"]) && num(&c["end"]) <= num(&b["end"])
+                })
+        });
+        if let (Some(exact), None) = (matching.next(), matching.next()) {
+            references = vec![exact];
+        }
+    }
     if references.is_empty() {
         references.extend(&children)
     }
@@ -514,6 +531,38 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inherited_ids_do_not_send_a_later_child_to_the_previous_block() {
+        let blocks = [
+            json!({"id":"block-2","start":41.919,"end":105.919}),
+            json!({"id":"block-3","start":106.879,"end":210.88}),
+        ];
+        let mut group = json!({
+            "id":"block-2_block-3", "start":41, "end":210, "children":[
+                {"id":"block-2_block-3_1","start":41,"end":105},
+                {"id":"block-2_block-3_2","start":106,"end":210,
+                 "children":[{"id":"block-2_block-3_2_1","start":106,"end":210}]}
+            ]
+        });
+        let fixed = calibrate(&group, &blocks);
+        assert_eq!(fixed["start"], blocks[0]["start"]);
+        assert_eq!(fixed["end"], blocks[1]["end"]);
+        assert_eq!(fixed["children"][0]["end"], blocks[0]["end"]);
+        assert_eq!(fixed["children"][1]["start"], blocks[1]["start"]);
+        assert_eq!(
+            fixed["children"][1]["children"][0]["start"],
+            blocks[1]["start"]
+        );
+        // A matching start without its end must not narrow an interval.
+        group["children"][1]["end"] = json!(162);
+        assert_eq!(
+            calibrate(&group, &blocks)["children"][1]["start"],
+            blocks[0]["start"]
+        );
+        // A parent cannot be narrowed past either child.
+        group["end"] = json!(105);
+        assert_eq!(calibrate(&group, &blocks)["end"], blocks[1]["end"]);
+    }
     #[test]
     fn outline_and_languages() {
         let b = json!({"id":"block-1","title":"x","summary":"s","start":0.0,"end":10.0});
