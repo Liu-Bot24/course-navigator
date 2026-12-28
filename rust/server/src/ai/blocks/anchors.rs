@@ -83,17 +83,22 @@ fn trim_end(node: &mut V, end: f64) {
 
 // Return the latest start in this subtree. A new sibling can close the previous
 // interval only when no existing descendant would lie beyond that interval.
-fn align(node: &mut V, raw: &V, source: &[V], top: bool) -> f64 {
+fn align(node: &mut V, raw: &V, source: &[V], inherited: Option<f64>) -> f64 {
     let original = num(&node["start"]);
-    let mut start = if top {
-        original
-    } else {
-        position(source, raw, node).unwrap_or(original)
+    // Missing evidence is not evidence for a return to the block opening.
+    // Share the parent's or preceding sibling's position when it falls in
+    // this interval. A verified earlier utterance still takes precedence.
+    let mut start = match inherited {
+        None => original,
+        Some(at) => position(source, raw, node)
+            .or_else(|| (at >= original && at < num(&node["end"])).then_some(at))
+            .unwrap_or(original),
     };
     let mut latest = start;
     if let Some(children) = node["children"].as_array_mut() {
         let mut group_start = 0;
         let mut group_latest = f64::NEG_INFINITY;
+        let mut fallback = start;
         for (i, entry) in list(&raw["children"])
             .iter()
             .filter(|x| x.is_object())
@@ -102,8 +107,9 @@ fn align(node: &mut V, raw: &V, source: &[V], top: bool) -> f64 {
             let Some(child) = children.get_mut(i) else {
                 break;
             };
-            let last = align(child, entry, source, false);
+            let last = align(child, entry, source, Some(fallback));
             let current = num(&child["start"]);
+            fallback = current;
             if current >= original {
                 start = start.min(current);
             }
@@ -132,7 +138,7 @@ fn align(node: &mut V, raw: &V, source: &[V], top: bool) -> f64 {
 pub(super) fn timed(raw: &V, validated: &V, blocks: &[V], source: &[V]) -> V {
     let mut adjusted = calibrate(validated, blocks);
     if !source.is_empty() {
-        align(&mut adjusted, raw, source, true);
+        align(&mut adjusted, raw, source, None);
     }
     adjusted
 }
@@ -169,6 +175,52 @@ mod tests {
             assert_eq!(fixed, calibrate(&node, range));
             assert!(fixed["children"][0].get("quote").is_none());
         }
+    }
+
+    #[test]
+    fn missing_nested_evidence_cannot_rewind_a_verified_parent_or_sibling() {
+        let blocks = [json!({"id":"block-1","start":1.9,"end":61})];
+        let source = [
+            json!({"start":20.0,"text":"Previous point"}),
+            json!({"start":33.7,"text":"Hard questions"}),
+            json!({"start":48.8,"text":"Next example"}),
+        ];
+        let raw = json!({"id":"block-1","children":[
+            {"id":"block-1-prior","cue":1,"quote":"Previous point"},
+            {"id":"block-1-main","cue":2,"quote":"Hard questions","children":[
+                {"id":"block-1-detail","cue":1,"quote":"absent evidence"}
+            ]},
+            {"id":"block-1-no-evidence"},
+            {"id":"block-1-next","cue":3,"quote":"Next example"}
+        ]});
+        let fixed = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        let items = &fixed["children"];
+        assert_eq!(fixed["start"], 1.9);
+        assert_eq!(items[1]["start"], 33.7);
+        assert_eq!(items[1]["children"][0]["start"], 33.7);
+        assert_eq!(items[2]["start"], 33.7);
+        assert_eq!(items[0]["end"], 33.7);
+        assert_eq!(items[1]["end"], 48.8);
+        assert_eq!(items[1]["children"][0]["end"], 48.8);
+        assert_eq!(items[2]["end"], 48.8);
+        assert_eq!(items[3]["start"], 48.8);
+    }
+
+    #[test]
+    fn a_verified_earlier_detail_still_takes_precedence_over_a_later_parent() {
+        let blocks = [json!({"id":"block-1","start":0.0,"end":60})];
+        let source = [
+            json!({"start":8.5,"text":"First detail"}),
+            json!({"start":20.0,"text":"Later wording"}),
+        ];
+        let raw = json!({"id":"block-1","children":[
+            {"id":"block-1-main","cue":2,"quote":"Later wording","children":[
+                {"id":"block-1-first","cue":1,"quote":"First detail"}
+            ]}
+        ]});
+        let fixed = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        assert_eq!(fixed["children"][0]["start"], 8.5);
+        assert_eq!(fixed["children"][0]["children"][0]["start"], 8.5);
     }
 
     #[test]
