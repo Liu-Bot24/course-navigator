@@ -86,11 +86,6 @@ impl Context {
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
-    pub(crate) fn section_complete(&self) {
-        let mut state = self.jobs.inner.lock().unwrap();
-        let job = state.jobs.get_mut(&self.id).unwrap();
-        job.progress.message = "学习材料局部已更新".into();
-    }
     pub(crate) fn publish_result(&self, v: serde_json::Value) -> Result<()> {
         let mut state = self.jobs.inner.lock().unwrap();
         if self.token.is_cancelled() {
@@ -119,14 +114,22 @@ impl Context {
     }
     // Caller already holds the library lock. Serialize publication with cancel.
     pub(crate) fn publish<T>(&self, write: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.publish_with_status(write, None)
+    }
+    pub(crate) fn publish_with_status<T>(
+        &self,
+        write: impl FnOnce() -> Result<T>,
+        status: Option<(&str, &str)>,
+    ) -> Result<T> {
         let mut state = self.jobs.inner.lock().unwrap();
         if self.token.is_cancelled() {
             return Err(navigator_core::bad("Operation was cancelled"));
         }
         let result = write()?;
         let job = state.jobs.get_mut(&self.id).unwrap();
-        job.progress.stage("succeeded", job.kind.done());
-        job.progress.phase = "complete".into();
+        let (phase, message) = status.unwrap_or(("complete", job.kind.done()));
+        job.progress.stage("succeeded", message);
+        job.progress.phase = phase.into();
         job.progress.progress = 100;
         Ok(result)
     }

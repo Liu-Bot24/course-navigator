@@ -312,6 +312,7 @@
     "input_fingerprint": {"type": "string", "nullable": true, "default": null},
     "generation_version": {"type": "integer", "nullable": true, "default": null},
     "learning_complete": {"type": "boolean", "default": false},
+    "outline_pending": {"type": "boolean", "default": false, "omit_default": true},
     "translation_complete": {"type": "boolean", "default": false},
     "one_line": {"type": "string"},
     "translated_title": {"type": "string", "nullable": true, "default": null},

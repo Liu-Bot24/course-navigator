@@ -1,0 +1,4 @@
+Return one JSON object with a single string field "{}". Preserve its complete value.
+
+Malformed payload:
+{}

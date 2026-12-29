@@ -4,7 +4,7 @@ use std::{io::Read, time::Duration};
 use tokio::time::sleep;
 
 fn client(timeout: u64, environment: &Environment) -> Result<Client> {
-    let read = Duration::from_secs(timeout.min(120));
+    let read = Duration::from_secs(timeout);
     crate::network::client(environment)?
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("python-httpx/0.28.1")
@@ -236,6 +236,120 @@ fn trim_middle(s: &str, n: usize) -> String {
         )
     }
 }
+fn truncated(v: &V) -> bool {
+    [&v["choices"][0], v, &v["incomplete_details"]]
+        .iter()
+        .any(|obj| {
+            [
+                "finish_reason",
+                "finishReason",
+                "stop_reason",
+                "stopReason",
+                "reason",
+                "status",
+            ]
+            .iter()
+            .any(|key| {
+                matches!(
+                    string(&obj[*key]).trim().to_ascii_lowercase().as_str(),
+                    "length"
+                        | "max_tokens"
+                        | "max_output_tokens"
+                        | "max_completion_tokens"
+                        | "model_context_window_exceeded"
+                        | "incomplete"
+                        | "truncated"
+                )
+            })
+        })
+}
+fn envelope(text: &str) -> Option<&str> {
+    let raw = text.trim();
+    let body = if raw.starts_with('{') && raw.ends_with('}') {
+        raw
+    } else {
+        // Match the parser's support for introductory or trailing prose
+        // around a fenced reply. Never accept an unclosed fence.
+        let (_, inner) = raw.split_once("```")?;
+        let inner = inner.strip_prefix("json").unwrap_or(inner).trim_start();
+        let (end, _) = inner
+            .match_indices("```")
+            .find(|(i, _)| closing(&inner[*i..]) && inner[..*i].trim_end().ends_with('}'))?;
+        inner[..end].trim_end()
+    };
+    Some(
+        body.strip_prefix('{')?
+            .strip_suffix('}')?
+            .trim()
+            .trim_end_matches(',')
+            .trim_end(),
+    )
+}
+// A format repair may escape an inner quote or a literal newline. Keep an
+// independent copy of the original string to catch rewrites and omissions,
+// including providers that returned no finish reason.
+fn story_original(text: &str, field: &str) -> Option<String> {
+    let (name, value) = envelope(text)?.split_once(':')?;
+    if name.trim().trim_matches('"') != field {
+        return None;
+    }
+    let raw = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let mut buf = String::from("\"");
+    // An inner object's last quote and brace can look like the missing
+    // closing delimiters of the outer response. Reject ambiguous cutoffs.
+    let mut braces = 0usize;
+    let mut literal_path = false;
+    let mut chars = raw.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '”' | '，' | '。') {
+            literal_path = false;
+        }
+        if c == '{' {
+            braces += 1;
+        }
+        if c == '}' {
+            braces = braces.saturating_sub(1);
+        }
+        match c {
+            '\\' => {
+                let (_, next) = *chars.peek()?;
+                // A raw Windows path can contain \n and \t. Decode real
+                // JSON escapes elsewhere and keep unknown escapes verbatim.
+                if i >= 2
+                    && raw.as_bytes()[i - 1] == b':'
+                    && raw.as_bytes()[i - 2].is_ascii_alphabetic()
+                {
+                    literal_path = next != '\\';
+                }
+                let unicode = next == 'u'
+                    && raw
+                        .as_bytes()
+                        .get(i + 2..i + 6)
+                        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit));
+                if !literal_path && (unicode || "\"\\/bfnrt".contains(next)) {
+                    buf.push('\\');
+                    buf.push(next);
+                    chars.next();
+                } else {
+                    buf.push_str("\\\\");
+                }
+            }
+            '"' => buf.push_str("\\\""),
+            '\r' => buf.push_str("\\r"),
+            '\n' => buf.push_str("\\n"),
+            '\t' => buf.push_str("\\t"),
+            _ => buf.push(c),
+        }
+    }
+    if braces != 0 {
+        return None;
+    }
+    buf.push('"');
+    serde_json::from_str(&buf).ok()
+}
+fn story_content(s: &str) -> String {
+    s.trim().replace("\r\n", "\n").replace(['“', '”'], "\"")
+}
 pub fn bounded_env(environment: &Environment, name: &str, default: usize, max: usize) -> usize {
     environment
         .var(name)
@@ -272,6 +386,13 @@ impl Provider {
     pub fn window(&self) -> usize {
         self.profile["context_window"].as_u64().unwrap_or_default() as usize
     }
+    pub(super) fn output_limit(&self, task: &str, default: usize) -> u64 {
+        let cap = self.profile["max_tokens"].as_u64().unwrap_or(u64::MAX);
+        self.tasks[task]["max_tokens"]
+            .as_u64()
+            .unwrap_or(default as u64)
+            .min(cap)
+    }
     fn body(&self, system: &str, user: &str, task: &str, temp: V, max: usize) -> V {
         let p = &self.profile;
         let t = &self.tasks[task];
@@ -280,8 +401,7 @@ impl Provider {
         } else {
             temp
         };
-        let cap = p["max_tokens"].as_u64().unwrap_or(u64::MAX);
-        let tokens = t["max_tokens"].as_u64().unwrap_or(max as u64).min(cap);
+        let tokens = self.output_limit(task, max);
         let msg = json!({"role":"user","content":user});
         if p["provider_type"] == "anthropic" {
             json!({"model":p["model"],"system":system,"messages":[msg],"temperature":temperature,"max_tokens":tokens})
@@ -289,7 +409,7 @@ impl Provider {
             json!({"model":p["model"],"messages":[{"role":"system","content":system},msg],"temperature":temperature,"max_tokens":tokens,"response_format":{"type":"json_object"}})
         }
     }
-    async fn text(&self, body: V, timeout: u64) -> Result<String> {
+    async fn text(&self, body: V, timeout: u64, task: &str) -> Result<String> {
         let (kind, base) = navigator_core::settings::identity(&self.profile);
         let anthropic = kind == "anthropic";
         let url = format!(
@@ -319,6 +439,15 @@ impl Provider {
             match result {
                 Ok(v) => {
                     check(&self.token)?;
+                    if matches!(
+                        task,
+                        "high_fidelity" | "interpretation" | "outline" | "guide"
+                    ) && truncated(&v)
+                    {
+                        return Err(bad(
+                            "模型截断了学习材料，未采用残缺内容。请提高对应任务的输出上限。",
+                        ));
+                    }
                     if anthropic {
                         return Ok(rows(&v["content"])
                             .iter()
@@ -350,14 +479,42 @@ impl Provider {
         timeout: u64,
     ) -> Result<V> {
         let text = self
-            .text(self.body(&system, &user, task, temp, max), timeout)
+            .text(self.body(&system, &user, task, temp, max), timeout, task)
             .await?;
         let (msg, line, col) = match parse(&text) {
             Ok(v) => return Ok(v),
             Err(e) => e,
         };
-        let payload = trim_middle(&text, 24000);
-        let (sys, usr, tokens) = if task.starts_with("asr") {
+        // A missing middle cannot be reconstructed by JSON repair. Never
+        // silently save a shortened account in place of a full recap.
+        const REPAIR_RESPONSE: usize = 24000;
+        const REPAIR_REQUEST: usize = 12000;
+        let story = match task {
+            "high_fidelity" => Some("high_fidelity_text"),
+            "interpretation" if system.contains("\"detailed_notes\"") => Some("detailed_notes"),
+            _ => None,
+        };
+        if matches!(
+            task,
+            "high_fidelity" | "interpretation" | "outline" | "guide"
+        ) && (text.chars().count() > REPAIR_RESPONSE || envelope(&text).is_none())
+        {
+            return Err(bad(
+                "模型回复不完整或过长，无法完整修复 JSON。未采用残缺内容。",
+            ));
+        }
+        let payload = trim_middle(&text, REPAIR_RESPONSE);
+        let mut original_story = None;
+        let (sys, usr, tokens) = if let Some(key) = story {
+            let original = story_original(&text, key)
+                .ok_or_else(|| bad("无法确认正文完整，未采用格式错误的学习材料。"))?;
+            original_story = Some((key, original));
+            (
+                prompt!("prose_repair_system"),
+                prompt!("prose_repair_user", key, payload),
+                max,
+            )
+        } else if task.starts_with("asr") {
             let all = format!("{system}\n{user}");
             let key = if all.contains("\"background\"") {
                 "background"
@@ -372,7 +529,8 @@ impl Provider {
                 5000,
             )
         } else {
-            let original = trim_middle(&format!("SYSTEM:\n{system}\n\nUSER:\n{user}"), 12000);
+            let request = format!("SYSTEM:\n{system}\n\nUSER:\n{user}");
+            let original = trim_middle(&request, REPAIR_REQUEST);
             (
                 prompt!("repair_system"),
                 prompt!("repair_user", msg, line, col, original, payload),
@@ -382,10 +540,26 @@ impl Provider {
                     .clamp(3000, 8000) as usize,
             )
         };
-        let repaired = self
-            .text(self.body(&sys, &usr, task, json!(0), tokens), timeout)
-            .await?;
-        parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))
+        let mut request = self.body(&sys, &usr, task, json!(0), tokens);
+        if matches!(
+            task,
+            "high_fidelity" | "interpretation" | "outline" | "guide"
+        ) {
+            // An override for creative generation must not change the
+            // deterministic repair request. Keep the original output cap.
+            request["temperature"] = json!(0);
+        }
+        let repaired = self.text(request, timeout, task).await?;
+        let fixed = parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))?;
+        if let Some((field, original)) = original_story {
+            if fixed[field]
+                .as_str()
+                .is_none_or(|s| story_content(s) != story_content(&original))
+            {
+                return Err(bad("修复 JSON 时正文发生变化，未采用修复结果。"));
+            }
+        }
+        Ok(fixed)
     }
 }
 
@@ -405,6 +579,40 @@ pub(super) async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_story_with_a_path_keeps_literals() {
+        for path in [
+            r"C:\work\photo",
+            r"C:\new\test",
+            r"\d+\s+",
+            r"C:\users\sample",
+        ] {
+            let text = format!(r#"{{"high_fidelity_text":"路径"{path}"是示例。"}}"#);
+            assert_eq!(
+                story_original(&text, "high_fidelity_text"),
+                Some(format!("路径\"{path}\"是示例。"))
+            );
+        }
+    }
+    #[test]
+    fn malformed_story_inside_a_complete_fence_keeps_the_body() {
+        let raw = "说明\n```json\n{high_fidelity_text:\"举了\"例子\"。\"}\n```\n以上。";
+        assert_eq!(
+            story_original(raw, "high_fidelity_text").as_deref(),
+            Some("举了\"例子\"。")
+        );
+        assert!(story_original(raw.split("}\n").next().unwrap(), "high_fidelity_text").is_none());
+    }
+    #[test]
+    fn inner_object_end_cannot_finish_a_truncated_story() {
+        let broken = r#"{"high_fidelity_text":"展示 {"key":"value"}"#;
+        assert!(story_original(broken, "high_fidelity_text").is_none());
+        let whole = r#"{"high_fidelity_text":"展示 {"key":"value"}"}"#;
+        assert_eq!(
+            story_original(whole, "high_fidelity_text").as_deref(),
+            Some(r#"展示 {"key":"value"}"#)
+        );
+    }
     #[test]
     fn fences() {
         for s in [
@@ -494,6 +702,6 @@ mod tests {
             tasks: V::Null,
             token,
         };
-        assert!(p.text(V::Null, 60).await.is_err())
+        assert!(p.text(V::Null, 60, "high_fidelity").await.is_err())
     }
 }

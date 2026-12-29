@@ -74,7 +74,11 @@ impl Check<'_> {
                 self.fail("missing", "Field required", v, V::Null)
             };
             self.loc.pop();
-            out.insert(key.clone(), value);
+            // An optional state marker must not change every pre-existing
+            // record on load or after a successful retry.
+            if rule["omit_default"] != true || value != rule["default"] {
+                out.insert(key.clone(), value);
+            }
         }
         V::Object(out)
     }

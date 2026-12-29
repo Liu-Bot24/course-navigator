@@ -2,6 +2,28 @@ use super::*;
 use futures_util::stream::FuturesUnordered;
 use ranges::{first, overlaps};
 use translation::{cjk, time};
+mod anchors;
+mod assignment;
+mod continuity;
+mod sentences;
+use sentences::{pairs, Cue};
+#[cfg(test)]
+pub(super) fn verify_coverage(src: &[V], ranges: &[V]) {
+    for mode in ["all", "high", "detailed"] {
+        let groups = assignment::partition(src, ranges, src, mode).unwrap();
+        assert!(groups.iter().all(|x| !x.is_empty()));
+        let assigned = groups
+            .into_iter()
+            .flatten()
+            .map(|x| x.source)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            assigned,
+            src.iter().map(|x| string(&x["text"])).collect::<Vec<_>>(),
+            "{mode}"
+        );
+    }
+}
 fn span(x: &V) -> String {
     format!("{}-{}", time(num(&x["start"])), time(num(&x["end"])))
 }
@@ -58,12 +80,40 @@ fn structure(v: &V) -> String {
         false,
     )
 }
+// Questions inferred by the indexing pass are not classroom events. Preserve
+// the index for other uses. The narration still receives every spoken question
+// in the source and translation, including any the teacher left open.
+fn narration_user(prose: &str, index: &str) -> String {
+    // Both initial generation and "regenerate recap" may have no open_questions.
+    // The rules for retelling real exchanges apply on both paths.
+    let passage = format!("{}\n{}", prompt!("narration_questions").trim_end(), prose);
+    if let Ok(mut value) = serde_json::from_str::<V>(index) {
+        if !list(&value["open_questions"]).is_empty() {
+            value["open_questions"] = json!([]);
+            return prompt!("fidelity_user", passage, dumps(&value, false));
+        }
+    }
+    prompt!("fidelity_user", passage, index)
+}
 fn repair_field(s: &str, lang: &str) -> bool {
     let has = s.chars().any(cjk);
     if matches!(lang, "zh-CN" | "ja") {
         !has && s.bytes().any(|b| b.is_ascii_alphabetic())
     } else {
         has
+    }
+}
+static BLOCK_ID: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"block-\d+").unwrap());
+
+fn index_matches(node: &V, id: &str, range: &V) -> bool {
+    let key = string(&node["id"]);
+    if BLOCK_ID.is_match(key) {
+        BLOCK_ID.find_iter(key).any(|m| m.as_str() == id)
+    } else {
+        ["start", "end"]
+            .iter()
+            .all(|k| (num(&node[*k]) - num(&range[*k])).abs() < 1.)
     }
 }
 pub(super) fn from_ranges(ranges: &[V], old: &V) -> Vec<V> {
@@ -88,17 +138,24 @@ pub(super) fn from_ranges(ranges: &[V], old: &V) -> Vec<V> {
             b["high_fidelity_text"] = r["summary"].clone();
             let mut points = vec![];
             for node in rows(&old["outline"]) {
-                if string(&node["id"]).contains(&id)
-                    || ["start", "end"]
-                        .iter()
-                        .all(|k| (num(&node[*k]) - num(&r[*k])).abs() < 1.)
-                {
+                if index_matches(node, &id, r) {
                     points = rows(&node["children"])
                         .iter()
+                        .filter(|child| {
+                            if child["start"].is_number() && child["end"].is_number() {
+                                overlaps(child, r)
+                            } else {
+                                !BLOCK_ID.is_match(string(&child["id"]))
+                                    || index_matches(child, &id, r)
+                            }
+                        })
                         .map(|x| string(&x["title"]))
                         .filter(|s| !s.trim().is_empty())
                         .collect();
-                    if points.is_empty() && !string(&node["summary"]).trim().is_empty() {
+                    if points.is_empty()
+                        && BLOCK_ID.find_iter(string(&node["id"])).count() <= 1
+                        && !string(&node["summary"]).trim().is_empty()
+                    {
                         points.push(string(&node["summary"]))
                     }
                     break;
@@ -130,19 +187,42 @@ pub(super) fn notes(blocks: &[V], key: &str) -> String {
         .join("\n\n")
 }
 pub(super) fn outline(blocks: &[V]) -> V {
-    V::Array(blocks.iter().map(|b|{
- let node=|id:&str,t:&str,s:&str,kids:V|json!({"id":id,"start":b["start"],"end":b["end"],"title":t,"summary":s,"children":kids});
- let id=string(&b["id"]);let summary=string(&b["summary"]);let details=string(&b["detailed_notes"]);let details=if details.is_empty(){summary}else{details};
- let mut points=key_points(&b["key_points"]);if points.is_empty(){points.push(summary.into())}
- let children=points.iter().enumerate().map(|(i,x)|{
- let pid=format!("{id}-point-{}",i+1);
- node(&pid,x,x,json!([node(&format!("{pid}-detail-1"),&first(details,12),details,json!([]))]))
- }).collect();
- node(id,string(&b["title"]),summary,V::Array(children))
- }).collect())
+    // Temporary navigation has one real seek time per block. It must never
+    // repeat the interpretation under each point as fabricated detail.
+    V::Array(blocks.iter().map(|b| {
+        let id=string(&b["id"]);
+        let title=string(&b["title"]);
+        let summary=string(&b["summary"]);
+        let mut seen=std::collections::HashSet::from([title.trim().to_string(),summary.trim().to_string()]);
+        let children:Vec<_>=key_points(&b["key_points"]).into_iter()
+            .filter(|p|seen.insert(p.clone()))
+            .enumerate().map(|(i,p)| json!({
+                "id":format!("{id}-point-{}",i+1),"start":b["start"],"end":b["end"],
+                "title":p,"summary":"","children":[]
+            })).collect();
+        json!({"id":id,"start":b["start"],"end":b["end"],"title":title,"summary":summary,"children":children})
+    }).collect())
+}
+fn valid_tree(nodes: &[V], ids: &mut std::collections::HashSet<String>) -> bool {
+    nodes.iter().all(|node| {
+        let id = string(&node["id"]).trim();
+        !id.is_empty()
+            && ids.insert(id.to_owned())
+            && !string(&node["title"]).trim().is_empty()
+            && node.get("children").is_none_or(|children| {
+                children
+                    .as_array()
+                    .is_some_and(|items| valid_tree(items, ids))
+            })
+    })
 }
 fn normalize_outline(n: &V) -> V {
     let mut node = n.clone();
+    // Location evidence is for validation only, never part of the public model.
+    if let Some(fields) = node.as_object_mut() {
+        fields.remove("cue");
+        fields.remove("quote");
+    }
     // Pydantic accepts single underscores inside float strings.
     for key in ["start", "end"] {
         let value = string(&n[key]).trim();
@@ -168,17 +248,41 @@ fn normalize_outline(n: &V) -> V {
     node
 }
 fn calibrate(n: &V, blocks: &[V]) -> V {
-    static ID: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"block-\d+").unwrap());
     let children: Vec<_> = list(&n["children"])
         .iter()
         .filter(|x| x.is_object())
         .map(|x| calibrate(x, blocks))
         .collect();
-    let mut references: Vec<_> = ID
+    let mut references: Vec<_> = BLOCK_ID
         .find_iter(string(&n["id"]))
         .filter_map(|m| blocks.iter().find(|b| b["id"] == m.as_str()))
         .collect();
+    // A merged topic's prefix may be inherited all the way to a leaf.
+    // A subrange can identify a unique owner but cannot invent a seek time.
+    if references.len() > 1 {
+        let mut matching = references.iter().copied().filter(|b| {
+            let whole = ["start", "end"]
+                .iter()
+                .all(|k| n[*k].as_f64().is_some_and(|t| (t - num(&b[*k])).abs() < 1.));
+            let inside = children.is_empty()
+                && n["start"]
+                    .as_f64()
+                    .zip(n["end"].as_f64())
+                    .is_some_and(|(a, z)| {
+                        a < z
+                            && a >= num(&b["start"]).floor()
+                            && z <= num(&b["end"])
+                            && z > num(&b["start"])
+                    });
+            (whole || inside)
+                && children.iter().all(|c| {
+                    num(&c["start"]) >= num(&b["start"]) && num(&c["end"]) <= num(&b["end"])
+                })
+        });
+        if let (Some(exact), None) = (matching.next(), matching.next()) {
+            references = vec![exact];
+        }
+    }
     if references.is_empty() {
         references.extend(&children)
     }
@@ -192,8 +296,9 @@ fn calibrate(n: &V, blocks: &[V]) -> V {
 }
 struct Task<'a> {
     i: usize,
-    source: Vec<&'a V>,
-    translated: Vec<&'a V>,
+    original: Vec<Cue<'a>>,
+    prose: Vec<Cue<'a>>,
+    recap: Vec<Cue<'a>>,
     base: V,
     neighbor: String,
 }
@@ -204,66 +309,60 @@ impl Run<'_> {
             .map(|x| format!("- {} {}", string(&x["id"]), describe(x)))
             .collect::<Vec<_>>()
             .join("\n");
+        let mut system = prompt!("outline_system", self.target());
+        let mut user = prompt!("outline_user", self.title(), context, index);
+        let evidence = anchors::add_index(
+            &mut system,
+            &mut user,
+            self.lines(),
+            p.window(),
+            p.output_limit("outline", 5000),
+        );
         let v = p
-            .chat(
-                prompt!("outline_system", self.target()),
-                prompt!("outline_user", self.title(), context, index),
-                "outline",
-                json!(0.25),
-                5000,
-                180,
-            )
+            .chat(system, user, "outline", json!(0.25), 5000, 180)
             .await?;
-        if !v.is_object() {
-            return Err(bad("Outline payload must be an object"));
+        let raw = rows(&v["outline"]);
+        if raw.is_empty() || !valid_tree(raw, &mut Default::default()) {
+            return Err(bad("大纲为空、条目缺失或编号重复，请重新生成大纲。"));
         }
         let mut nodes = vec![];
         let lib = self.service.lib.lock().unwrap();
-        for x in list(&v["outline"]).iter().filter(|x| x.is_object()) {
+        for x in raw {
             let node = lib.models.validate("OutlineNode", &normalize_outline(x))?;
-            nodes.push(calibrate(&node, blocks));
+            nodes.push(anchors::timed(x, &node, blocks, evidence));
         }
-        Ok(if nodes.is_empty() {
-            outline(blocks)
-        } else {
-            V::Array(nodes)
-        })
+        Ok(V::Array(nodes))
     }
-    async fn block(&self, p: &Provider, context: &str, t: &Task<'_>, mode: &str) -> Result<V> {
+    async fn block(
+        &self,
+        p: &Provider,
+        context: &str,
+        tasks: &[Task<'_>],
+        slot: usize,
+        mode: &str,
+    ) -> Result<V> {
+        let t = &tasks[slot];
         let i = t.i;
         let n = i + 1;
-        let start = num(&t.source[0]["start"]);
-        let end = num(&t.source.last().unwrap()["end"]);
-        let pairs = t
-            .source
-            .iter()
-            .zip(&t.translated)
-            .map(|(x, y)| {
-                format!(
-                    "[{}] source: {}\ntranslation: {}",
-                    span(x),
-                    string(&x["text"]),
-                    string(&y["text"])
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let user = |near: &str| {
+        let start = num(&t.original[0].line["start"]);
+        let end = num(&t.original.last().unwrap().line["end"]);
+        let passage = |near: &str, lines: &[Cue<'_>], from: f64, until: f64| {
             prompt!(
                 "block",
                 self.title(),
                 context,
                 n,
-                time(start),
-                time(end),
+                time(from),
+                time(until),
                 if near.is_empty() {
                     "No adjacent context."
                 } else {
                     near
                 },
-                pairs
+                pairs(lines)
             )
         };
+        let user = |near: &str, lines: &[Cue<'_>]| passage(near, lines, start, end);
         let s = self.strategy();
         let minutes = ((end - start) / 60.).max(0.25);
         let budget = |base: f64, rate: f64, low: usize, high: usize| {
@@ -271,11 +370,7 @@ impl Run<'_> {
         };
         let mut b = t.base.clone();
         if mode == "all" {
-            let texts = t
-                .translated
-                .iter()
-                .map(|x| string(&x["text"]))
-                .collect::<Vec<_>>();
+            let texts = t.original.iter().map(|x| x.translation).collect::<Vec<_>>();
             let prefix = match self.output() {
                 "zh-CN" => format!("第 {n} 段："),
                 "ja" => format!("セクション {n}: "),
@@ -288,7 +383,7 @@ impl Run<'_> {
             let response = p
                 .chat(
                     prompt!("structure_system", self.target(), self.target()),
-                    user(&t.neighbor),
+                    user(&t.neighbor, &t.original),
                     "interpretation",
                     json!(s.temp),
                     budget(s.base * 0.45, 360., 1600, 4000),
@@ -303,7 +398,7 @@ impl Run<'_> {
                     let repaired = p
                         .chat(
                             prompt!("language_system", self.target()),
-                            prompt!("language_user", user(""), structure(&v)),
+                            prompt!("language_user", user("", &t.original), structure(&v)),
                             "interpretation",
                             json!(0.1),
                             1200,
@@ -347,7 +442,7 @@ impl Run<'_> {
             let payload = p
                 .chat(
                     prompt!("interpretation_system", self.target()),
-                    prompt!("interpretation_user", user(""), serialized),
+                    prompt!("interpretation_user", user("", &t.prose), serialized),
                     "interpretation",
                     json!(s.temp),
                     budget(s.base * 0.75, 700., 1800, s.cap),
@@ -366,15 +461,35 @@ impl Run<'_> {
             b["detailed_notes"] = json!(text)
         }
         if mode != "detailed" {
-            let payload = p
-                .chat(
-                    prompt!("fidelity_system", self.target()),
-                    prompt!("fidelity_user", user(""), serialized),
-                    "high_fidelity",
-                    json!(s.temp),
-                    budget(s.base, s.rate, 2200, s.cap),
-                    180,
+            // Only the recap gets adjacent speech. It is never appended to the
+            // assigned lines, the stored transcript, or the interpretation request.
+            // A sentence may extend beyond the navigation clock. State the
+            // full span of the assigned cues so the final clause is in scope.
+            let recap_user = |near: &str| {
+                passage(
+                    near,
+                    &t.recap,
+                    num(&t.recap[0].line["start"]),
+                    num(&t.recap.last().unwrap().line["end"]),
                 )
+            };
+            let prose = recap_user("");
+            let system = prompt!("fidelity_system", self.target());
+            let base_request = narration_user(&prose, &serialized);
+            let limit = budget(s.base, s.rate, 2200, s.cap);
+            let remaining = continuity::allowance(
+                p.window(),
+                p.output_limit("high_fidelity", limit),
+                &[&system, &base_request],
+            );
+            let reference = continuity::neighbors(tasks, slot, remaining);
+            let request = if reference.is_empty() {
+                base_request
+            } else {
+                narration_user(&recap_user(&reference), &serialized)
+            };
+            let payload = p
+                .chat(system, request, "high_fidelity", json!(s.temp), limit, 180)
                 .await?;
             if !payload.is_object() {
                 return Err(bad(
@@ -402,42 +517,48 @@ impl Run<'_> {
     ) -> Result<Vec<V>> {
         let mut blocks = from_ranges(
             ranges,
-            if mode == "all" {
+            if mode == "all" || whole {
                 &V::Null
             } else {
                 &self.item["study"]
             },
         );
-        let key = |x: &V| format!("{:.2}", num(&x["start"]));
-        let lookup: HashMap<_, _> = translated.iter().map(|x| (key(x), x)).collect();
+        let groups = assignment::partition(self.lines(), ranges, translated, mode)?;
         let mut pending = vec![];
-        for (i, r) in ranges.iter().enumerate() {
-            let mut source = self
-                .lines()
-                .iter()
-                .filter(|x| overlaps(x, r))
-                .collect::<Vec<_>>();
-            if source.is_empty() {
-                source.extend(
-                    self.lines()
-                        .iter()
-                        .find(|x| (num(&r["start"])..=num(&r["end"])).contains(&num(&x["start"]))),
-                );
-            }
-            if source.is_empty() {
-                continue;
-            }
-            let translated = source
-                .iter()
-                .map(|x| lookup.get(&key(x)).copied().unwrap_or(*x))
-                .collect();
+        for (i, original) in groups.into_iter().enumerate() {
             pending.push(Task {
                 i,
-                source,
-                translated,
+                prose: original.clone(),
+                recap: Vec::new(),
+                original,
                 base: blocks[i].clone(),
                 neighbor: nearby(ranges, i),
             })
+        }
+        // Keep the time map and the indexed subtitles unchanged. Both prose
+        // layers need the complete utterance, also on single-layer regeneration.
+        for i in 1..pending.len() {
+            let (before, after) = pending.split_at_mut(i);
+            let (left, right) = (&mut before[i - 1], &mut after[0]);
+            if left.i + 1 == right.i {
+                sentences::join(&mut left.prose, &mut right.prose);
+            }
+        }
+        if mode != "detailed" {
+            for t in &mut pending {
+                t.recap.clone_from(&t.prose);
+            }
+            for i in 1..pending.len() {
+                let (before, after) = pending.split_at_mut(i);
+                let (left, right) = (&mut before[i - 1], &mut after[0]);
+                if left.i + 1 == right.i {
+                    sentences::finish_contrast(
+                        &mut left.recap,
+                        &mut right.recap,
+                        right.original[0].line,
+                    );
+                }
+            }
         }
         let (start, span, message) = if whole {
             (78, 10., "正在生成学习块")
@@ -474,7 +595,7 @@ impl Run<'_> {
             let make = |j: usize| {
                 let t = &pending[j];
                 let i = t.i;
-                let f = self.block(p, context, t, mode);
+                let f = self.block(p, context, &pending, j, mode);
                 async move { (i, f.await) }
             };
             for t in next.by_ref().take(workers) {
@@ -517,10 +638,103 @@ impl Run<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn regenerated_index_rejects_lookalike_block_ids_and_unrelated_children() {
+        let ranges = [json!({"start":0.0,"end":60.0,"title":"a","summary":"Summary"})];
+        let saved = json!({"outline":[
+            {"id":"block-10-a","start":540,"end":600,"summary":"Wrong block"},
+            {"id":"block-1_block-2","start":0,"end":120,"children":[
+                {"id":"block-1-a","start":2,"end":16,"title":"Inside"},
+                {"id":"block-2-a","start":64,"end":110,"title":"Outside"}
+            ]}
+        ]});
+        assert_eq!(
+            from_ranges(&ranges, &saved)[0]["key_points"],
+            json!(["Inside"])
+        );
+    }
+    #[test]
+    fn subtopics_from_one_block_can_seek_to_different_source_lines() {
+        let block = json!({"id":"block-3","start":120.0,"end":180.0});
+        let source = [
+            json!({"start":120.0,"end":125.0,"text":"First identify the problem."}),
+            json!({"start":141.53,"end":146.0,"text":"Now choose a reference point."}),
+            json!({"start":164.24,"end":170.0,"text":"Finally verify the result."}),
+        ];
+        let raw = json!({"id":"block-3-main","start":120,"end":180,"children":[
+            {"id":"block-3-a","start":120,"end":180,"cue":2,"quote":"choose a reference point"},
+            {"id":"block-3-b","start":120,"end":180,"cue":3,"quote":"verify the result"}
+        ]});
+        let fixed = anchors::timed(&raw, &normalize_outline(&raw), &[block], &source);
+        assert_eq!(fixed["children"][0]["start"], source[1]["start"]);
+        assert_eq!(fixed["children"][0]["end"], source[2]["start"]);
+        assert_eq!(fixed["children"][1]["start"], source[2]["start"]);
+        assert_eq!(fixed["start"], 120.0);
+        assert_eq!(fixed["end"], 180.0);
+    }
+    #[test]
+    fn inferred_questions_are_not_source_dialogue() {
+        let original = json!({
+            "key_points":[{"text":"Why is the response biased?"}],
+            "title":"Evidence", "open_questions":["Was a test performed?"]
+        });
+        let stored = structure(&original);
+        let source = "Why is the response biased?";
+        let request = narration_user(source, &stored);
+        let (speech, copy) = request
+            .split_once("\n\nLearning block structure:\n")
+            .unwrap();
+        assert!(speech.starts_with(prompt!("narration_questions").trim_end()));
+        assert!(speech.ends_with(source));
+        let mut expected: V = serde_json::from_str(&stored).unwrap();
+        assert_eq!(expected["open_questions"][0], "Was a test performed?");
+        expected["open_questions"] = json!([]);
+        assert_eq!(serde_json::from_str::<V>(copy).unwrap(), expected);
+        assert_eq!(stored, structure(&original));
+        for notes in [copy, "legacy notes", "{}"] {
+            assert_eq!(
+                narration_user(source, notes),
+                prompt!("fidelity_user", speech, notes)
+            );
+        }
+    }
+    #[test]
+    fn inherited_ids_do_not_send_a_later_child_to_the_previous_block() {
+        let blocks = [
+            json!({"id":"block-2","start":41.919,"end":105.919}),
+            json!({"id":"block-3","start":106.879,"end":210.88}),
+        ];
+        let mut group = json!({
+            "id":"block-2_block-3", "start":41, "end":210, "children":[
+                {"id":"block-2_block-3_1","start":41,"end":105},
+                {"id":"block-2_block-3_2","start":106,"end":210,
+                 "children":[{"id":"block-2_block-3_2_1","start":106,"end":210}]}
+            ]
+        });
+        let fixed = calibrate(&group, &blocks);
+        assert_eq!(fixed["start"], blocks[0]["start"]);
+        assert_eq!(fixed["end"], blocks[1]["end"]);
+        assert_eq!(fixed["children"][0]["end"], blocks[0]["end"]);
+        assert_eq!(fixed["children"][1]["start"], blocks[1]["start"]);
+        assert_eq!(
+            fixed["children"][1]["children"][0]["start"],
+            blocks[1]["start"]
+        );
+        // A matching start without its end must not narrow an interval.
+        group["children"][1]["end"] = json!(162);
+        assert_eq!(
+            calibrate(&group, &blocks)["children"][1]["start"],
+            blocks[0]["start"]
+        );
+        // A parent cannot be narrowed past either child.
+        group["end"] = json!(105);
+        assert_eq!(calibrate(&group, &blocks)["end"], blocks[1]["end"]);
+    }
+    #[test]
     fn outline_and_languages() {
         let b = json!({"id":"block-1","title":"x","summary":"s","start":0.0,"end":10.0});
         let mut v = outline(std::slice::from_ref(&b));
-        assert_eq!(v[0]["children"][0]["children"][0]["summary"], "s");
+        assert_eq!(v[0]["summary"], "s");
+        assert_eq!(v[0]["children"], json!([]));
         v[0]["end"] = json!(1.);
         assert_eq!(calibrate(&v[0], &[b])["end"], 10.);
         for (text, lang, repair) in [

@@ -61,7 +61,10 @@ fn fallback(lines: &[V], lang: &str, s: &Strategy, seed: Option<&V>) -> Vec<V> {
     let mut start = 0;
     let mut ranges = vec![];
     for end in 1..=lines.len() {
-        if end < lines.len() && num(&lines[end]["end"]) - num(&lines[start]["start"]) < s.target {
+        if end < lines.len()
+            && (num(&lines[end]["start"]) == num(&lines[end - 1]["start"])
+                || num(&lines[end]["end"]) - num(&lines[start]["start"]) < s.target)
+        {
             continue;
         }
         let chunk = &lines[start..end];
@@ -83,8 +86,23 @@ fn fallback(lines: &[V], lang: &str, s: &Strategy, seed: Option<&V>) -> Vec<V> {
                     .join(" "),
             )
         };
-        ranges.push(json!({"start":lines[start]["start"],"end":lines[end-1]["end"],"title":t,"summary":summary,"priority":if i==0{"focus"}else{"skim"}}));
+        let last = chunk
+            .iter()
+            .map(|x| num(&x["end"]))
+            .reduce(f64::max)
+            .unwrap();
+        let stop = lines
+            .get(end)
+            .map_or(last, |next| last.min(num(&next["start"])));
+        ranges.push(json!({"start":lines[start]["start"],"end":stop,"title":t,"summary":summary,"priority":if i==0{"focus"}else{"skim"}}));
         start = end
+    }
+    if let Some(last) = ranges.last_mut() {
+        last["end"] = json!(lines
+            .iter()
+            .map(|x| num(&x["end"]))
+            .reduce(f64::max)
+            .unwrap());
     }
     ranges
 }
@@ -118,7 +136,7 @@ fn validate(payload: &V, source: &[V], lang: &str, s: &Strategy) -> Option<Vec<V
  Some(json!({"start":a,"end":z,"title":t,"summary":if summary.is_empty(){&t}else{summary},"priority":"skim"}))
  }).collect::<Vec<_>>();
     let start = num(&source.first()?["start"]);
-    let end = num(&source.last()?["end"]);
+    let end = source.iter().map(|x| num(&x["end"])).reduce(f64::max)?;
     let duration = (end - start).max(0.);
     let covered = ranges.iter().map(|r| num(&r["end"])).reduce(f64::max)?;
     if covered - start < duration * 0.8 || covered > end + 60f64.max(duration * 0.2) {
@@ -175,20 +193,45 @@ fn validate(payload: &V, source: &[V], lang: &str, s: &Strategy) -> Option<Vec<V
         merged[1] = merge(&merged[0], &merged[1], true);
         merged.remove(0);
     }
-    let mut result = vec![];
-    for r in merged {
-        if num(&r["end"]) - num(&r["start"]) > s.max * 1.6 {
-            let lines = source
-                .iter()
-                .filter(|x| overlaps(x, &r))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !lines.is_empty() {
-                result.extend(fallback(&lines, lang, s, Some(&r)));
-                continue;
-            }
+    // Use the same [start, next_start) ownership as the narration jobs.
+    // An overlap can push a proposed boundary past its only cue. Coalesce
+    // that empty span here, never silently repair a stored, stale time map.
+    let mut occupied: Vec<(usize, V)> = Vec::new();
+    for (i, r) in merged.iter().enumerate() {
+        let first = source.partition_point(|x| num(&x["start"]) < num(&r["start"]));
+        let empty = source.get(first).is_none_or(|x| {
+            merged
+                .get(i + 1)
+                .is_some_and(|next| num(&x["start"]) >= num(&next["start"]))
+        });
+        if empty {
+            let (_, last) = occupied.last_mut()?;
+            *last = merge(last, r, false);
+        } else {
+            occupied.push((first, r.clone()));
         }
-        result.push(r)
+    }
+    let mut result = vec![];
+    for (i, (first, r)) in occupied.iter().enumerate() {
+        if num(&r["end"]) - num(&r["start"]) > s.max * 1.6 {
+            let limit = occupied.get(i + 1).map_or(source.len(), |(i, _)| *i);
+            let mut parts = fallback(&source[*first..limit], lang, s, Some(r));
+            parts[0]["start"] = r["start"].clone();
+            let tail = parts.last_mut().unwrap();
+            // A cue in a subsecond rounding gap belongs to the previous
+            // passage. If it starts the last split, stop at the next real
+            // boundary instead of giving that split a negative duration.
+            tail["end"] = if num(&tail["start"]) >= num(&r["end"]) {
+                occupied
+                    .get(i + 1)
+                    .map_or_else(|| r["end"].clone(), |(_, next)| next["start"].clone())
+            } else {
+                r["end"].clone()
+            };
+            result.extend(parts);
+        } else {
+            result.push(r.clone());
+        }
     }
     Some(result)
 }
@@ -203,7 +246,12 @@ impl Run<'_> {
         if p.window() == 0
             || estimate(&full) + estimate(context) + 800 <= (p.window() as f64 * 0.72) as usize
         {
-            let duration = (num(&source.last().unwrap()["end"]) - num(&source[0]["start"])).max(0.);
+            let last = source
+                .iter()
+                .map(|x| num(&x["end"]))
+                .reduce(f64::max)
+                .unwrap();
+            let duration = (last - num(&source[0]["start"])).max(0.);
             let count = (duration / s.target).round_ties_even().max(1.) as usize;
             let rule = if self.req["detail_level"] == "faithful" {
                 prompt!("block_count_instruction_yes")
@@ -277,6 +325,120 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn cues(times: &[(f64, f64)]) -> Vec<V> {
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, (a, z))| json!({"start":a,"end":z,"text":format!("row{i}")}))
+            .collect()
+    }
+    use super::super::blocks::verify_coverage;
+    #[test]
+    fn long_split_never_ends_before_a_caption_in_a_rounding_gap() {
+        let example = cues(&[
+            (0., 60.),
+            (60., 130.),
+            (130., 200.),
+            (200.2, 200.8),
+            (200.9, 260.),
+        ]);
+        let groups = validate(
+            &json!({"blocks":cues(&[(0.,200.),(200.9,260.)])}),
+            &example,
+            "en",
+            &strategy("faithful"),
+        )
+        .unwrap();
+        assert!(groups.iter().all(|g| num(&g["start"]) <= num(&g["end"])));
+        verify_coverage(&example, &groups);
+        let source = cues(&[(0., 200.), (200.4, 200.8), (201., 250.)]);
+        let split = validate(
+            &json!({"blocks":cues(&[(0.,200.),(201.,250.)])}),
+            &source,
+            "en",
+            &strategy("faithful"),
+        )
+        .unwrap();
+        assert!(split
+            .iter()
+            .all(|group| num(&group["start"]) <= num(&group["end"])));
+        assert_eq!(split.last().unwrap()["start"], 201.);
+        verify_coverage(&source, &split);
+    }
+    #[test]
+    fn boundary_fallback_keeps_simultaneous_captions_in_one_passage() {
+        let src = cues(&[(0., 5.), (0., 80.)]);
+        let rs = fallback(&src, "zh-CN", &strategy("faithful"), None);
+        assert_eq!(rs.len(), 1);
+        verify_coverage(&src, &rs);
+    }
+    #[test]
+    fn boundary_normalization_keeps_each_cue_once_across_new_segments() {
+        let check = |times: &[(f64, f64)], proposed: &[(f64, f64)]| {
+            let src = cues(times);
+            let rs = validate(
+                &json!({"blocks":cues(proposed)}),
+                &src,
+                "zh-CN",
+                &strategy("faithful"),
+            )
+            .unwrap();
+            assert!(rs
+                .windows(2)
+                .all(|ab| num(&ab[0]["start"]) < num(&ab[1]["start"])));
+            verify_coverage(&src, &rs);
+        };
+        check(&[(0., 40.), (39.9, 80.)], &[(0., 40.), (39.9, 80.)]);
+        check(
+            &[(0., 40.), (40., 90.), (46., 130.), (130., 180.)],
+            &[(0., 40.), (40., 90.), (87., 130.), (130., 180.)],
+        );
+        check(
+            &[(0., 35.), (30., 34.), (34., 250.)],
+            &[(0., 34.), (34., 250.)],
+        );
+        check(
+            &[(0., 40.), (40.1, 40.8), (41., 80.)],
+            &[(0., 40.), (41., 80.)],
+        );
+        check(
+            &[(0., 40.), (40., 40.), (40., 80.), (80., 80.)],
+            &[(0., 40.), (40., 80.)],
+        );
+        check(
+            &[
+                (0., 50.),
+                (40., 100.),
+                (45., 180.),
+                (60., 190.),
+                (200., 400.),
+            ],
+            &[(0., 50.), (50., 100.), (100., 400.)],
+        );
+    }
+    #[test]
+    fn generated_ranges_always_have_owners_for_sorted_subtitles() {
+        let mut state = 11_u32;
+        let mut rand = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            state
+        };
+        for _ in 0..120 {
+            let mut at = 0.;
+            let mut times = Vec::new();
+            for _ in 0..24 {
+                at += f64::from(rand() % 5) * 6.;
+                times.push((at, at + f64::from(rand() % 97)));
+            }
+            let source = cues(&times);
+            let limit = times.iter().map(|x| x.1).reduce(f64::max).unwrap();
+            let plan = cues(&[(0., 40.), (40., 120.), (120., limit)]);
+            let s = strategy("faithful");
+            let computed = validate(&json!({"blocks":plan}), &source, "en", &s).unwrap();
+            verify_coverage(&source, &computed);
+            verify_coverage(&source, &fallback(&source, "en", &s, None));
+        }
+    }
     #[test]
     fn repair() {
         let lines = (0..10)
