@@ -294,15 +294,17 @@ fn truncated(v: &V) -> bool {
 }
 fn envelope(text: &str) -> Option<&str> {
     let raw = text.trim();
-    let body = if let Some(inner) = raw.strip_prefix("```") {
-        inner
-            .strip_prefix("json")
-            .unwrap_or(inner)
-            .trim_end()
-            .strip_suffix("```")?
-            .trim()
-    } else {
+    let body = if raw.starts_with('{') && raw.ends_with('}') {
         raw
+    } else {
+        // Match the parser's support for introductory or trailing prose
+        // around a fenced reply. Never accept an unclosed fence.
+        let (_, inner) = raw.split_once("```")?;
+        let inner = inner.strip_prefix("json").unwrap_or(inner).trim_start();
+        let (end, _) = inner
+            .match_indices("```")
+            .find(|(i, _)| closing(&inner[*i..]) && inner[..*i].trim_end().ends_with('}'))?;
+        inner[..end].trim_end()
     };
     Some(
         body.strip_prefix('{')?
@@ -322,12 +324,44 @@ fn story_original(text: &str, field: &str) -> Option<String> {
     }
     let raw = value.trim().strip_prefix('"')?.strip_suffix('"')?;
     let mut buf = String::from("\"");
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
+    // An inner object's last quote and brace can look like the missing
+    // closing delimiters of the outer response. Reject ambiguous cutoffs.
+    let mut braces = 0usize;
+    let mut literal_path = false;
+    let mut chars = raw.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '”' | '，' | '。') {
+            literal_path = false;
+        }
+        if c == '{' {
+            braces += 1;
+        }
+        if c == '}' {
+            braces = braces.saturating_sub(1);
+        }
         match c {
             '\\' => {
-                buf.push(c);
-                buf.push(chars.next()?);
+                let (_, next) = *chars.peek()?;
+                // A raw Windows path can contain \n and \t. Decode real
+                // JSON escapes elsewhere and keep unknown escapes verbatim.
+                if i >= 2
+                    && raw.as_bytes()[i - 1] == b':'
+                    && raw.as_bytes()[i - 2].is_ascii_alphabetic()
+                {
+                    literal_path = next != '\\';
+                }
+                let unicode = next == 'u'
+                    && raw
+                        .as_bytes()
+                        .get(i + 2..i + 6)
+                        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit));
+                if !literal_path && (unicode || "\"\\/bfnrt".contains(next)) {
+                    buf.push('\\');
+                    buf.push(next);
+                    chars.next();
+                } else {
+                    buf.push_str("\\\\");
+                }
             }
             '"' => buf.push_str("\\\""),
             '\r' => buf.push_str("\\r"),
@@ -335,6 +369,9 @@ fn story_original(text: &str, field: &str) -> Option<String> {
             '\t' => buf.push_str("\\t"),
             _ => buf.push(c),
         }
+    }
+    if braces != 0 {
+        return None;
     }
     buf.push('"');
     serde_json::from_str(&buf).ok()
@@ -532,9 +569,16 @@ impl Provider {
                     .clamp(3000, 8000) as usize,
             )
         };
-        let repaired = self
-            .text(self.body(&sys, &usr, task, json!(0), tokens), timeout, task)
-            .await?;
+        let mut request = self.body(&sys, &usr, task, json!(0), tokens);
+        if matches!(
+            task,
+            "high_fidelity" | "interpretation" | "outline" | "guide"
+        ) {
+            // An override for creative generation must not change the
+            // deterministic repair request. Keep the original output cap.
+            request["temperature"] = json!(0);
+        }
+        let repaired = self.text(request, timeout, task).await?;
         let fixed = parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))?;
         if let Some((field, original)) = original_story {
             if fixed[field]
@@ -564,6 +608,40 @@ pub(super) async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_story_with_a_path_keeps_literals() {
+        for path in [
+            r"C:\work\photo",
+            r"C:\new\test",
+            r"\d+\s+",
+            r"C:\users\sample",
+        ] {
+            let text = format!(r#"{{"high_fidelity_text":"路径"{path}"是示例。"}}"#);
+            assert_eq!(
+                story_original(&text, "high_fidelity_text"),
+                Some(format!("路径\"{path}\"是示例。"))
+            );
+        }
+    }
+    #[test]
+    fn malformed_story_inside_a_complete_fence_keeps_the_body() {
+        let raw = "说明\n```json\n{high_fidelity_text:\"举了\"例子\"。\"}\n```\n以上。";
+        assert_eq!(
+            story_original(raw, "high_fidelity_text").as_deref(),
+            Some("举了\"例子\"。")
+        );
+        assert!(story_original(raw.split("}\n").next().unwrap(), "high_fidelity_text").is_none());
+    }
+    #[test]
+    fn inner_object_end_cannot_finish_a_truncated_story() {
+        let broken = r#"{"high_fidelity_text":"展示 {"key":"value"}"#;
+        assert!(story_original(broken, "high_fidelity_text").is_none());
+        let whole = r#"{"high_fidelity_text":"展示 {"key":"value"}"}"#;
+        assert_eq!(
+            story_original(whole, "high_fidelity_text").as_deref(),
+            Some(r#"展示 {"key":"value"}"#)
+        );
+    }
     #[test]
     fn fences() {
         for s in [

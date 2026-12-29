@@ -465,6 +465,12 @@ impl Run<'_> {
             return self.complete_translation(s);
         }
         if self.same() {
+            // No model runs on this path. Keep a verified summary so that
+            // retrying a missing outline does not regenerate course context.
+            if cached(old, self.output(), &self.fingerprint) {
+                s["context_summary"] = old["context_summary"].clone();
+                s["translated_title"] = old["translated_title"].clone();
+            }
             self.publish(&s)?;
             self.partial(&mut s, self.lines())?
         } else {

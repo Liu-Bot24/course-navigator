@@ -13,14 +13,14 @@ fn apply_guide(s: &mut V, g: &V) {
         s[key] = V::Array(
             list(&g[key])
                 .iter()
-                .map(navigator_core::inputs::python_str)
+                .filter_map(V::as_str)
                 .filter(|x| {
                     !x.trim_matches(|c: char| {
                         c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
                     })
                     .is_empty()
                 })
-                .map(V::String)
+                .map(|s| V::String(s.to_owned()))
                 .collect(),
         )
     }
@@ -318,15 +318,7 @@ impl Run<'_> {
                 check(&self.token)?;
                 // Never publish a partial result over an existing learning
                 // record, even if its transcript or output language changed.
-                if same_study
-                    || old["learning_complete"] == true
-                    || !rows(&old["outline"]).is_empty()
-                    || !rows(&old["time_map"]).is_empty()
-                    || ["detailed_notes", "high_fidelity_text"]
-                        .iter()
-                        .any(|k| !string(&old[*k]).trim().is_empty())
-                    || GUIDE.iter().any(|k| !rows(&old[*k]).is_empty())
-                {
+                if same_study || old["learning_complete"] == true || has_learning_content(old) {
                     return Err(e);
                 }
                 s["outline_pending"] = json!(true);
@@ -341,6 +333,16 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_arrays_never_publish_non_text_as_advice() {
+        let mut target = empty_study("");
+        apply_guide(
+            &mut target,
+            &json!({"prerequisites":[null,7,true,{}],"thought_prompts":[{}, "看看差别"]}),
+        );
+        assert_eq!(target["prerequisites"], json!([]));
+        assert_eq!(target["thought_prompts"], json!(["看看差别"]));
+    }
     #[test]
     fn both_audiences_are_required_but_no_prerequisite_is_valid() {
         let old = json!({"prerequisites":["old"]});

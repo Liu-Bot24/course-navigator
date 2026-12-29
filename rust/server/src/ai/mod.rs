@@ -129,6 +129,11 @@ fn usable(s: &V, output: &str, hash: &str) -> bool {
     {
         return false;
     }
+    has_learning_content(s)
+}
+// An old introduction can be worth preserving even when it is no longer
+// eligible for reuse in the requested language.
+fn has_learning_content(s: &V) -> bool {
     static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?s)^(?:.+ (?:已更新标题译文。|正在翻译字幕\.\.\.|已生成字幕译文。|暂时没有可用字幕。)|No transcript is available for .+ yet\.)$").unwrap()
     });

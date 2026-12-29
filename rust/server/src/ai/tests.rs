@@ -97,6 +97,23 @@ async fn refusal_matrix() {
     }
 }
 #[test]
+fn complete_and_legacy_studies_keep_their_existing_wire_shape() {
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let lib = s.lib.lock().unwrap();
+    let validate = |v: &V| lib.models.validate("StudyMaterial", v).unwrap();
+    let mut study = empty_study("Stored");
+    study.as_object_mut().unwrap().remove("outline_pending");
+    assert_eq!(validate(&study), study);
+    study["learning_complete"] = json!(true);
+    study["outline_pending"] = json!(false);
+    assert!(validate(&study).get("outline_pending").is_none());
+    study["learning_complete"] = json!(false);
+    study["outline_pending"] = json!(true);
+    assert_eq!(validate(&study), study);
+}
+
+#[test]
 fn context_sampling() {
     for count in [1, 9, 61] {
         for width in [3, 120] {
@@ -180,6 +197,10 @@ async fn full_generation_and_section_reuse() {
         } else if system.starts_with("Translate the") {
             json!({"translated_title":"译名"})
         } else if system.starts_with("Output") {
+            assert_eq!(v["max_tokens"], 3200);
+            assert!(system.contains("beginner_focus") && system.contains("experienced_guidance"));
+            assert!(system.contains("optional intermediate check"));
+            assert!(!system.contains("comparing suppliers"));
             json!({"beginner_focus":"重点","experienced_guidance":["进阶"]})
         } else if system.starts_with("Translate video") {
             json!({"translated_transcript":[{"start":10,"end":15,"text":"译文"}]})
@@ -193,6 +214,20 @@ async fn full_generation_and_section_reuse() {
             json!({"detailed_notes":"解读"})
         } else if system.starts_with("Write the high") {
             assert!(user.contains("课程"));
+            assert!(user.contains("Retell spoken exchanges in the exact order"));
+            assert!(user.contains("Never infer the instructor's gender"));
+            for required in [
+                "in third person",
+                "Read every line",
+                "\"### \"",
+                "Leave brief, continuous passages unheaded",
+                "Never infer gender",
+                "without guessing a brand",
+                "Report checks for understanding as questions",
+            ] {
+                assert!(system.contains(required), "{required}");
+            }
+            assert!(!system.contains("No editorial headings"));
             json!({"high_fidelity_text":"详解"})
         } else {
             assert!(system.starts_with("Build"));
@@ -454,6 +489,11 @@ async fn outline_failure_preserves_a_good_study_and_first_attempt_can_retry_one_
     assert_eq!(pending["outline"][0]["children"][0]["children"], json!([]));
     assert!(string(&pending["high_fidelity_text"]).contains("The complete class"));
     Arc::make_mut(&mut r.item)["study"] = pending.clone();
+    let translated = r.translation().await.unwrap();
+    assert_eq!(translated["context_summary"], pending["context_summary"]);
+    assert_eq!(translated["outline_pending"], true);
+    assert_eq!(translated["learning_complete"], false);
+    Arc::make_mut(&mut r.item)["study"] = translated;
     r.req["section"] = json!("guide");
     assert_eq!(r.study().await.unwrap()["learning_complete"], false);
     r.req["section"] = json!("outline");
@@ -478,6 +518,11 @@ async fn outline_failure_preserves_a_good_study_and_first_attempt_can_retry_one_
             assert_eq!(r.item["study"], complete);
         }
     }
+    let mut legacy = empty_study("A genuine course introduction");
+    legacy["output_language"] = json!("zh-CN");
+    Arc::make_mut(&mut r.item)["study"] = legacy;
+    r.req["section"] = json!("all");
+    assert!(r.study().await.is_err());
     h.abort();
 }
 
@@ -567,6 +612,50 @@ async fn a_truncated_recap_cannot_be_saved_as_a_successful_shorter_story() {
 }
 
 #[tokio::test]
+async fn repair_preserves_technical_examples_for_both_prose_layers() {
+    let example = r#"用 \d 匹配，保留 \'a\'。路径 C:\new\test 里有"例子"。"#;
+    let handler = move |Json(v): Json<V>| async move {
+        let sys = string(&v["messages"][0]["content"]);
+        let user = string(&v["messages"][1]["content"]);
+        let field = if sys.contains("detailed_notes") || user.contains("detailed_notes") {
+            "detailed_notes"
+        } else {
+            "high_fidelity_text"
+        };
+        if sys.starts_with("You repair") {
+            assert!(user.contains(example));
+            assert_eq!(v["temperature"], 0);
+            return reply_json(json!({(field):example}));
+        }
+        let response = format!("Result:\n```json\n{{\"{field}\":\"{example}\"}}\n``` Done.");
+        Json(json!({"choices":[{"message":{"content":response}}]}))
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let r = task(&s, &base);
+    let p = r.provider(&["learning"]).unwrap();
+    for (key, task) in [
+        ("detailed_notes", "interpretation"),
+        ("high_fidelity_text", "high_fidelity"),
+    ] {
+        let reply = p
+            .chat(
+                format!("Return \"{key}\""),
+                "lesson".into(),
+                task,
+                json!(0.7),
+                4000,
+                30,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply[key], example);
+    }
+    h.abort();
+}
+
+#[tokio::test]
 async fn learning_repair_uses_the_whole_reply_and_cannot_change_the_story() {
     let log = Arc::new(Mutex::new(vec![]));
     let sink = log.clone();
@@ -598,7 +687,8 @@ async fn learning_repair_uses_the_whole_reply_and_cannot_change_the_story() {
     let (base, h) = local(Router::new().fallback(handler)).await;
     let d = tempfile::tempdir().unwrap();
     let s = service(&d);
-    let r = task(&s, &base);
+    let mut r = task(&s, &base);
+    r.model["task_parameters"]["high_fidelity"] = json!({"temperature":0.7});
     let p = r.provider(&["learning"]).unwrap();
     let chat = |sys: &str, task: &'static str| {
         p.chat(sys.into(), "source".repeat(2500), task, json!(0), 7200, 30)
@@ -608,6 +698,8 @@ async fn learning_repair_uses_the_whole_reply_and_cannot_change_the_story() {
     {
         let calls = log.lock().unwrap();
         let repair = &calls[1];
+        assert_eq!(calls[0]["temperature"], 0.7);
+        assert_eq!(repair["temperature"], 0);
         assert_eq!(repair["max_tokens"], 7200);
         let prompt = string(&repair["messages"][1]["content"]);
         assert!(!prompt.contains("sourcesource") && prompt.contains("完整结论。"));
