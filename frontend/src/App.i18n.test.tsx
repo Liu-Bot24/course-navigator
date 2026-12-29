@@ -3144,6 +3144,40 @@ describe("App language defaults", () => {
     expect(screen.queryByText(/First Study Label Lesson · 全部重新生成/)).toBeNull();
   });
 
+  it("keeps the entire guide, marks temporary outlines and separates headings from seek times", async () => {
+    const item = studyQueueCourse("with-map", "Sample");
+    const intro = "从 f/2.8 到 f/8，先观察焦点两侧哪些线条还能看清，再比较背景明暗和主体轮廓，想一想不同的光圈怎样影响近处和远处的细节，最后用同一个场景检查自己的判断。";
+    Object.assign(item.study!, {
+      one_line: intro,
+      outline_pending: true,
+      high_fidelity_text: "[00:00-00:05] Sample block\n  ### 先看照片\n[00:01-00:03] 这是课堂举例\n#### 再看光线\n最后的细节。",
+      detailed_notes: "00:00-00:05 Sample block\n01:10-01:12 引用的时间\n回到上面的比较。",
+    });
+    vi.mocked(listItems).mockResolvedValue([item]);
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: intro })).toBeTruthy();
+    expect(screen.getByText(/大纲未生成/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "大纲" }));
+    expect(screen.getByRole("button", { name: "重新生成大纲" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "回顾" }));
+    expect(screen.getByRole("heading", { name: "先看照片" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "再看光线" })).toBeTruthy();
+    expect(screen.getByText("[00:01-00:03] 这是课堂举例")).toBeTruthy();
+    expect(document.querySelectorAll(".study-section-head")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "解读" }));
+    expect(screen.getByText("01:10-01:12 引用的时间")).toBeTruthy();
+    expect(document.querySelectorAll(".study-section-head")).toHaveLength(1);
+  });
+
+  it("still navigates older recap text with no matching time map", async () => {
+    const item = studyQueueCourse("legacy","Sample");
+    item.study!.high_fidelity_text = "[00:00-00:04] 引入\n第一段\n[00:04-00:12] 示范\n第二段";
+    vi.mocked(listItems).mockResolvedValue([item]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "回顾" }));
+    expect(document.querySelectorAll(".study-section-head")).toHaveLength(2);
+  });
+
   it("shows beginner and experienced guide suggestions as additional guide modules", async () => {
     const item: CourseItem = {
       id: "abc123",

@@ -329,7 +329,7 @@ const COPY = {
     learningModel: "回顾模型",
     globalModel: "结构模型",
     translationModelHelp: "字幕逐句翻译和标题翻译，优先使用便宜、快速、稳定的小模型。",
-    learningModelHelp: "生成每个语义学习块的解读、回顾和高保真文本，负责内容质量。",
+    learningModelHelp: "为每个学习块生成解读和回顾。",
     globalModelHelp: "生成上下文摘要、语义分块、导览、大纲和跨块整合，需要更强的长上下文能力。",
     onlineAsrSettingsTitle: "ASR",
     onlineAsrSettingsHelp: "用于没有站方字幕时，通过语音识别生成带时间戳字幕。",
@@ -543,6 +543,7 @@ const COPY = {
     generateStudy: "生成学习地图",
     regenerateGuide: "重新生成导览",
     regenerateOutline: "重新生成大纲",
+    outlinePending: "大纲未生成，暂按学习块显示。可在「大纲」中单独重试。",
     regenerateDetailed: "重新生成解读",
     regenerateHigh: "重新生成回顾",
     regenerateFullStudy: "全部重新生成",
@@ -708,7 +709,7 @@ const COPY = {
     learningModel: "Detailed model",
     globalModel: "Structure model",
     translationModelHelp: "Sentence-by-sentence subtitle and title translation; best with a fast, cheaper model.",
-    learningModelHelp: "Generates interpretation, detailed notes, and high-fidelity text for each semantic block.",
+    learningModelHelp: "Generates the interpretation and recap for each learning block.",
     globalModelHelp: "Context summary, semantic segmentation, guide, outline, and cross-block synthesis.",
     onlineAsrSettingsTitle: "ASR",
     onlineAsrSettingsHelp: "Use speech recognition to generate timestamped subtitles when source subtitles are unavailable.",
@@ -922,6 +923,7 @@ const COPY = {
     generateStudy: "Generate study map",
     regenerateGuide: "Regenerate guide",
     regenerateOutline: "Regenerate outline",
+    outlinePending: "The outline is unavailable. Learning blocks are shown for now. Retry in Outline.",
     regenerateDetailed: "Regenerate interpretation",
     regenerateHigh: "Regenerate detailed",
     regenerateFullStudy: "Regenerate all",
@@ -4226,6 +4228,7 @@ export function App() {
               <small>
                 {translatedTranscript.length ? copy.translationReady : selected?.transcript.length ? copy.subtitlesReady : copy.studyActionHint}
               </small>
+              {selectedStudy?.outline_pending && <span role="status" className="outline-pending">{copy.outlinePending}</span>}
             </div>
           ) : null}
           <StudyView
@@ -7466,7 +7469,7 @@ function StudyView({
     return (
       <div className="study-scroll">
         <section className="guide-lead">
-          <h2 title={study.one_line}>{compactGuideSummary(study.one_line)}</h2>
+          <h2>{study.one_line}</h2>
           {study.time_map.length ? (
             <p>{formatCountMessage(copy.studyBlockCount, study.time_map.length)}</p>
           ) : null}
@@ -7488,11 +7491,8 @@ function StudyView({
     return <OutlineStudy copy={copy} nodes={study.outline} currentTime={currentTime} onSeek={onSeek} />;
   }
 
-  if (tab === "detailed") {
-    return <TextStudy text={study.detailed_notes} currentTime={currentTime} onSeek={onSeek} />;
-  }
-
-  return <TextStudy text={study.high_fidelity_text} currentTime={currentTime} onSeek={onSeek} />;
+  const text = tab === "detailed" ? study.detailed_notes : study.high_fidelity_text;
+  return <TextStudy text={text} timeMap={study.time_map} currentTime={currentTime} onSeek={onSeek} />;
 }
 
 function OutlineStudy({
@@ -7639,8 +7639,13 @@ function OutlineTree({
   );
 }
 
-function TextStudy({ text, currentTime, onSeek }: { text: string; currentTime: number; onSeek: (seconds: number) => void }) {
-  const sections = parseTextStudySections(text);
+function TextStudy({ text, timeMap, currentTime, onSeek }: {
+  text: string;
+  timeMap: StudyMaterial["time_map"];
+  currentTime: number;
+  onSeek: (seconds: number) => void;
+}) {
+  const sections = useMemo(() => parseTextStudySections(text, timeMap), [text, timeMap]);
   const sectionRefs = useRef<Array<HTMLElement | null>>([]);
   const activeIndex = findActiveStudySectionIndex(sections, currentTime);
 
@@ -7680,7 +7685,7 @@ function MarkdownBlock({ line }: { line: string }) {
   if (!line.trim()) {
     return <p className="blank-line">&nbsp;</p>;
   }
-  const heading = line.match(/^(#{1,3})\s+(.+)$/);
+  const heading = line.match(/^ {0,3}(#{1,6})\s+(.+)$/);
   if (heading) {
     return <h3 className="md-heading">{renderInlineMarkdown(heading[2])}</h3>;
   }
@@ -7706,10 +7711,22 @@ function renderInlineMarkdown(text: string): ReactNode[] {
   });
 }
 
-function parseTextStudySections(text: string): Array<{ label: string; seconds: number; title: string; body: string[] }> {
+function parseTextStudySections(text: string, timeMap: StudyMaterial["time_map"]) {
   const sections: Array<{ label: string; seconds: number; title: string; body: string[] }> = [];
-  for (const line of text.split("\n")) {
-    const parsed = parseTimestampLine(line);
+  const lines = text.split(/\r?\n/);
+  // A quoted example can start with a timestamp, too. Follow the exact ordered
+  // headers supplied by the generator when they resolve the entire map. Older
+  // courses with a different map still use their original timestamp headings.
+  const headers = new Set<number>();
+  for (const [index, line] of lines.entries()) {
+    const range = timeMap[headers.size];
+    if (!range) break;
+    const span = formatTime(range.start) + "-" + formatTime(range.end);
+    if (line === "[" + span + "] " + range.title || line === span + " " + range.title) headers.add(index);
+  }
+  const matched = headers.size > 0 && headers.size === timeMap.length;
+  for (const [index, line] of lines.entries()) {
+    const parsed = !matched || headers.has(index) ? parseTimestampLine(line) : null;
     if (parsed) {
       sections.push({ label: parsed.label, seconds: parsed.seconds, title: parsed.text, body: [] });
       continue;
@@ -8446,23 +8463,6 @@ function findExistingItemForUrl(items: CourseSummary[], sourceUrl: string): Cour
   return items.find((item) => canonicalSourceKey(item.source_url) === sourceKey) ?? null;
 }
 
-function compactGuideSummary(text: string): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  const zhMatch = normalized.match(/(\d+\s*个学习块)[：:]\s*(.+)$/);
-  if (zhMatch) {
-    return `${zhMatch[1]}：${firstCompleteSentence(zhMatch[2], "zh-CN")}`;
-  }
-  const jaMatch = normalized.match(/(\d+\s*個の学習ブロック)[：:]\s*(.+)$/);
-  if (jaMatch) {
-    return `${jaMatch[1]}：${firstCompleteSentence(jaMatch[2], "ja")}`;
-  }
-  const enMatch = normalized.match(/(\d+\s*learning blocks)[：:]\s*(.+)$/i);
-  if (enMatch) {
-    return `${enMatch[1]}: ${firstCompleteSentence(enMatch[2], "en")}`;
-  }
-  return firstCompleteSentence(normalized, "zh-CN");
-}
-
 function hasStudyMaterial(study: StudyMaterial | null): boolean {
   if (!study) return false;
   return Boolean(
@@ -8500,23 +8500,6 @@ function studyTaskStatusLabel(status: StudyQueueTaskStatus, copy: (typeof COPY)[
 
 function formatCountMessage(template: string, count: number): string {
   return template.replace("{count}", String(count));
-}
-
-function firstCompleteSentence(text: string, language: OutputLanguage): string {
-  const normalized = text.trim();
-  const sentenceMatch = normalized.match(/^(.+?[。.!?？])\s*/);
-  const sentence = sentenceMatch?.[1] ?? normalized;
-  const softLimit = language === "en" ? 110 : 78;
-  if (sentence.length <= softLimit) return sentence;
-  const clauses = sentence.split(/([，,；;、])/);
-  let result = "";
-  for (let index = 0; index < clauses.length; index += 2) {
-    const chunk = `${clauses[index] ?? ""}${clauses[index + 1] ?? ""}`;
-    if (!chunk.trim()) continue;
-    if (result && result.length + chunk.length > softLimit) break;
-    result += chunk;
-  }
-  return result.trim() || sentence;
 }
 
 function findActiveSegment(segments: TranscriptSegment[], currentTime: number): TranscriptSegment | undefined {

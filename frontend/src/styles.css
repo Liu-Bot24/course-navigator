@@ -3875,6 +3875,13 @@ body.is-resizing-layout {
   white-space: nowrap;
 }
 
+.study-actions .outline-pending {
+  grid-column: 1 / -1;
+  color: #874500;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .study-primary-action {
   display: inline-flex;
   height: 32px;
@@ -3929,6 +3936,7 @@ body.is-resizing-layout {
 }
 
 .guide-lead h2 {
+  overflow-wrap: anywhere;
   margin: 0;
   color: #111827;
   font-size: 16px;
