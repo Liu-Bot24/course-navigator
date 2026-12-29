@@ -239,15 +239,24 @@ fn calibrate(n: &V, blocks: &[V]) -> V {
         .find_iter(string(&n["id"]))
         .filter_map(|m| blocks.iter().find(|b| b["id"] == m.as_str()))
         .collect();
-    // Some providers prefix each child's id with all of its parent's block ids.
-    // Preserve a unique, whole-block interval when BOTH supplied times identify
-    // it (the model sees second-resolution clocks). Keep merged intervals and
-    // ambiguous or unsupported times on the ordinary union path.
+    // A merged topic's prefix may be inherited all the way to a leaf.
+    // A subrange can identify a unique owner but cannot invent a seek time.
     if references.len() > 1 {
         let mut matching = references.iter().copied().filter(|b| {
-            ["start", "end"]
+            let whole = ["start", "end"]
                 .iter()
-                .all(|k| n[*k].as_f64().is_some_and(|t| (t - num(&b[*k])).abs() < 1.))
+                .all(|k| n[*k].as_f64().is_some_and(|t| (t - num(&b[*k])).abs() < 1.));
+            let inside = children.is_empty()
+                && n["start"]
+                    .as_f64()
+                    .zip(n["end"].as_f64())
+                    .is_some_and(|(a, z)| {
+                        a < z
+                            && a >= num(&b["start"]).floor()
+                            && z <= num(&b["end"])
+                            && z > num(&b["start"])
+                    });
+            (whole || inside)
                 && children.iter().all(|c| {
                     num(&c["start"]) >= num(&b["start"]) && num(&c["end"]) <= num(&b["end"])
                 })

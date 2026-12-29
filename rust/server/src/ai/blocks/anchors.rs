@@ -81,38 +81,44 @@ fn trim_end(node: &mut V, end: f64) {
     }
 }
 
-// Return the latest start in this subtree. A new sibling can close the previous
-// interval only when no existing descendant would lie beyond that interval.
-fn align(node: &mut V, raw: &V, source: &[V], inherited: Option<f64>) -> f64 {
-    let original = num(&node["start"]);
-    // Missing evidence is not evidence for a return to the block opening.
-    // Share the parent's or preceding sibling's position when it falls in
-    // this interval. A verified earlier utterance still takes precedence.
-    let mut start = match inherited {
-        None => original,
-        Some(at) => position(source, raw, node)
-            .or_else(|| (at >= original && at < num(&node["end"])).then_some(at))
-            .unwrap_or(original),
-    };
+// Resolve verified evidence bottom-up, before applying any inherited times.
+// An unlocated child cannot pull a verified parent back to the block opening.
+fn locate(node: &mut V, raw: &V, source: &[V], root: bool) -> Option<f64> {
+    let (a, z) = (num(&node["start"]), num(&node["end"]));
+    let mut first = position(source, raw, node);
+    if let Some(children) = node["children"].as_array_mut() {
+        for (child, entry) in children
+            .iter_mut()
+            .zip(list(&raw["children"]).iter().filter(|c| c.is_object()))
+        {
+            if let Some(t) = locate(child, entry, source, false).filter(|t| (a..z).contains(t)) {
+                first = Some(first.map_or(t, |p| p.min(t)));
+            }
+        }
+    }
+    if !root {
+        if let Some(at) = first {
+            node["start"] = json!(at);
+        }
+    }
+    first
+}
+
+// Propagate the latest position in reading order, not just the previous
+// heading. Keep shared-caption siblings together until a later cue starts.
+fn align(node: &mut V, floor: f64) -> f64 {
+    let mut start = num(&node["start"]);
+    if floor > start && floor < num(&node["end"]) {
+        start = floor;
+        node["start"] = json!(start);
+    }
     let mut latest = start;
     if let Some(children) = node["children"].as_array_mut() {
         let mut group_start = 0;
         let mut group_latest = f64::NEG_INFINITY;
-        let mut fallback = start;
-        for (i, entry) in list(&raw["children"])
-            .iter()
-            .filter(|x| x.is_object())
-            .enumerate()
-        {
-            let Some(child) = children.get_mut(i) else {
-                break;
-            };
-            let last = align(child, entry, source, Some(fallback));
-            let current = num(&child["start"]);
-            fallback = current;
-            if current >= original {
-                start = start.min(current);
-            }
+        for i in 0..children.len() {
+            let last = align(&mut children[i], latest);
+            let current = num(&children[i]["start"]);
             latest = latest.max(last);
             // Several details can share a single caption. Close the entire
             // group together so its first button cannot stay active too long.
@@ -129,16 +135,15 @@ fn align(node: &mut V, raw: &V, source: &[V], inherited: Option<f64>) -> f64 {
             }
         }
     }
-    if start > original {
-        node["start"] = json!(start);
-    }
     latest
 }
 
 pub(super) fn timed(raw: &V, validated: &V, blocks: &[V], source: &[V]) -> V {
     let mut adjusted = calibrate(validated, blocks);
     if !source.is_empty() {
-        align(&mut adjusted, raw, source, None);
+        locate(&mut adjusted, raw, source, true);
+        let start = num(&adjusted["start"]);
+        align(&mut adjusted, start);
     }
     adjusted
 }
@@ -147,6 +152,50 @@ pub(super) fn timed(raw: &V, validated: &V, blocks: &[V], source: &[V]) -> V {
 mod tests {
     use super::super::normalize_outline;
     use super::*;
+
+    #[test]
+    fn navigation_follows_the_previous_subtree_and_promotes_real_descendants() {
+        let blocks = [json!({"id":"block-1","start":0.0,"end":80.0})];
+        let source = [
+            json!({"start":20.0,"text":"lead"}),
+            json!({"start":40.0,"text":"example"}),
+            json!({"start":60.0,"text":"return"}),
+        ];
+        let mut raw = json!({"id":"block-1","children":[
+           {"id":"block-1-a","cue":1,"quote":"lead","children":[{"id":"block-1-a1","cue":2,"quote":"example"}]},
+           {"id":"block-1-b"}
+        ]});
+        let first = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        assert_eq!(first["children"][1]["start"], 40.);
+        raw["children"][1]["children"] = json!([{"id":"block-1-b1","cue":3,"quote":"return"}]);
+        let next = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        assert_eq!(next["start"], 0.);
+        assert_eq!(next["children"][1]["start"], 60.);
+        assert_eq!(next["children"][0]["end"], 60.);
+        assert_eq!(next["children"][0]["children"][0]["end"], 60.);
+    }
+
+    #[test]
+    fn navigation_narrows_a_grandchild_only_when_its_owning_interval_is_unambiguous() {
+        let blocks = [
+            json!({"id":"block-1","start":0.0,"end":40.0}),
+            json!({"id":"block-2","start":40.0,"end":80.0}),
+        ];
+        let mut raw = json!({"id":"block-1_block-2","start":0,"end":80,"children":[
+           {"id":"block-1-a","start":0,"end":40},
+           {"id":"block-1_block-2-b","start":40,"end":80,"children":[
+             {"id":"block-1_block-2-sub","start":60,"end":80}
+           ]}
+        ]});
+        let fixed = timed(&raw, &normalize_outline(&raw), &blocks, &[]);
+        assert_eq!(fixed["start"], 0.);
+        assert_eq!(fixed["end"], 80.);
+        assert_eq!(fixed["children"][1]["start"], 40.);
+        assert_eq!(fixed["children"][1]["children"][0]["start"], 40.);
+        raw["children"][1]["children"][0]["start"] = json!(25.0);
+        let cross = timed(&raw, &normalize_outline(&raw), &blocks, &[]);
+        assert_eq!(cross["children"][1]["start"], 0.);
+    }
 
     #[test]
     fn no_evidence_or_malformed_evidence_keeps_block_start() {
