@@ -5,7 +5,6 @@ use translation::{cjk, time};
 mod anchors;
 mod assignment;
 mod continuity;
-mod headings;
 mod sentences;
 use sentences::{pairs, Cue};
 fn span(x: &V) -> String {
@@ -587,9 +586,6 @@ impl Run<'_> {
                     }
                 }
             }
-        }
-        if mode != "detailed" && self.req["section"] != "detailed" {
-            headings::add(self, p, &pending, &mut blocks, whole).await?;
         }
         Ok(blocks)
     }
