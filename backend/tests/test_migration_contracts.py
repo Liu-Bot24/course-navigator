@@ -33,8 +33,7 @@ def test_public_routes_and_schema():
              include_in_schema=route.include_in_schema)
         for route in app.routes if isinstance(route, APIRoute)
     ]
-    # Check every old field against the frozen 0.1.9 schema and explicitly
-    # describe each additive change. Do not edit the original snapshots.
+    # Keep checking the complete frozen 0.1.9 surface, plus the P3 addition.
     added = dict(path="/api/library-summary", methods=["GET"], name="library_summary", include_in_schema=True)
     routes.remove(added)
     assert routes == snapshot("routes")
@@ -44,11 +43,4 @@ def test_public_routes_and_schema():
     schemas = schema["components"]["schemas"].copy()
     assert schemas.pop("CourseSummary")["properties"]["has_transcript"]["type"] == "boolean"
     schema["components"] = {**schema["components"], "schemas": schemas}
-    expected = snapshot("openapi")
-    for model in ("StudyMaterial-Input", "StudyMaterial-Output"):
-        study = expected["components"]["schemas"][model]
-        assert "outline_pending" not in study["properties"]
-        study["properties"]["outline_pending"] = {
-            "default": False, "title": "Outline Pending", "type": "boolean",
-        }
-    assert schema == expected
+    assert schema == snapshot("openapi")

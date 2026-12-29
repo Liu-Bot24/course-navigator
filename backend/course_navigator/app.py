@@ -166,7 +166,7 @@ def _merge_partial_study(existing: StudyMaterial | None, partial: StudyMaterial)
         merged.high_fidelity_text = existing.high_fidelity_text
     if not merged.translated_transcript and existing.translated_transcript:
         merged.translated_transcript = [entry.model_copy(deep=True) for entry in existing.translated_transcript]
-    if not merged.prerequisites and existing.prerequisites and not (partial.beginner_focus and partial.experienced_guidance):
+    if not merged.prerequisites and existing.prerequisites:
         merged.prerequisites = list(existing.prerequisites)
     if not merged.thought_prompts and existing.thought_prompts:
         merged.thought_prompts = list(existing.thought_prompts)
@@ -410,12 +410,11 @@ def create_app(
         future.add_done_callback(finished)
 
     def _commit_job_result(job_id: str, item: CourseItem, changes: dict[str, object], message: str,
-                           *, input_key: Callable[[CourseItem], object] = study_input,
-                           phase: str = "complete") -> CourseItem:
+                           *, input_key: Callable[[CourseItem], object] = study_input) -> CourseItem:
         with library.lock, jobs_lock:
             _raise_if_job_cancelled(job_id)
             updated = library.update(item, changes, input_key=input_key)
-            _set_job(job_id, status="succeeded", phase=phase, progress=100, message=message)
+            _set_job(job_id, status="succeeded", phase="complete", progress=100, message=message)
             return updated
 
     def _existing_course_for_url(url: str, items: list[CourseItem] | None = None) -> CourseItem | None:
@@ -1560,12 +1559,7 @@ def create_app(
         try:
             _raise_if_study_job_cancelled(job_id)
             item = _job_item(job_id, item_id)
-            compatible = study_learning_usable(
-                item.study, item.title, item.transcript, output_language, item.transcript_language, item.metadata)
-            if item.study and item.study.outline_pending:
-                compatible = study_cache_matches(
-                    item.study, item.title, item.transcript, output_language, item.transcript_language, item.metadata)
-            draft = item.study.model_copy(deep=True) if item.study and compatible else None
+            draft = item.study.model_copy(deep=True) if item.study else None
 
             def save_partial_translation(segments) -> None:
                 nonlocal draft
@@ -1604,12 +1598,7 @@ def create_app(
             _raise_if_study_job_cancelled(job_id)
             study = stamp_study_cache(study, item.title, item.transcript, output_language,
                                       item.transcript_language, item.metadata)
-            if study.outline_pending:
-                _commit_job_result(job_id, item, {"study": study},
-                                   "大纲未生成，其他学习材料已保存。可单独重新生成大纲。", phase="partial")
-            else:
-                _commit_job_result(job_id, item, {"study": study},
-                                   "学习材料已生成" if section == "all" else "学习材料局部已更新")
+            _commit_job_result(job_id, item, {"study": study}, "学习材料已生成")
         except (StudyJobCancelled, JobCancelled, LlmCancelled):
             _finish_cancelled_study_job(job_id)
             return
@@ -1617,6 +1606,8 @@ def create_app(
             logger.exception("Study job failed: job_id=%s item_id=%s", job_id, item_id)
             _set_job(job_id, status="failed", progress=100, phase="failed", message="学习材料生成失败", error=str(exc))
             return
+        _set_job(job_id, status="succeeded", progress=100, phase="complete",
+                 message="学习材料已生成" if section == "all" else "学习材料局部已更新")
 
     def _run_translation_job(job_id: str, item_id: str, output_language: str) -> None:
         with _study_item_lock(item_id):
@@ -1672,8 +1663,6 @@ def create_app(
                 raise ValueError("字幕翻译结果不完整，请重试。")
             study.translation_complete = True
             source_language = item.transcript_language
-            study.outline_pending = bool(item.study and item.study.outline_pending and study_cache_matches(
-                item.study, item.title, item.transcript, output_language, source_language, item.metadata))
             learning_complete = study_learning_usable(
                 item.study, item.title, item.transcript, output_language, source_language, item.metadata)
             study = stamp_study_cache(study, item.title, item.transcript, output_language,

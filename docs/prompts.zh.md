@@ -1,6 +1,6 @@
 # Course Navigator 内置 Prompt 中文审阅稿
 
-桌面端和 NAS 服务使用 [Rust 提示词模板](../rust/server/src/ai/prompts/)，由 [学习材料生成流程](../rust/server/src/ai/study.rs) 组织调用。Python 参考实现从同一目录读取本次涉及的模板。调整提示词时请同步更新本说明，并运行 [两端请求和保存结果对照测试](../rust/tests/test_generation.py)。
+桌面端和 NAS 服务使用 [Rust 提示词模板](../rust/server/src/ai/prompts/)，由 [学习材料生成流程](../rust/server/src/ai/study.rs) 组织调用。调整提示词时请同步更新本说明，运行 [Rust 生成测试](../rust/server/src/ai/tests.rs)，对照修改前后的请求、材料和播放定位。
 
 JSON 格式有误时，同一模型最多修复一次。解读和回顾只交付字段要求和完整的待修回复。修复后要比对原文，防止漏字、删段或改写。模型明确报告截断、正文没有闭合、待修回复长于 24,000 个字符，或无法确认正文完整时，程序拒收。合法的长回复不受这个修复门槛限制。其他任务沿用各自的格式约定。
 
