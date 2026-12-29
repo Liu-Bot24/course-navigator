@@ -1,7 +1,7 @@
 name: course-navigator
 services:
   app:
-    image: course-navigator:0.2.3
+    image: course-navigator:0.2.4
     restart: unless-stopped
     stop_grace_period: 30s
     read_only: true

@@ -30,6 +30,28 @@ Course Navigator 是一个视频课程学习工作台。你可以粘贴视频链
 
 NAS 需要识别语音时，默认使用已连接电脑的 Whisper。也可以在「字幕来源」里选择「ASR 接口」。两种方式都由 NAS 保存字幕，无需同步课程库。
 
+## 版本与分支
+
+桌面端和 NAS 服务都从 **`main`** 开发，当前源码版本为 **0.2.4**。下载安装包请看 [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest)。安装包与 Homebrew Cask 跟随正式发布，版本可能落后于源码。
+
+| 分支 | 用途 |
+| --- | --- |
+| [main](https://github.com/Liu-Bot24/course-navigator/tree/main) | 桌面端、网页、NAS 服务和只读 [Android TV 客户端](android-tv/README.md)。桌面端与 NAS 共用 Rust 后端。电视客户端独立编号。 |
+| [legacy/python-0.1.9](https://github.com/Liu-Bot24/course-navigator/tree/legacy/python-0.1.9) | 以 [v0.1.9](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.1.9) 为准，存档最后正式发布的 Python 桌面版。 |
+| [codex/ipad-ios-app](https://github.com/Liu-Bot24/course-navigator/tree/codex/ipad-ios-app) | 早期 iPhone 和 iPad 客户端，有独立的版本记录。 |
+
+### 0.2.x 源码演进
+
+| 版本 | 主要变化 |
+| --- | --- |
+| [0.2.4](https://github.com/Liu-Bot24/course-navigator/commit/639e5914b489b4a6db43392bae7d73e432739af9) | 新安装默认使用本机，NAS 可按需开启。完善导览的初学与进阶建议、按字幕定位的大纲、解读和课堂回顾。较长的回顾可按讲解阶段显示小标题。 |
+| [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | NAS 默认使用已连接电脑的本地算力转写，用户可手动选择 ASR 接口。 |
+| [0.2.2](https://github.com/Liu-Bot24/course-navigator/commit/53537d1e4ee80fc8bb0ca4db565492e3bdf4bcf8) | 启动器可切换本机和 NAS 网页服务，支持直接编辑共享课程库。 |
+| [0.2.1](https://github.com/Liu-Bot24/course-navigator/commit/522b795f99bdfcd25ae14cbb45822916233be89c) | 增加可选的双向同步，按课程选择内容并记住决定。 |
+| [0.2.0](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.0) | 桌面端开始内置 Rust 服务，沿用原有课程和设置。 |
+
+[v0.2.1-arm64.1](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.1-arm64.1) 是基于 0.2.0 的 Windows ARM64 预发布安装包，不包含后来加入的 NAS 同步。
+
 ## 0.2.0 更新内容
 
 以下是 0.2.0 相对 0.1.9 的主要改进。课程、字幕、学习材料和设置的用法不变，升级后原有课程库和设置可以直接继续使用。

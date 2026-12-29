@@ -30,6 +30,28 @@ New installations use a local workspace. To share courses, turn on **启用 NAS*
 
 When speech recognition is needed, the NAS uses Whisper on a connected computer by default. Select **ASR API** under **Subtitle source** to use a configured service instead. Both options save captions directly to the NAS without a library sync.
 
+## Versions and branches
+
+Desktop and NAS development follows **`main`**, currently at **0.2.4** in source. See [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest) for installers. Installers and the Homebrew cask follow published releases and can lag behind the source tree.
+
+| Branch | Purpose |
+| --- | --- |
+| [main](https://github.com/Liu-Bot24/course-navigator/tree/main) | Desktop app, web interface, NAS service, and the read-only [Android TV client](android-tv/README.md). Desktop and NAS share the Rust backend. The TV client has its own version number. |
+| [legacy/python-0.1.9](https://github.com/Liu-Bot24/course-navigator/tree/legacy/python-0.1.9) | Archive of [v0.1.9](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.1.9), the last stable desktop release with a Python backend. |
+| [codex/ipad-ios-app](https://github.com/Liu-Bot24/course-navigator/tree/codex/ipad-ios-app) | Earlier iPhone and iPad client with a separate version history. |
+
+### 0.2.x source history
+
+| Version | Changes |
+| --- | --- |
+| [0.2.4](https://github.com/Liu-Bot24/course-navigator/commit/639e5914b489b4a6db43392bae7d73e432739af9) | New installations use a local library by default. NAS access is optional. Study material improvements cover advice for both experience levels, transcript-based outline navigation, interpretation, and chronological recaps with optional subheadings for longer passages. |
+| [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | The NAS uses a connected desktop for transcription by default. Users can select an ASR API instead. |
+| [0.2.2](https://github.com/Liu-Bot24/course-navigator/commit/53537d1e4ee80fc8bb0ca4db565492e3bdf4bcf8) | The launcher can open the local app or the NAS web service for direct access to a shared library. |
+| [0.2.1](https://github.com/Liu-Bot24/course-navigator/commit/522b795f99bdfcd25ae14cbb45822916233be89c) | Optional two-way sync remembers which courses and content to sync. |
+| [0.2.0](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.0) | The desktop app embeds the Rust service and retains existing courses and settings. |
+
+The Windows ARM64 preview [v0.2.1-arm64.1](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.1-arm64.1) was built on 0.2.0 and predates NAS sync.
+
 ## What's New in 0.2.0
 
 These are the main improvements in 0.2.0 over 0.1.9. Courses, subtitles, study material and settings work as before, and an upgrade keeps your existing course library and settings.
