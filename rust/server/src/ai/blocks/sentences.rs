@@ -37,10 +37,19 @@ fn cuts(text: &str) -> Vec<usize> {
         }
         if stop == "." {
             // Ignore dotted initials, short titles, decimals, file names and links.
-            let word = text[..i].split_whitespace().next_back().unwrap_or("");
+            let mut words = text[..i].split_whitespace().rev();
+            let word = words.next().unwrap_or("");
+            let numbered = word.chars().all(|c| c.is_ascii_digit())
+                && words.next().is_none_or(|before| {
+                    matches!(
+                        before.to_ascii_lowercase().as_str(),
+                        "chapter" | "section" | "part" | "step"
+                    )
+                });
             if !rest.starts_with(char::is_whitespace)
                 || word.contains('.')
                 || word.chars().count() == 1
+                || numbered
                 || matches!(
                     word,
                     "Mr" | "Ms" | "Mrs" | "Dr" | "Prof" | "St" | "etc" | "vs"
@@ -140,7 +149,9 @@ pub(super) fn finish_contrast<'a>(
     if begins.starts_with("但凡")
         || ![
             "but ",
+            "but,",
             "yet ",
+            "yet,",
             "however,",
             "however ",
             "nevertheless,",
@@ -205,6 +216,28 @@ mod tests {
             line,
             source,
             translation,
+        }
+    }
+
+    #[test]
+    fn boundary_preserves_numbered_headings_and_short_qualifications() {
+        assert!(cuts("10. Next topic").is_empty());
+        assert!(cuts("12.3. Other topic").is_empty());
+        assert!(cuts("Section 10. Next topic").is_empty());
+        assert_eq!(cuts("We can stop. Another idea.").len(), 1);
+        assert_eq!(cuts("It cost 80. Another idea.").len(), 1);
+        for word in ["But,", "Yet,"] {
+            let a = json!({"start":0,"end":3,"text":format!("This works. {word} only here.")});
+            let b = json!({"start":3,"end":6,"text":"Another case."});
+            let mut left = vec![cue(&a, "This works.", "可行。")];
+            let tail = format!("{word} only here.");
+            let mut right = vec![
+                cue(&a, &tail, "但只限这里。"),
+                cue(&b, "Another case.", "再看一例。"),
+            ];
+            finish_contrast(&mut left, &mut right, &a);
+            assert_eq!(left.len(), 2);
+            assert_eq!(right[0].source, "Another case.");
         }
     }
 

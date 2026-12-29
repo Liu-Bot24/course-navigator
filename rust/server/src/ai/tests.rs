@@ -262,7 +262,7 @@ async fn full_generation_and_section_reuse() {
 }
 
 #[tokio::test]
-async fn recap_only_keeps_other_layers_and_uses_the_same_map_on_the_next_run() {
+async fn single_layer_keeps_other_layers_and_uses_the_same_map_on_the_next_run() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let log = calls.clone();
     let handler = move |Json(v): Json<V>| {
@@ -279,6 +279,10 @@ async fn recap_only_keeps_other_layers_and_uses_the_same_map_on_the_next_run() {
                 assert!(user.contains("One line."));
                 assert!(!user.contains("Unrelated child"));
                 ("recap", json!({"high_fidelity_text":"New account"}))
+            } else if system.starts_with("Write the interpretation") {
+                assert!(user.contains("One line."));
+                assert!(!user.contains("Unrelated child"));
+                ("notes", json!({"detailed_notes":"New explanation"}))
             } else if system.starts_with("Extract") {
                 (
                     "structure",
@@ -298,40 +302,43 @@ async fn recap_only_keeps_other_layers_and_uses_the_same_map_on_the_next_run() {
     let service = service(&dir);
     let mut r = task(&service, &base);
     r.req["output_language"] = json!("en");
-    r.req["section"] = json!("high");
-    for has_map in [true, false] {
-        calls.lock().unwrap().clear();
-        let mut s = empty_study("Earlier guide");
-        s["context_summary"] = json!("Existing summary");
-        s["experienced_guidance"] = json!(["Keep this"]);
-        s["high_fidelity_text"] = json!("Old account");
-        if has_map {
-            s["time_map"] = json!([{"start":0,"end":60,"title":"Existing","summary":"A"}]);
-            s["detailed_notes"] = json!("");
-        } else {
-            s["detailed_notes"] = json!("Keep the old interpretation");
-            s["outline"] = json!([{"id":"block-1","children":[{"start":99,"end":110,"title":"Unrelated child"}]}]);
+    for (section, call) in [("high", "learn:recap"), ("detailed", "learn:notes")] {
+        r.req["section"] = json!(section);
+        for has_map in [true, false] {
+            calls.lock().unwrap().clear();
+            let mut s = empty_study("Earlier guide");
+            s["context_summary"] = json!("Existing summary");
+            s["experienced_guidance"] = json!(["Keep this"]);
+            s["high_fidelity_text"] = json!("Old account");
+            if has_map {
+                s["time_map"] = json!([{"start":0,"end":60,"title":"Existing","summary":"A"}]);
+                s["detailed_notes"] = json!("");
+            } else {
+                s["detailed_notes"] = json!("Keep the old interpretation");
+                s["outline"] = json!([{"id":"block-1","children":[{"start":99,"end":110,"title":"Unrelated child"}]}]);
+            }
+            let mut old = r.stamp(s, true);
+            Arc::make_mut(&mut r.item)["study"] = old.clone();
+            let next = r.study().await.unwrap();
+            let title = if has_map { "Existing" } else { "Recovered" };
+            if has_map {
+                assert_eq!(calls.lock().unwrap().as_slice(), [call]);
+            } else {
+                assert_eq!(calls.lock().unwrap().as_slice(), ["main:ranges", call]);
+                assert_eq!(next["time_map"][0]["title"], title);
+                old["time_map"] = next["time_map"].clone();
+            }
+            if section == "high" {
+                old["high_fidelity_text"] = json!(format!("[00:00-01:00] {title}\nNew account"));
+            } else {
+                old["detailed_notes"] = json!(format!("00:00-01:00 {title}\nNew explanation"));
+            }
+            assert_eq!(next, old);
+            calls.lock().unwrap().clear();
+            Arc::make_mut(&mut r.item)["study"] = next.clone();
+            assert_eq!(r.study().await.unwrap(), next);
+            assert_eq!(calls.lock().unwrap().as_slice(), [call]);
         }
-        let mut old = r.stamp(s, true);
-        Arc::make_mut(&mut r.item)["study"] = old.clone();
-        let next = r.study().await.unwrap();
-        let title = if has_map { "Existing" } else { "Recovered" };
-        if has_map {
-            assert_eq!(calls.lock().unwrap().as_slice(), ["learn:recap"]);
-        } else {
-            assert_eq!(
-                calls.lock().unwrap().as_slice(),
-                ["main:ranges", "learn:recap"]
-            );
-            assert_eq!(next["time_map"][0]["title"], title);
-            old["time_map"] = next["time_map"].clone();
-        }
-        old["high_fidelity_text"] = json!(format!("[00:00-01:00] {title}\nNew account"));
-        assert_eq!(next, old);
-        calls.lock().unwrap().clear();
-        Arc::make_mut(&mut r.item)["study"] = next.clone();
-        assert_eq!(r.study().await.unwrap(), next);
-        assert_eq!(calls.lock().unwrap().as_slice(), ["learn:recap"]);
     }
     h.abort();
 }
@@ -606,9 +613,11 @@ async fn learning_workers_keep_in_flight_successes() {
     let (base, h) = local(Router::new().route("/chat/completions", post(handler))).await;
     let dir = tempfile::tempdir().unwrap();
     let s = service(&dir);
-    let r = task(&s, &base);
-    let ranges =
-        vec![json!({"start":0.,"end":60.,"title":"Block","summary":"x","priority":"skim"}); 3];
+    let mut r = task(&s, &base);
+    let ranges: Vec<_>=(0..3).map(|i|json!({"start":i*60,"end":(i+1)*60,"title":"Block","summary":"x","priority":"skim"})).collect();
+    Arc::make_mut(&mut r.item)["transcript"] = json!((0..3)
+        .map(|i| json!({"start":i*60,"end":(i+1)*60,"text":"One line."}))
+        .collect::<Vec<_>>());
     let blocks = r
         .blocks(
             &r.provider(&["learning"]).unwrap(),

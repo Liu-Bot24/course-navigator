@@ -200,15 +200,13 @@ impl Run<'_> {
                 }
                 _ => {
                     self.progress(20, section, &format!("正在重新生成{label}"))?;
-                    // A recap depends on the speech, never on the presence of
-                    // an interpretation. Avoid regenerating unrelated layers.
+                    // Both prose layers depend on the speech and time map.
+                    // Regenerating either does not require generating the other.
                     let fresh;
                     let reset = ranges.is_empty();
                     let recap = section == "high";
-                    let mode = if reset && !recap { "all" } else { section };
                     let ranges = if reset {
-                        let provider = if recap { &global } else { &learning };
-                        fresh = self.ranges(provider, &prompt).await?;
+                        fresh = self.ranges(&global, &prompt).await?;
                         &fresh[..]
                     } else {
                         ranges
@@ -219,13 +217,11 @@ impl Run<'_> {
                             &prompt,
                             rows(&old["translated_transcript"]),
                             ranges,
-                            mode,
+                            section,
                             reset,
                         )
                         .await?;
-                    if reset && recap {
-                        // Publish the missing map together with a successful
-                        // recap. Leave any existing outline or notes intact.
+                    if reset {
                         s["time_map"] = json!(ranges);
                     }
                     let key = if recap {

@@ -7,6 +7,23 @@ mod assignment;
 mod continuity;
 mod sentences;
 use sentences::{pairs, Cue};
+#[cfg(test)]
+pub(super) fn verify_coverage(src: &[V], ranges: &[V]) {
+    for mode in ["all", "high", "detailed"] {
+        let groups = assignment::partition(src, ranges, src, mode).unwrap();
+        assert!(groups.iter().all(|x| !x.is_empty()));
+        let assigned = groups
+            .into_iter()
+            .flatten()
+            .map(|x| x.source)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            assigned,
+            src.iter().map(|x| string(&x["text"])).collect::<Vec<_>>(),
+            "{mode}"
+        );
+    }
+}
 fn span(x: &V) -> String {
     format!("{}-{}", time(num(&x["start"])), time(num(&x["end"])))
 }
@@ -479,9 +496,6 @@ impl Run<'_> {
         let groups = assignment::partition(self.lines(), ranges, translated, mode)?;
         let mut pending = vec![];
         for (i, original) in groups.into_iter().enumerate() {
-            if original.is_empty() {
-                continue;
-            }
             pending.push(Task {
                 i,
                 prose: original.clone(),

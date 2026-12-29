@@ -1,7 +1,7 @@
 //! Boundaries are navigation hints. A transcript cue belongs to one teaching
 //! passage even if it straddles a boundary, is instantaneous, or lies in a
 //! subsecond gap left by rounding the navigation clocks.
-use super::{bad, num, overlaps, string, Cue, HashMap, Result, V};
+use super::{bad, num, string, Cue, HashMap, Result, V};
 
 pub(super) fn partition<'a>(
     lines: &'a [V],
@@ -32,33 +32,15 @@ pub(super) fn partition<'a>(
             translation: string(&translate["text"]),
         }
     };
-    // A standalone interpretation can request independent, overlapping
-    // excerpts. Keep those requests independent of the recap partition.
-    if mode == "detailed" {
-        return Ok(ranges
-            .iter()
-            .map(|r| {
-                let mut window: Vec<_> = lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, x)| overlaps(x, r))
-                    .map(|(i, _)| cue(i))
-                    .collect();
-                if window.is_empty() {
-                    if let Some(i) = lines.iter().position(|x| {
-                        (num(&r["start"])..=num(&r["end"])).contains(&num(&x["start"]))
-                    }) {
-                        window.push(cue(i));
-                    }
-                }
-                window
-            })
-            .collect());
-    }
-
-    let invalid =
-        || bad("时间地图与字幕不匹配，无法完整生成回顾。请先核对字幕并重新生成学习地图。");
+    let invalid = || {
+        bad(if mode == "detailed" {
+            "时间地图与字幕不匹配，无法完整生成解读。请先核对字幕并重新生成学习地图。"
+        } else {
+            "时间地图与字幕不匹配，无法完整生成回顾。请先核对字幕并重新生成学习地图。"
+        })
+    };
     if ranges.is_empty()
+        || ranges.iter().any(|r| num(&r["end"]) < num(&r["start"]))
         || ranges
             .windows(2)
             .any(|w| num(&w[0]["start"]) >= num(&w[1]["start"]))
