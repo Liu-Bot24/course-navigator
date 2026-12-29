@@ -217,7 +217,17 @@ fn validate(payload: &V, source: &[V], lang: &str, s: &Strategy) -> Option<Vec<V
             let limit = occupied.get(i + 1).map_or(source.len(), |(i, _)| *i);
             let mut parts = fallback(&source[*first..limit], lang, s, Some(r));
             parts[0]["start"] = r["start"].clone();
-            parts.last_mut().unwrap()["end"] = r["end"].clone();
+            let tail = parts.last_mut().unwrap();
+            // A cue in a subsecond rounding gap belongs to the previous
+            // passage. If it starts the last split, stop at the next real
+            // boundary instead of giving that split a negative duration.
+            tail["end"] = if num(&tail["start"]) >= num(&r["end"]) {
+                occupied
+                    .get(i + 1)
+                    .map_or_else(|| r["end"].clone(), |(_, next)| next["start"].clone())
+            } else {
+                r["end"].clone()
+            };
             result.extend(parts);
         } else {
             result.push(r.clone());
@@ -323,6 +333,38 @@ mod tests {
             .collect()
     }
     use super::super::blocks::verify_coverage;
+    #[test]
+    fn long_split_never_ends_before_a_caption_in_a_rounding_gap() {
+        let example = cues(&[
+            (0., 60.),
+            (60., 130.),
+            (130., 200.),
+            (200.2, 200.8),
+            (200.9, 260.),
+        ]);
+        let groups = validate(
+            &json!({"blocks":cues(&[(0.,200.),(200.9,260.)])}),
+            &example,
+            "en",
+            &strategy("faithful"),
+        )
+        .unwrap();
+        assert!(groups.iter().all(|g| num(&g["start"]) <= num(&g["end"])));
+        verify_coverage(&example, &groups);
+        let source = cues(&[(0., 200.), (200.4, 200.8), (201., 250.)]);
+        let split = validate(
+            &json!({"blocks":cues(&[(0.,200.),(201.,250.)])}),
+            &source,
+            "en",
+            &strategy("faithful"),
+        )
+        .unwrap();
+        assert!(split
+            .iter()
+            .all(|group| num(&group["start"]) <= num(&group["end"])));
+        assert_eq!(split.last().unwrap()["start"], 201.);
+        verify_coverage(&source, &split);
+    }
     #[test]
     fn boundary_fallback_keeps_simultaneous_captions_in_one_passage() {
         let src = cues(&[(0., 5.), (0., 80.)]);

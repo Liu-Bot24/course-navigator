@@ -311,7 +311,13 @@ impl Run<'_> {
             .join("\n");
         let mut system = prompt!("outline_system", self.target());
         let mut user = prompt!("outline_user", self.title(), context, index);
-        let evidence = anchors::add_index(&mut system, &mut user, self.lines(), p.window());
+        let evidence = anchors::add_index(
+            &mut system,
+            &mut user,
+            self.lines(),
+            p.window(),
+            p.output_limit("outline", 5000),
+        );
         let v = p
             .chat(system, user, "outline", json!(0.25), 5000, 180)
             .await?;

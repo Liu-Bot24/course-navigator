@@ -28,6 +28,14 @@ const STOPS: &[char] = &['.', '?', '!', '。', '？', '！'];
 const CLOSE: &[char] = &['"', '\'', '”', '’', '」', '』', ')', '）', '】'];
 
 fn cuts(text: &str) -> Vec<usize> {
+    cuts_in(text, false)
+}
+
+const SECTION_WORDS: &[&str] = &[
+    "chapter", "section", "part", "step", "lesson", "module", "unit",
+];
+
+fn cuts_in(text: &str, continues_number: bool) -> Vec<usize> {
     let mut result = Vec::new();
     for (i, stop) in text.match_indices(STOPS) {
         let end = i + stop.len();
@@ -39,14 +47,23 @@ fn cuts(text: &str) -> Vec<usize> {
             // Ignore dotted initials, short titles, decimals, file names and links.
             let mut words = text[..i].split_whitespace().rev();
             let word = words.next().unwrap_or("");
-            let numbered = word.chars().all(|c| c.is_ascii_digit())
-                && words.next().is_none_or(|before| {
-                    matches!(
-                        before.to_ascii_lowercase().as_str(),
-                        "chapter" | "section" | "part" | "step"
-                    )
-                });
+            let numbered = !word.is_empty()
+                && word.chars().all(|c| c.is_ascii_digit())
+                && match words.next() {
+                    None => !continues_number,
+                    Some(before)
+                        if SECTION_WORDS.contains(&before.to_ascii_lowercase().as_str()) =>
+                    {
+                        // "Chapter 10. Topic" is a heading. "See Chapter 10.
+                        // Next..." finishes the reference before the new sentence.
+                        words.next().map_or(!continues_number, |prev| {
+                            prev.trim_end_matches(CLOSE).ends_with(STOPS)
+                        })
+                    }
+                    Some(before) => before.trim_end_matches(CLOSE).ends_with(STOPS),
+                };
             if !rest.starts_with(char::is_whitespace)
+                || word.is_empty()
                 || word.contains('.')
                 || word.chars().count() == 1
                 || numbered
@@ -68,8 +85,12 @@ impl<'a> Cue<'a> {
     // A translation can rearrange or merge clauses. Only transfer a fragment
     // when both sides have the same number of internal sentence boundaries.
     fn split(&self, first: bool) -> Option<(Self, Self)> {
-        let src = cuts(self.source);
-        let dst = cuts(self.translation);
+        self.split_in(first, false)
+    }
+
+    fn split_in(&self, first: bool, continues_number: bool) -> Option<(Self, Self)> {
+        let src = cuts_in(self.source, continues_number);
+        let dst = cuts_in(self.translation, continues_number);
         if src.is_empty() || src.len() != dst.len() {
             return None;
         }
@@ -97,24 +118,52 @@ pub(super) fn join<'a>(left: &mut Vec<Cue<'a>>, right: &mut Vec<Cue<'a>>) {
     };
     let gap = num(&b.line["start"]) - num(&a.line["end"]);
     let finished = |s: &str| s.trim_end().trim_end_matches(CLOSE).ends_with(STOPS);
+    let previous = a
+        .source
+        .split_whitespace()
+        .next_back()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut words = b.source.split_whitespace();
+    let lead = words.next().unwrap_or("").to_ascii_lowercase();
+    let numbered = |s: &str| {
+        s.strip_suffix('.')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|x| x.is_ascii_digit()))
+    };
+    let continues_number = (matches!(
+        previous.as_str(),
+        "in" | "from" | "see" | "of" | "to" | "through"
+    ) && SECTION_WORDS.contains(&lead.as_str())
+        && words.next().is_some_and(numbered))
+        || (matches!(
+            previous.as_str(),
+            "is" | "was" | "are" | "were" | "equals" | "totaled"
+        ) && numbered(&lead));
     if !(0.0..=2.0).contains(&gap)
         || a.source.trim().is_empty()
         || finished(a.source)
         || finished(a.translation)
-        || !b
-            .source
-            .trim_start()
-            .starts_with(|c: char| c.is_lowercase() || cjk(c))
+        || (!continues_number
+            && !b
+                .source
+                .trim_start()
+                .starts_with(|c: char| c.is_lowercase() || cjk(c)))
     {
         return;
     }
 
     // Prefer finishing the current sentence. If the next cue is itself
     // unfinished, move a trailing clause of the previous cue forward instead.
-    if let Some((prefix, rest)) = b.split(true) {
+    if let Some((prefix, rest)) = b.split_in(true, continues_number) {
         left.push(prefix);
         right[0] = rest;
-    } else if let Some((rest, tail)) = a.split(false) {
+        return;
+    }
+    // An ambiguous translation is not evidence to move a numbered cue.
+    if continues_number {
+        return;
+    }
+    if let Some((rest, tail)) = a.split(false) {
         *left.last_mut().unwrap() = rest;
         right.insert(0, tail);
     } else if right.len() > 1
@@ -146,7 +195,9 @@ pub(super) fn finish_contrast<'a>(
         return;
     }
     let begins = first.source.trim_start().to_lowercase();
-    if begins.starts_with("但凡")
+    if ["但凡", "但愿", "但願", "不过关", "不過關"]
+        .iter()
+        .any(|p| begins.starts_with(p))
         || ![
             "but ",
             "but,",
@@ -219,6 +270,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn similar_words_are_not_contrast_markers() {
+        for line in ["但愿能成功。", "不过关就再试。", "但凡可以。"] {
+            let a = json!({"start":0,"end":4,"text":format!("可以。{line}")});
+            let b = json!({"start":4,"end":8,"text":"其他。"});
+            let mut left = vec![cue(&a, "可以。", "可以。")];
+            let mut right = vec![cue(&a, line, line), cue(&b, "其他。", "其他。")];
+            finish_contrast(&mut left, &mut right, &a);
+            assert_eq!(right[0].source, line);
+        }
+    }
+    #[test]
+    fn section_numbers_and_final_counts_use_distinct_boundaries() {
+        assert_eq!(cuts("Done. 10. Caching"), vec![5]);
+        assert_eq!(cuts("讲完了。 10. 缓存").len(), 1);
+        assert!(cuts(". Next").is_empty());
+        assert_eq!(cuts("See Chapter 10. Next topic.").len(), 1);
+        assert!(cuts("Lesson 10. Next topic").is_empty());
+        assert!(cuts("Module 12. The aperture").is_empty());
+        assert_eq!(cuts("The count is 10. Next try.").len(), 1);
+        let a = json!({"start":0,"end":2,"text":"The count is"});
+        let b = json!({"start":2,"end":6,"text":"10. Next try."});
+        let mut left = vec![cue(&a, "The count is", "数量为")];
+        let mut right = vec![cue(&b, "10. Next try.", "十个。再试一次。")];
+        join(&mut left, &mut right);
+        assert_eq!(right[0].source, "Next try.");
+        assert_eq!(left.last().unwrap().source, "10.");
+        let mut left = vec![cue(&a, "we covered this in", "这部分见")];
+        let mut right = vec![cue(&b, "Chapter 10. Now we test", "第 10 章。现在测试")];
+        join(&mut left, &mut right);
+        assert_eq!(right[0].source, "Now we test");
+        assert_eq!(left.last().unwrap().source, "Chapter 10.");
+        let mut left = vec![cue(&a, "a new topic", "新话题")];
+        let mut right = vec![cue(&b, "Chapter 10. Caching", "第十章。缓存")];
+        join(&mut left, &mut right);
+        assert_eq!(right[0].source, "Chapter 10. Caching");
+    }
     #[test]
     fn boundary_preserves_numbered_headings_and_short_qualifications() {
         assert!(cuts("10. Next topic").is_empty());

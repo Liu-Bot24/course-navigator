@@ -9,13 +9,15 @@ pub(super) fn add_index<'a>(
     user: &mut String,
     lines: &'a [V],
     window: usize,
+    output: u64,
 ) -> &'a [V] {
     let rules = include_str!("../prompts/outline_cues.txt");
     let window = if window == 0 { 16_384 } else { window };
-    let remaining = window.saturating_sub(
-        7200 + translation::estimate(system)
-            + translation::estimate(user)
-            + translation::estimate(rules),
+    // Keep the original safety margin for ordinary outlines. Larger
+    // configured completions must also fit before adding a caption index.
+    let reserve = usize::try_from(output).unwrap_or(usize::MAX).max(7200);
+    let remaining = window.saturating_sub(reserve).saturating_sub(
+        translation::estimate(system) + translation::estimate(user) + translation::estimate(rules),
     );
     let mut available = remaining.saturating_mul(3) / 4;
     let mut index = String::from("\nNumbered transcript cues in this index:\n");
@@ -87,13 +89,21 @@ fn locate(node: &mut V, raw: &V, source: &[V], root: bool) -> Option<f64> {
     let (a, z) = (num(&node["start"]), num(&node["end"]));
     let mut first = position(source, raw, node);
     if let Some(children) = node["children"].as_array_mut() {
+        let mut all_verified = true;
         for (child, entry) in children
             .iter_mut()
             .zip(list(&raw["children"]).iter().filter(|c| c.is_object()))
         {
             if let Some(t) = locate(child, entry, source, false).filter(|t| (a..z).contains(t)) {
                 first = Some(first.map_or(t, |p| p.min(t)));
+            } else {
+                all_verified = false;
             }
+        }
+        // A reversed pair of verified topics is an ordering error. Restore
+        // the order of the speech, keeping ties and each subtree intact.
+        if all_verified {
+            children.sort_by(|x, y| num(&x["start"]).total_cmp(&num(&y["start"])));
         }
     }
     if !root {
@@ -122,11 +132,11 @@ fn align(node: &mut V, floor: f64) -> f64 {
             latest = latest.max(last);
             // Several details can share a single caption. Close the entire
             // group together so its first button cannot stay active too long.
-            if i > 0 && num(&children[group_start]["start"]) != current {
-                if group_latest < current {
-                    for previous in &mut children[group_start..i] {
-                        trim_end(previous, current);
-                    }
+            // A sibling without a quote may share the final cue of the
+            // preceding subtree. Close both on the next distinct cue.
+            if i > 0 && group_latest < current {
+                for previous in &mut children[group_start..i] {
+                    trim_end(previous, current);
                 }
                 group_start = i;
                 group_latest = last;
@@ -153,6 +163,43 @@ mod tests {
     use super::super::normalize_outline;
     use super::*;
 
+    #[test]
+    fn an_unlocated_sibling_cannot_hide_the_next_verified_topic() {
+        let blocks = [json!({"id":"block-1","start":0.0,"end":80.0})];
+        let source = [
+            json!({"start":20,"text":"first"}),
+            json!({"start":40,"text":"example"}),
+            json!({"start":60,"text":"third"}),
+        ];
+        let raw = json!({"id":"block-1","children":[
+            {"id":"block-1-a","cue":1,"quote":"first","children":[{"id":"block-1-a1","cue":2,"quote":"example"}]},
+            {"id":"block-1-b"},
+            {"id":"block-1-c","cue":3,"quote":"third"}
+        ]});
+        let v = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        let kids = &v["children"];
+        assert_eq!(kids[1]["start"], 40.);
+        assert_eq!(kids[0]["end"], 60.);
+        assert_eq!(kids[0]["children"][0]["end"], 60.);
+        assert_eq!(kids[1]["end"], 60.);
+    }
+    #[test]
+    fn verified_sibling_times_follow_speech_instead_of_erasing_an_earlier_quote() {
+        let blocks = [json!({"id":"block-1","start":0.0,"end":80.0})];
+        let source = [
+            json!({"start":20,"text":"earlier"}),
+            json!({"start":40,"text":"later"}),
+        ];
+        let raw = json!({"id":"block-1","children":[
+            {"id":"block-1-late","cue":2,"quote":"later"},
+            {"id":"block-1-early","cue":1,"quote":"earlier"}
+        ]});
+        let v = timed(&raw, &normalize_outline(&raw), &blocks, &source);
+        let kids = &v["children"];
+        assert_eq!(kids[0]["id"], "block-1-early");
+        assert_eq!(kids[0]["start"], 20.);
+        assert_eq!(kids[1]["start"], 40.);
+    }
     #[test]
     fn navigation_follows_the_previous_subtree_and_promotes_real_descendants() {
         let blocks = [json!({"id":"block-1","start":0.0,"end":80.0})];
@@ -318,10 +365,11 @@ mod tests {
         let mut s = String::from("system");
         let mut u = String::from("user");
         let lines = [json!({"start":61.9,"text":"human\nvoice"})];
-        assert!(add_index(&mut s, &mut u, &lines, 4096).is_empty());
+        assert!(add_index(&mut s, &mut u, &lines, 4096, 5000).is_empty());
+        assert!(add_index(&mut s, &mut u, &lines, 16000, 15999).is_empty());
         assert_eq!(s, "system");
         assert_eq!(u, "user");
-        assert_eq!(add_index(&mut s, &mut u, &lines, 32000), &lines);
+        assert_eq!(add_index(&mut s, &mut u, &lines, 32000, 7200), &lines);
         assert!(u.ends_with("1. [01:01] human voice\n"));
         assert!(s.contains("\"quote\""));
     }
