@@ -289,6 +289,8 @@ def test_full_study_generation_reports_partial_study_sections(monkeypatch):
         "_generate_guidance_with_provider",
         lambda *args, **kwargs: {
             "prerequisites": ["先出的导览"],
+            "beginner_focus": ["先听基本概念"],
+            "experienced_guidance": ["核对例外"],
             "thought_prompts": ["先出的思考题"],
             "review_suggestions": ["先出的复习建议"],
         },
@@ -684,13 +686,13 @@ def test_long_transcript_uses_role_specific_model_slots(monkeypatch):
         used_models.append(("learning_blocks", kwargs["provider"].model))
         return blocks
 
-    def fake_outline(title, blocks, context_summary, provider, output_language):
+    def fake_outline(title, blocks, context_summary, provider, output_language, *, transcript):
         used_models.append(("outline", provider.model))
         return []
 
     def fake_guidance(title, transcript, context_summary, provider, output_language):
         used_models.append(("guide", provider.model))
-        return {}
+        return {"beginner_focus": ["基本概念"], "experienced_guidance": ["例外"]}
 
     monkeypatch.setattr(ai, "_generate_translation_context", fake_context)
     monkeypatch.setattr(ai, "_translate_transcript_with_provider", fake_translate)
@@ -1124,7 +1126,8 @@ def test_long_transcript_reuses_existing_context_summary(monkeypatch):
     monkeypatch.setattr(ai, "_generate_translation_context", fail_context)
     monkeypatch.setattr(ai, "_generate_learning_blocks_with_provider", fake_blocks)
     monkeypatch.setattr(ai, "_generate_outline_with_provider", lambda *args, **kwargs: [])
-    monkeypatch.setattr(ai, "_generate_guidance_with_provider", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ai, "_generate_guidance_with_provider", lambda *args, **kwargs: {
+        "beginner_focus": ["基本概念"], "experienced_guidance": ["例外"]})
 
     study = generate_study_material(
         title="AI for Everyone",
@@ -1176,7 +1179,8 @@ def test_long_transcript_reuses_existing_context_summary_even_with_metadata(monk
     monkeypatch.setattr(ai, "_generate_translation_context", fail_context)
     monkeypatch.setattr(ai, "_generate_learning_blocks_with_provider", fake_blocks)
     monkeypatch.setattr(ai, "_generate_outline_with_provider", lambda *args, **kwargs: [])
-    monkeypatch.setattr(ai, "_generate_guidance_with_provider", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ai, "_generate_guidance_with_provider", lambda *args, **kwargs: {
+        "beginner_focus": ["基本概念"], "experienced_guidance": ["例外"]})
 
     metadata = VideoMetadata(
             id="BV1tn9aBqEYg",
@@ -1244,7 +1248,8 @@ def test_long_transcript_repairs_incomplete_existing_translation(monkeypatch):
         ],
     )
     monkeypatch.setattr(ai, "_generate_outline_with_provider", lambda *args, **kwargs: [])
-    monkeypatch.setattr(ai, "_generate_guidance_with_provider", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ai, "_generate_guidance_with_provider", lambda *args, **kwargs: {
+        "beginner_focus": ["基本概念"], "experienced_guidance": ["例外"]})
 
     study = generate_study_material(
         title="AI for Everyone",
@@ -1778,7 +1783,7 @@ def test_learning_blocks_use_semantic_ranges_before_block_generation(monkeypatch
         ],
     )
 
-    def fake_block(title, index, source_chunk, translated_chunk, context_summary, provider, output_language, detail_level="standard", neighbor_context=""):
+    def fake_block(title, index, source_chunk, translated_chunk, context_summary, provider, output_language, detail_level="standard", neighbor_context="", *, groups):
         calls.append((index, source_chunk[0].start, source_chunk[-1].end, neighbor_context))
         return {
             "id": f"block-{index + 1}",
@@ -1917,7 +1922,40 @@ def test_learning_block_structure_repairs_visible_fields_to_output_language(monk
     assert block["key_points"] == ["AI 提示方式在 ChatGPT 之后发生变化。"]
 
 
-def test_fallback_outline_has_three_visible_levels():
+def test_learning_timeouts_and_cutoffs():
+    assert ai._llm_http_timeout(180).read == 180
+    assert ai._llm_http_timeout(180).connect == 30
+    assert ai._llm_http_timeout(90).read == 90
+    for key in ["guide", "outline", "interpretation", "high_fidelity"]:
+        for data in ({"choices": [{"finish_reason": "MAX_TOKENS"}]}, {"stop_reason": "max_tokens"},
+                     {"incomplete_details": {"reason": "max_output_tokens"}}):
+            with pytest.raises(ValueError, match="截断"):
+                ai._checked_response(httpx.Response(200, json=data), key)
+        assert ai._checked_response(httpx.Response(200, json={"stop_reason": "end_turn"}), key)
+
+
+def test_language_pairs_and_adjacent_qualifications_are_kept_in_order():
+    lines = [
+        TranscriptSegment(start=0, end=1, text="10. Chapter"),
+        TranscriptSegment(start=0, end=3, text="It is"),
+        TranscriptSegment(start=3, end=6, text="fine. But, only once."),
+        TranscriptSegment(start=6, end=9, text="Next point."),
+    ]
+    translated = [line.model_copy(update={"text": t}) for line, t in zip(
+        lines, ["第十章", "这样", "可以。但只能一次。", "下一点。"], strict=True)]
+    ranges = [TimeRange(start=0, end=3, title="A", summary="a"), TimeRange(start=3, end=9, title="B", summary="b")]
+    before, after = ai.passages(lines, translated, ranges, "all")
+    assert [c.translation for c in before.original] == ["第十章", "这样"]
+    assert [c.source for c in after.prose] == ["But, only once.", "Next point."]
+    assert [c.translation for c in before.recap] == ["第十章", "这样", "可以。", "但只能一次。"]
+    assert [c.source for c in after.recap] == ["Next point."]
+    assert lines[2].text == "fine. But, only once."
+    for key in ("all", "high", "detailed"):
+        with pytest.raises(ValueError, match="时间地图"):
+            ai.passages(lines, translated, ranges[1:], key)
+
+
+def test_temporary_outline_keeps_distinct_points_without_repeating_notes():
     blocks = [
         {
             "id": "block-1",
@@ -1926,13 +1964,13 @@ def test_fallback_outline_has_three_visible_levels():
             "title": "第一部分",
             "summary": "课程说明核心概念。",
             "priority": "focus",
-            "key_points": ["核心概念", "关键例子"],
+            "key_points": ["核心概念", "关键例子", "核心概念", "第一部分", "课程说明核心概念。"],
             "detailed_notes": "这里解释核心概念和关键例子。",
         }
     ]
 
     outline = ai._outline_from_blocks(blocks)
 
-    assert outline[0].children
-    assert outline[0].children[0].children
-    assert "block-1" in outline[0].children[0].children[0].id
+    assert [node.title for node in outline[0].children] == ["核心概念", "关键例子"]
+    assert all(node.id.startswith("block-1-") and not node.children and not node.summary
+               for node in outline[0].children)

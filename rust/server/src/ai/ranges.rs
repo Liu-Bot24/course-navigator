@@ -236,7 +236,12 @@ impl Run<'_> {
         if p.window() == 0
             || estimate(&full) + estimate(context) + 800 <= (p.window() as f64 * 0.72) as usize
         {
-            let duration = (num(&source.last().unwrap()["end"]) - num(&source[0]["start"])).max(0.);
+            let last = source
+                .iter()
+                .map(|x| num(&x["end"]))
+                .reduce(f64::max)
+                .unwrap();
+            let duration = (last - num(&source[0]["start"])).max(0.);
             let count = (duration / s.target).round_ties_even().max(1.) as usize;
             let rule = if self.req["detail_level"] == "faithful" {
                 prompt!("block_count_instruction_yes")

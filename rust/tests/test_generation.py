@@ -20,6 +20,8 @@ from course_navigator.models import CourseItem
 from test_diff import course, python_client
 
 CASES = "fast standard detailed faithful zh anthropic long excerpt clipped gaps invalid retry missing echo same cancel changed layers cache corrupt asr firecrawl tavily asr_repair timeout adaptive zh_reuse translation_json asr_changed search_cancel search_error invalid_layer asr_long outline_strings guide_values layered_encoding".split()
+CASES += ["guide_missing", "outline_retry", "outline_preserve", "recap_quotes", "recap_cut",
+          "recap_shortened", "caption_groups", "outline_evidence"]
 
 
 def encode(value):
@@ -38,6 +40,10 @@ def seed(root, case):
     item.update(title="课程导航" if chinese else "Programming 😀", study=None,
                 transcript_language="ai-zh-Hans" if chinese else "en",
                 transcript=[dict(start=60*i, end=60*(i+1), text=f"{text} {i}") for i in range(n)])
+    if case == "caption_groups":
+        item["transcript"] = [dict(start=a, end=b, text=t) for a, b, t in (
+            (0, 5, "First point."), (0, 70, "It is"), (69.9, 82, "fine. But, only once."),
+            (82, 120, "A new topic."), (120, 120, "End."))]
     item["metadata"].update(duration=n*60, description="A  short \n description", subtitles=["en", "zh"])
     CourseLibrary(root).save(CourseItem(**item))
 
@@ -58,6 +64,9 @@ def configure(client, base, case):
 def answer(case, system, user, first):
     if system.startswith("Create"):
         return "{oops" if case in ("invalid", "corrupt") else {"summary": "Course summary"}
+    if system.startswith("You repair malformed JSON for") and case in ("recap_quotes", "recap_shortened"):
+        assert "课堂举了" in user and "Transcript lines:" not in user
+        return {"high_fidelity_text": "课堂举了“例子”。" if case == "recap_quotes" else "课堂"}
     if system.startswith("You repair malformed JSON for") and case == "translation_json":
         return {"translated_transcript": [dict(start=i*60, end=(i+1)*60, text="修复译文") for i in range(3)]}
     if system.startswith("You repair malformed JSON for"):
@@ -66,8 +75,12 @@ def answer(case, system, user, first):
         return {"translated_title": "课程译名"}
     if system.startswith("Output"):
         if case == "guide_values":
-            return {"beginner_focus": [7, 2.5, True, None, {"k": "v"}, [1, False], "  原文  ", " "]}
-        return dict(one_line="导览", beginner_focus=["导言"], prerequisites=["基础"])
+            return {"beginner_focus": [7, 2.5, True, None, {"k": "v"}, [1, False], "  原文  ", " "],
+                    "experienced_guidance": ["进阶"]}
+        if case == "guide_missing":
+            return dict(one_line="导览", beginner_focus=["导言"], prerequisites=["基础"])
+        return dict(one_line="导览", beginner_focus=["导言"], experienced_guidance=["进阶"],
+                    prerequisites=["基础"] if first else [])
     if system.startswith("Verify"):
         return {"already_target_language": [True for _ in json.loads(user)]}
     if system.startswith("Translate video"):
@@ -80,6 +93,8 @@ def answer(case, system, user, first):
             return '{"translated_transcript":'
         return dict(translated_transcript=items)
     if system.startswith("Segment"):
+        if case == "caption_groups":
+            return {"blocks": [{"start": 0, "end": 70}, {"start": 69.9, "end": 120}]}
         end = {"long": 6000, "gaps": 600}.get(case, 180)
         if case == "adaptive":
             return {"blocks": [{"start": 0, "end": 180}, {"start": 180, "end": 360}]}
@@ -91,14 +106,26 @@ def answer(case, system, user, first):
         return {"blocks": [{"start": 0, "end": end, "title": "课程", "summary": "概览"}]}
     if system.startswith("Extract"):
         return dict(title="Topic", summary="Lesson", priority="focus",
-                    key_points=[dict(text="Point", evidence="一")], terms=["Python"])
+                    key_points=[dict(text="Point", evidence="一")], terms=["Python"],
+                    open_questions=["Editorial question?"] if case == "faithful" else [])
     if system.startswith("Translate only"):
         return dict(title="主题", summary="摘要", key_points=["要点"])
     if system.startswith("Write the interpretation"):
         return dict(detailed_notes="解读")
     if system.startswith("Write the high"):
+        if case in ("recap_quotes", "recap_shortened"):
+            return '{"high_fidelity_text":"课堂举了"例子"。"}'
         return dict(high_fidelity_text=[] if case == "invalid_layer" else "详解")
     if system.startswith("Build"):
+        if (case == "outline_retry" and first) or (case == "outline_preserve" and not first):
+            return {"outline": []}
+        if case == "outline_evidence":
+            def part(key, n=None, children=()):
+                node = dict(id=f"block-1-{key}", start=0, end=180, title=key, summary="S", children=children)
+                if n:
+                    node.update(cue=n, quote=f"Pyton {n - 1}")
+                return node
+            return {"outline": [part("top", children=[part("one", 2, [part("two", 3)]), part("three")])]}
         if case == "outline_strings":
             return {"outline": [dict(id="parent", start="1", end="2", title="标题", summary="小结",
                                      children=[dict(id="block-1", start="12.5", end="13.5", title="子节", summary="概述"),
@@ -176,6 +203,8 @@ class Tape:
             response = {"content": [{"type": "thinking"}, {"type": "text", "text": value}]}
         else:
             response = {"choices": [{"message": {"content": value}}]}
+            if self.case == "recap_cut" and system.startswith("Write the high"):
+                response["choices"][0]["finish_reason"] = "MAX_TOKENS"
         status = 200
         if self.case == "retry" and system.startswith("Create"):
             status = [429, 503, 200][count]
@@ -240,8 +269,11 @@ def run(client, case, tape, file):
     if case in ("layers", "cache"):
         endpoint = "study"
     sections = {"layers": ["all", "guide", "outline", "detailed", "high"],
+                "outline_retry": ["all", "outline"], "outline_preserve": ["all", "all"],
                 "cache": ["all", "all"]}.get(case, ["all"])
-    for section in sections:
+    for attempt, section in enumerate(sections):
+        previous = file.read_bytes()
+        before_calls = len(tape.seen)
         body = dict(output_language=lang, detail_level=level, section=section)
         if asr:
             body = dict(user_context="  Test reference ", output_language=lang)
@@ -279,7 +311,24 @@ def run(client, case, tape, file):
             time.sleep(.015)
         assert not tape.errors, tape.errors[:1]
         expect = {"invalid_layer": "failed", "search_error": "failed", "search_cancel": "cancelled", "asr_changed": "failed", "cancel": "cancelled", "changed": "failed", "corrupt": "failed"}.get(case, "succeeded")
+        if case in ("recap_cut", "guide_missing", "recap_shortened") or (case == "outline_preserve" and attempt):
+            assert result["status"] == "failed" and file.read_bytes() == previous, result
+            tape.failure = result["error"]
+            continue
         assert result["status"] == expect, result
+        if case == "outline_retry":
+            saved = json.loads(file.read_bytes())["study"]
+            assert saved["learning_complete"] == bool(attempt)
+            assert saved["outline_pending"] == (not attempt)
+            assert saved["high_fidelity_text"] and saved["detailed_notes"]
+            if not attempt:
+                assert result["phase"] == "partial" and "大纲未生成" in result["message"]
+            else:
+                assert len(tape.seen) == before_calls + 1
+                assert saved["high_fidelity_text"] == json.loads(previous)["study"]["high_fidelity_text"]
+        if case == "outline_evidence":
+            children = json.loads(file.read_bytes())["study"]["outline"][0]["children"]
+            assert [children[0]["start"], children[0]["children"][0]["start"], children[1]["start"]] == [60,120,120]
         if expect != "succeeded":
             if result["error"]:
                 tape.failure = re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:PORT", result["error"])
@@ -326,6 +375,26 @@ def test_record_replay(case, tmp_path, rust_client, monkeypatch):
             path.write_text(encode(tape.seen), encoding="utf8")
             recording = json.loads(path.read_bytes())
             assert bool(recording) == (case != "same")
+            if case == "faithful":
+                # Wire equality alone cannot detect an accidental edit to a
+                # shared template. Check the promises made to learners, too.
+                messages = [json.loads(row["request"]["body"])["messages"] for row in recording]
+                pairs = [(a["content"], b["content"]) for a, b in messages]
+                guide, = [system for system, _ in pairs if system.startswith("Output")]
+                assert all(t in guide for t in ("beginner_focus", "experienced_guidance", "optional intermediate check"))
+                assert "comparing suppliers" not in guide
+                recaps = [(system, user) for system, user in pairs if system.startswith("Write the high")]
+                assert len(recaps) == len(disk["study"]["time_map"]) > 0
+                assert any("Editorial question?" in u for s, u in pairs if s.startswith("Write the interpretation"))
+                for system, user in recaps:
+                    assert all(t in system for t in ("in third person", "Read every line", '"### "',
+                                                      "Leave brief, continuous passages unheaded",
+                                                      "Never infer gender", "without guessing a brand",
+                                                      "Report checks for understanding as questions"))
+                    assert "No editorial headings" not in system and "Editorial question?" not in user
+                    assert "Never infer the instructor's gender" in user
+                    assert "Retell spoken exchanges in the exact order" in user
+                assert not any(s.startswith("Suggest internal reading headings") for s, _ in pairs)
             if case in ("timeout", "adaptive", "retry", "search_error"):
                 assert [r["status"] for r in recording if r["status"] != 200] == {
                     "timeout": [], "adaptive": [503], "retry": [429, 503], "search_error": [503]}[case]

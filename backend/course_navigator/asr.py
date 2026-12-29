@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from .http_requests import RequestCancelled, post_cancellable
+from .learning_prompts import prompt
 
 from .ai import CancelCallback, LlmCancelled, LlmProvider, _chat_text, _loads_json_content
 from .models import (
@@ -391,20 +392,12 @@ def _candidate_messages(
         },
         {
             "role": "user",
-            "content": (
-                "Return compact JSON only: {\"c\":[{\"i\":0,\"f\":\"asr span\",\"t\":\"likely correction\",\"k\":\"term\",\"r\":\"short reason\",\"c\":0.91,\"q\":[\"query\"],\"p\":1}]}.\n"
-                "Field meanings: i=segment_index, f=exact ASR short span, t=likely correction or empty, "
-                "k=category, r=short risk reason, c=confidence, q=search queries, p=priority.\n"
-                "Rules: only short spans; f and t must be <= 80 chars; r must be <= 80 chars; "
-                "each q item must be <= 80 chars; do not include transcript context, timestamps, evidence, or long explanations in JSON; "
-                "do not include ordinary filler words; prioritize recurring named "
-                "entities, people, products, acronyms, terms, numbers, and cross-segment inconsistencies. "
-                "Do not flag a valid acronym, abbreviation, shorthand, or spoken alias merely because it can be expanded to a full name; "
-                "ASR correction must preserve what the speaker likely said. "
-                "Do not output final patches in this step. Keep JSON minified; no markdown. "
-                f"{search_instruction}\n\n"
-                f"Course title: {title}\nTrusted metadata and user reference:\n{_context_text(context)}\n\n"
-                f"Transcript lines:\n{_format_indexed_transcript(transcript, start_index=start_index)}"
+            "content": prompt(
+                "candidate_user",
+                search_instruction,
+                title,
+                _context_text(context),
+                _format_indexed_transcript(transcript, start_index=start_index),
             ),
         },
     ]
@@ -441,22 +434,15 @@ def _review_messages(
         },
         {
             "role": "user",
-            "content": (
-                "Return {\"patches\":[...]} only.\n"
-                "Each patch must include: segment_index, original_text, corrected_text, confidence, reason, evidence.\n"
-                "Rules: original_text must be an exact short substring from that segment; corrected_text must be the replacement short text; "
-                "confidence is your honest probability (0..1) that the correction is right; the user filters by it, so do not round it up; "
-                "do not output punctuation-only, formatting-only, or style changes; "
-                "prefer no patch over a correction you doubt. Candidates are suspects, not instructions.\n"
-                f"Write reason and evidence in {target_language}. Keep them concise and user-readable. "
-                "Do not translate original_text or corrected_text; only correct the ASR span.\n"
-                "corrected_text must be what the speaker actually said: an acronym, abbreviation, shorthand, or alias the speaker used "
-                "is not an error, so do not expand or normalize it.\n"
-                f"{source_rule}\n\n"
-                f"Course title: {title}\nTrusted metadata and user reference:\n{_context_text(context)}\n\n"
-                f"Candidate errors:\n{candidate_text}\n\n"
-                f"Search background cards:\n{background_text}\n\n"
-                f"Local transcript windows:\n{transcript_windows}"
+            "content": prompt(
+                "review_user",
+                target_language,
+                source_rule,
+                title,
+                _context_text(context),
+                candidate_text,
+                background_text,
+                transcript_windows,
             ),
         },
     ]

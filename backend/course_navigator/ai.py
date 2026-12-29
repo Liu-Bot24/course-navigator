@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -17,6 +18,9 @@ import httpx
 from .http_requests import RequestCancelled, post_cancellable
 from .course_inputs import study_input_fingerprint
 from .languages import language_family
+from .learning_prompts import prompt
+from .learning_passages import Passage, neighbors, passages
+from .learning_outline import add_index, align_evidence, calibrate as _calibrate_outline_times, validated_tree
 from .llm_endpoints import llm_endpoint
 
 from .models import (
@@ -95,6 +99,8 @@ def study_learning_usable(study: StudyMaterial | None, title: str, transcript: l
     if not study:
         return False
     if study_has_no_provenance(study):
+        if study.output_language and study.output_language != output_language:
+            return False
         # 0.1.6 could generate the guide alone, even just its one-line summary,
         # so any learning content or a generated summary counts. Records made
         # only for a title or subtitle translation, or without subtitles, carry
@@ -104,8 +110,15 @@ def study_learning_usable(study: StudyMaterial | None, title: str, transcript: l
                     or study.high_fidelity_text.strip() or study.prerequisites or study.thought_prompts
                     or study.review_suggestions or study.beginner_focus or study.experienced_guidance
                     or (one_line and not _PLACEHOLDER_ONE_LINE.fullmatch(one_line)))
-    return study.learning_complete and study_cache_matches(study, title, transcript, output_language,
+    return study.learning_complete and not study.outline_pending and study_cache_matches(study, title, transcript, output_language,
                                                            source_language, metadata)
+
+
+def _can_resume(study: StudyMaterial | None, title: str, transcript: list[TranscriptSegment],
+                language: OutputLanguage, source: str | None, metadata: VideoMetadata | None) -> bool:
+    if study and study.outline_pending:
+        return study_cache_matches(study, title, transcript, language, source, metadata)
+    return study_learning_usable(study, title, transcript, language, source, metadata)
 
 
 def stamp_study_cache(study: StudyMaterial, title: str, transcript: list[TranscriptSegment],
@@ -113,7 +126,7 @@ def stamp_study_cache(study: StudyMaterial, title: str, transcript: list[Transcr
                       metadata: VideoMetadata | None = None, *, learning_complete: bool = True) -> StudyMaterial:
     return study.model_copy(update={"output_language": output_language,
                                    "generation_version": STUDY_GENERATION_VERSION,
-                                   "learning_complete": learning_complete,
+                                   "learning_complete": learning_complete and not study.outline_pending,
                                    "input_fingerprint": study_input_fingerprint(title, transcript, source_language, metadata)})
 
 
@@ -274,6 +287,7 @@ def generate_study_material(
             existing_translated_title,
             source_language,
             metadata,
+            existing_study,
         )
     return stamp_study_cache(study, title, transcript, output_language, source_language, metadata)
 
@@ -292,6 +306,7 @@ def _generate_study_material_impl(
     existing_translated_title: str | None = None,
     source_language: str | None = None,
     metadata: VideoMetadata | None = None,
+    existing_study: StudyMaterial | None = None,
 ) -> StudyMaterial:
     _report(progress, "preparing", 1, "正在准备字幕与课程信息")
     if not transcript:
@@ -314,6 +329,7 @@ def _generate_study_material_impl(
             existing_translated_title,
             source_language,
             metadata,
+            existing_study,
         )
 
     # Never stand in for the model: a subtitle dump would replace existing
@@ -334,7 +350,7 @@ def regenerate_study_section(
     metadata: VideoMetadata | None = None,
     should_cancel: CancelCallback | None = None,
 ) -> StudyMaterial:
-    if existing_study and section != "all" and not study_learning_usable(
+    if existing_study and section != "all" and not _can_resume(
             existing_study, title, transcript, output_language, source_language, metadata):
         raise ValueError("输出语言、课程内容或缓存版本已变化，请先全部重新生成学习材料。")
     with _cancellation_scope(should_cancel):
@@ -410,6 +426,7 @@ def _regenerate_study_section_impl(
             global_provider,
             output_language,
         )
+        _protect_guidance(guidance, existing_study)
         if guidance:
             next_study.one_line = str(guidance.get("one_line") or next_study.one_line).strip() or next_study.one_line
             next_study.prerequisites = guidance.get("prerequisites", next_study.prerequisites)
@@ -417,7 +434,7 @@ def _regenerate_study_section_impl(
             next_study.review_suggestions = guidance.get("review_suggestions", next_study.review_suggestions)
             next_study.beginner_focus = guidance.get("beginner_focus", next_study.beginner_focus)
             next_study.experienced_guidance = guidance.get("experienced_guidance", next_study.experienced_guidance)
-        if next_study.time_map and not guidance.get("one_line"):
+        if next_study.time_map and not next_study.one_line.strip():
             next_study.one_line = _one_line_from_context(
                 title,
                 _blocks_from_time_map(next_study.time_map),
@@ -437,49 +454,36 @@ def _regenerate_study_section_impl(
             prompt_context_summary,
             global_provider,
             output_language,
+            transcript=transcript,
         )
+        next_study.outline_pending = False
+        next_study.learning_complete = True
         _report(progress, "complete", 95, "大纲已重新生成")
         return next_study
 
     _report(progress, section, 20, f"正在重新生成{_section_label(section)}")
-    if next_study.time_map and (section == "detailed" or (section == "high" and next_study.detailed_notes.strip())):
-        learning_blocks = _generate_existing_range_blocks_with_provider(
-            title=title,
-            source_transcript=transcript,
-            translated_transcript=next_study.translated_transcript,
-            ranges=next_study.time_map,
-            existing_study=next_study,
-            context_summary=prompt_context_summary,
-            provider=learning_provider,
-            output_language=output_language,
-            detail_level=detail_level,
-            progress=progress,
-            section=section,
+    if not next_study.time_map:
+        next_study.time_map = _study_ranges(
+            title, transcript, prompt_context_summary, global_provider, output_language, detail_level, progress,
         )
-        if section == "detailed":
-            next_study.detailed_notes = _detailed_notes_from_blocks(learning_blocks)
-        else:
-            next_study.high_fidelity_text = _high_fidelity_text_from_blocks(learning_blocks)
-        _report(progress, "complete", 95, f"{_section_label(section)}已重新生成")
-        return next_study
-
-    learning_blocks = _generate_learning_blocks_for_ranges_with_provider(
+    learning_blocks = _generate_existing_range_blocks_with_provider(
         title=title,
         source_transcript=transcript,
         translated_transcript=next_study.translated_transcript,
         ranges=next_study.time_map,
+        existing_study=next_study if existing_study.time_map else next_study.model_copy(update={"outline": []}),
         context_summary=prompt_context_summary,
         provider=learning_provider,
         output_language=output_language,
         detail_level=detail_level,
         progress=progress,
+        section=section,
     )
     if section == "detailed":
         next_study.detailed_notes = _detailed_notes_from_blocks(learning_blocks)
-        _report(progress, "complete", 95, "解读已重新生成")
-    elif section == "high":
+    else:
         next_study.high_fidelity_text = _high_fidelity_text_from_blocks(learning_blocks)
-        _report(progress, "complete", 95, "回顾已重新生成")
+    _report(progress, "complete", 95, f"{_section_label(section)}已重新生成")
     return next_study
 
 
@@ -529,10 +533,30 @@ def _chat_json(
             messages,
             content,
             error=exc,
+            max_tokens=max_tokens,
             timeout=timeout,
             task_key=task_key,
             should_cancel=should_cancel,
         )
+
+
+_LEARNING_TASKS = {"high_fidelity", "interpretation", "guide", "outline"}
+
+
+def _checked_response(response: httpx.Response, task_key: TaskParameterKey | None) -> dict:
+    data = response.json()
+    if task_key in _LEARNING_TASKS:
+        first = (data.get("choices") or [{}])[0]
+        for obj in (first, data, data.get("incomplete_details")):
+            if not isinstance(obj, dict):
+                continue
+            for key in ("finish_reason", "finishReason", "stop_reason", "stopReason", "reason", "status"):
+                if str(obj.get(key)).strip().lower() in {
+                    "length", "max_tokens", "max_output_tokens", "max_completion_tokens",
+                    "model_context_window_exceeded", "incomplete", "truncated",
+                }:
+                    raise ValueError("模型截断了学习材料，未采用残缺内容。请提高对应任务的输出上限。")
+    return data
 
 
 def _chat_text(
@@ -582,7 +606,7 @@ def _chat_text(
             task_key=task_key,
             should_cancel=should_cancel,
         )
-        parts = response.json().get("content") or []
+        parts = _checked_response(response, task_key).get("content") or []
         if isinstance(parts, list):
             return "".join(
                 part.get("text", "")
@@ -607,7 +631,7 @@ def _chat_text(
         should_cancel=should_cancel,
     )
     _raise_if_cancelled(should_cancel)
-    return str(response.json()["choices"][0]["message"]["content"])
+    return str(_checked_response(response, task_key)["choices"][0]["message"]["content"])
 
 
 def _post_llm_with_retries(
@@ -681,7 +705,7 @@ def _llm_http_timeout(timeout: float) -> httpx.Timeout:
     return httpx.Timeout(
         timeout=bounded,
         connect=min(30.0, bounded),
-        read=min(120.0, bounded),
+        read=bounded,
         write=min(30.0, bounded),
         pool=min(30.0, bounded),
     )
@@ -888,6 +912,7 @@ def _generate_with_provider(
     existing_translated_title: str | None = None,
     source_language: str | None = None,
     metadata: VideoMetadata | None = None,
+    existing_study: StudyMaterial | None = None,
 ) -> StudyMaterial:
     context_provider = _first_provider(provider_set.global_provider, provider_set.translation, provider_set.learning)
     translation_provider = _first_provider(provider_set.translation, context_provider)
@@ -910,18 +935,13 @@ def _generate_with_provider(
         else None
     )
     _report(progress, "guide", 12, "正在生成学习导览")
-    try:
-        guidance = _generate_guidance_with_provider(
-            title,
-            transcript,
-            prompt_context_summary,
-            global_provider,
-            output_language,
-        )
-    except LlmCancelled:
-        raise
-    except Exception:
-        guidance = {}
+    guidance = _generate_guidance_with_provider(
+        title, transcript, prompt_context_summary, global_provider, output_language,
+    )
+    same_study = _can_resume(existing_study, title, transcript, output_language, source_language, metadata)
+    _protect_guidance(guidance, existing_study if same_study else None)
+    if same_study and existing_study and not guidance.get("one_line") and existing_study.one_line.strip():
+        guidance["one_line"] = existing_study.one_line
     if partial_study:
         guide_study = StudyMaterial(
             one_line=str(guidance.get("one_line") or _partial_one_line_from_context(title, output_language, context_summary)).strip(),
@@ -1041,11 +1061,19 @@ def _generate_with_provider(
         study.experienced_guidance = guidance.get("experienced_guidance", study.experienced_guidance)
     _send_partial_study(partial_study, study)
     try:
-        study.outline = _generate_outline_with_provider(title, blocks, prompt_context_summary, global_provider, output_language)
+        study.outline = _generate_outline_with_provider(
+            title, blocks, prompt_context_summary, global_provider, output_language, transcript=transcript,
+        )
     except LlmCancelled:
         raise
-    except Exception:
-        study.outline = _outline_from_blocks(blocks)
+    except (ValueError, TypeError, httpx.HTTPError, RuntimeError):
+        _raise_if_cancelled()
+        if existing_study and (same_study or existing_study.learning_complete or existing_study.outline
+                               or existing_study.time_map or existing_study.detailed_notes.strip()
+                               or existing_study.high_fidelity_text.strip()
+                               or any(getattr(existing_study, key) for key in GUIDANCE_LIST_KEYS)):
+            raise
+        study.outline_pending = True
     _send_partial_study(partial_study, study)
     _report(progress, "assembly", 96, "正在组装时间地图、解读和回顾文本")
     study.translation_complete = True
@@ -1439,15 +1467,7 @@ def _translate_chunk_with_provider(
         [
             {
                 "role": "system",
-                "content": (
-                    f"Translate video transcript segments into natural {target_language}. "
-                    "Use the course title, course summary, and context reference as background "
-                    "context for term consistency. "
-                    "Return strict JSON only: {\"translated_transcript\":[{\"start\":number,\"end\":number,\"text\":string}]}. "
-                    "Preserve the segment count, order, start, and end values exactly. Do not summarize. "
-                    "A sentence often spans several segments: translate it as a whole, then split the "
-                    "translation over those segments in order so each holds the part spoken in its time."
-                ),
+                "content": prompt("translation_system", target_language),
             },
             {
                 "role": "user",
@@ -1494,13 +1514,7 @@ def _generate_translation_context(
         [
             {
                 "role": "system",
-                "content": (
-                    "Create a concise context summary for a course transcript. "
-                    "Return strict JSON only: {\"summary\": string}. Include the topic, speaker/course type, "
-                    "source identity, uploader/channel when provided, author-provided course description when useful, "
-                    "and important terms. Use trusted video metadata only for source identity and course background; "
-                    "use transcript lines for course claims. Do not invent facts outside the provided inputs."
-                ),
+                "content": prompt("context_system"),
             },
             {
                 "role": "user",
@@ -1520,6 +1534,17 @@ def _generate_translation_context(
     return title
 
 
+def _protect_guidance(guidance: dict, old: StudyMaterial | None) -> None:
+    for key in GUIDANCE_LIST_KEYS:
+        value = guidance.get(key)
+        if key == "prerequisites" and value == []:
+            continue
+        required = key in ("beginner_focus", "experienced_guidance")
+        if required or (old and any(item.strip() for item in getattr(old, key))):
+            if not any(isinstance(item, str) and item.strip() for item in _ensure_list(value)):
+                raise ValueError("导览返回不完整，未替换原有学习材料。")
+
+
 def _generate_guidance_with_provider(
     title: str,
     transcript: list[TranscriptSegment],
@@ -1534,19 +1559,7 @@ def _generate_guidance_with_provider(
         [
             {
                 "role": "system",
-                "content": (
-                    f"Output concise {target_language} study guidance for a busy working professional. "
-                    "Use transcript-derived content for course claims, and use your domain judgment to judge "
-                    "what different learner levels should focus on or skip. Do not turn the guidance into a "
-                    "timestamped navigation map. Return strict JSON only with one string field and five arrays: "
-                    "one_line, prerequisites, thought_prompts, review_suggestions, beginner_focus, and "
-                    "experienced_guidance. one_line must be a meaningful one-sentence course overview in the "
-                    "target language; do not make it a block-count status line. Keep each item short. In beginner_focus, advise new learners which "
-                    "concepts, explanations, or examples deserve focused listening. In experienced_guidance, "
-                    "advise learners with foundations or practice which basic parts can likely be skimmed or "
-                    "skipped, and which ideas are still worth reviewing; if the whole course is too basic, say so "
-                    "plainly while naming any rare points still worth knowing."
-                ),
+                "content": prompt("guide_system", target_language),
             },
             {
                 "role": "user",
@@ -1558,18 +1571,20 @@ def _generate_guidance_with_provider(
             },
         ],
         temperature=0.25,
-        max_tokens=1600,
+        max_tokens=3200,
         timeout=120,
         task_key="guide",
     )
     if not isinstance(payload, dict):
         return {}
     result: dict[str, object] = {}
-    one_line = str(payload.get("one_line") or "").strip()
+    one_line = payload["one_line"].strip() if isinstance(payload.get("one_line"), str) else ""
     if one_line:
         result["one_line"] = one_line
     for key in GUIDANCE_LIST_KEYS:
-        result[key] = [str(item) for item in _ensure_list(payload.get(key)) if str(item).strip()]
+        raw = payload.get(key)
+        if raw == [] or any(isinstance(item, str) and item.strip() for item in _ensure_list(raw)):
+            result[key] = [str(item) for item in _ensure_list(raw) if str(item).strip()]
     return result
 
 
@@ -1640,24 +1655,15 @@ def _generate_semantic_ranges_with_provider(
                 [
                     {
                         "role": "system",
-                        "content": (
-                            f"Segment a course transcript into semantic learning blocks in {target_language}. "
-                            "This call only discovers structure; do not summarize every block in detail. "
-                            "Use real teaching-topic boundaries, not fixed line counts. Prefer boundaries at "
-                            "concept shifts, new examples, transitions, exercises, or conclusion markers. "
-                            "Return strict JSON only: {\"blocks\":[{\"start\":seconds,\"end\":seconds,"
-                            "\"title\":string,\"summary\":string}]}. "
-                            "start and end are seconds from the start of the video, read from the [mm:ss] "
-                            "timestamps; they are not line numbers. "
-                            f"All user-visible strings except proper nouns, product names, code identifiers, and "
-                            f"short abbreviations must be written in {target_language}. "
-                            f"Target block duration is about {_duration_label(strategy.target_block_seconds)}; "
-                            f"acceptable range is {_duration_label(strategy.min_block_seconds)} to "
-                            f"{_duration_label(strategy.max_block_seconds)} unless the course structure strongly "
-                            f"requires a different size. {block_count_instruction} "
-                            "Cover the whole transcript timeline exactly once. "
-                            "Do not invent course facts outside the transcript. "
-                            f"{extra_instruction}"
+                        "content": prompt(
+                            "semantic_system",
+                            target_language,
+                            target_language,
+                            _duration_label(strategy.target_block_seconds),
+                            _duration_label(strategy.min_block_seconds),
+                            _duration_label(strategy.max_block_seconds),
+                            block_count_instruction,
+                            extra_instruction,
                         ),
                     },
                     {
@@ -1717,7 +1723,7 @@ def _validate_semantic_ranges(
     timeline_start = transcript[0].start
     duration = _transcript_duration(transcript)
     covered_until = max(time_range.end for time_range in ranges)
-    if covered_until - timeline_start < duration * 0.8 or covered_until > transcript[-1].end + max(60, duration * 0.2):
+    if covered_until - timeline_start < duration * 0.8 or covered_until > max(t.end for t in transcript) + max(60, duration * 0.2):
         raise ValueError("Semantic segmentation times do not match the transcript timeline")
     repaired = _repair_time_ranges(ranges, transcript, output_language, strategy)
     if not repaired:
@@ -1734,7 +1740,7 @@ def _repair_time_ranges(
     if not transcript:
         return []
     transcript_start = transcript[0].start
-    transcript_end = transcript[-1].end
+    transcript_end = max(t.end for t in transcript)
     sorted_ranges = sorted(ranges, key=lambda item: (item.start, item.end))
     repaired: list[TimeRange] = []
     cursor = transcript_start
@@ -1800,28 +1806,31 @@ def _split_long_ranges(
     output_language: OutputLanguage,
     strategy: StudyGenerationStrategy,
 ) -> list[TimeRange]:
-    split_ranges: list[TimeRange] = []
-    for time_range in ranges:
-        if time_range.end - time_range.start <= strategy.max_block_seconds * 1.6:
-            split_ranges.append(time_range)
+    starts = [line.start for line in transcript]
+    occupied: list[tuple[int, TimeRange]] = []
+    for index, group in enumerate(ranges):
+        at = bisect_left(starts, group.start)
+        if at == len(starts) or (index + 1 < len(ranges) and starts[at] >= ranges[index + 1].start):
+            if not occupied:
+                return []
+            prev = occupied[-1][1]
+            prev.end = group.end
+            prev.summary = _join_summaries(prev.summary, group.summary)
+        else:
+            occupied.append((at, group.model_copy()))
+    result = []
+    for i, (at, group) in enumerate(occupied):
+        if group.end - group.start <= strategy.max_block_seconds * 1.6:
+            result.append(group)
             continue
-        segments = [
-            segment
-            for segment in transcript
-            if _segment_overlaps_range(segment, time_range.start, time_range.end)
-        ]
-        local_ranges = _fallback_time_ranges_from_transcript(
-            segments,
-            output_language,
-            strategy,
-            title_seed=time_range.title,
-            summary_seed=time_range.summary,
+        until = occupied[i + 1][0] if i + 1 < len(occupied) else len(transcript)
+        parts = _fallback_time_ranges_from_transcript(
+            transcript[at:until], output_language, strategy,
+            title_seed=group.title, summary_seed=group.summary,
         )
-        split_ranges.extend(local_ranges or [time_range])
-    return [
-        time_range.model_copy(update={"title": time_range.title or _fallback_range_title(index, output_language)})
-        for index, time_range in enumerate(split_ranges)
-    ]
+        parts[0].start, parts[-1].end = group.start, group.end
+        result.extend(parts)
+    return result
 
 
 def _fallback_time_ranges_from_transcript(
@@ -1837,7 +1846,7 @@ def _fallback_time_ranges_from_transcript(
     current: list[TranscriptSegment] = []
     current_start = transcript[0].start
     for segment in transcript:
-        if current and segment.end - current_start >= strategy.target_block_seconds:
+        if current and current[-1].start != segment.start and segment.end - current_start >= strategy.target_block_seconds:
             ranges.append(
                 _time_range_from_segments(
                     len(ranges),
@@ -1847,6 +1856,7 @@ def _fallback_time_ranges_from_transcript(
                     summary_seed,
                 )
             )
+            ranges[-1].end = min(ranges[-1].end, segment.start)
             current = []
             current_start = segment.start
         current.append(segment)
@@ -1860,6 +1870,7 @@ def _fallback_time_ranges_from_transcript(
                 summary_seed,
             )
         )
+    ranges[-1].end = max(t.end for t in transcript)
     return ranges
 
 
@@ -1876,7 +1887,7 @@ def _time_range_from_segments(
     summary = summary_seed if summary_seed and index == 0 else " ".join(segment.text for segment in segments[:3])
     return TimeRange(
         start=segments[0].start,
-        end=segments[-1].end,
+        end=max(t.end for t in segments),
         title=title,
         summary=summary,
         priority="focus" if index == 0 else "skim",
@@ -1968,7 +1979,7 @@ def _estimate_text_tokens(text: str) -> int:
 def _transcript_duration(transcript: list[TranscriptSegment]) -> float:
     if not transcript:
         return 0
-    return max(0, transcript[-1].end - transcript[0].start)
+    return max(0, max(t.end for t in transcript) - transcript[0].start)
 
 
 def _duration_label(seconds: float | int) -> str:
@@ -1996,20 +2007,11 @@ def _join_summaries(first: str, second: str) -> str:
     return f"{first} {second}"
 
 
-def _generate_learning_blocks_with_provider(
-    title: str,
-    source_transcript: list[TranscriptSegment],
-    translated_transcript: list[TranscriptSegment],
-    context_summary: str,
-    provider: LlmProvider,
-    output_language: OutputLanguage,
-    segmentation_provider: LlmProvider | None = None,
-    detail_level: StudyDetailLevel = "standard",
-    progress: ProgressCallback | None = None,
-    partial_ranges: PartialRangesCallback | None = None,
-) -> list[dict]:
+def _study_ranges(
+    title: str, source_transcript: list[TranscriptSegment], context_summary: str, segment_provider: LlmProvider,
+    output_language: OutputLanguage, detail_level: StudyDetailLevel, progress: ProgressCallback | None,
+) -> list[TimeRange]:
     strategy = _study_strategy(detail_level)
-    segment_provider = segmentation_provider or provider
     try:
         ranges = _generate_semantic_ranges_with_provider(
             title=title,
@@ -2026,6 +2028,23 @@ def _generate_learning_blocks_with_provider(
         logger.exception("Semantic segmentation failed; falling back to local time ranges")
         ranges = _fallback_time_ranges_from_transcript(source_transcript, output_language, strategy)
         _report(progress, "segmentation", 78, f"语义分块失败，已使用本地分块，共 {len(ranges)} 个学习块")
+    return ranges
+
+
+def _generate_learning_blocks_with_provider(
+    title: str,
+    source_transcript: list[TranscriptSegment],
+    translated_transcript: list[TranscriptSegment],
+    context_summary: str,
+    provider: LlmProvider,
+    output_language: OutputLanguage,
+    segmentation_provider: LlmProvider | None = None,
+    detail_level: StudyDetailLevel = "standard",
+    progress: ProgressCallback | None = None,
+    partial_ranges: PartialRangesCallback | None = None,
+) -> list[dict]:
+    ranges = _study_ranges(title, source_transcript, context_summary, segmentation_provider or provider,
+                           output_language, detail_level, progress)
 
     if partial_ranges:
         partial_ranges(ranges)
@@ -2072,30 +2091,9 @@ def _generate_learning_blocks_for_ranges_with_provider(
             progress=progress,
         )
 
-    translated_by_start = {round(segment.start, 2): segment for segment in translated_transcript}
+    groups = passages(source_transcript, translated_transcript, ranges, "all")
     blocks_by_index: dict[int, dict] = {}
-    tasks: list[LearningBlockTask] = []
-    for index, time_range in enumerate(ranges):
-        source_chunk = [
-            segment
-            for segment in source_transcript
-            if _segment_overlaps_range(segment, time_range.start, time_range.end)
-        ]
-        if not source_chunk:
-            source_chunk = [
-                segment
-                for segment in source_transcript
-                if time_range.start <= segment.start <= time_range.end
-            ][:1]
-        if not source_chunk:
-            blocks_by_index[index] = _block_from_time_range(index, time_range)
-            continue
-        translated_chunk = [
-            translated_by_start.get(round(segment.start, 2))
-            or TranscriptSegment(start=segment.start, end=segment.end, text=segment.text)
-            for segment in source_chunk
-        ]
-        tasks.append((index, time_range, source_chunk, translated_chunk))
+    tasks = [(i, time_range, *groups[i].chunks("all")) for i, time_range in enumerate(ranges)]
 
     def make_block(
         index: int,
@@ -2103,7 +2101,7 @@ def _generate_learning_blocks_for_ranges_with_provider(
         source_chunk: list[TranscriptSegment],
         translated_chunk: list[TranscriptSegment],
     ) -> dict:
-        return _generate_learning_block_with_provider(
+        block = _generate_learning_block_with_provider(
             title,
             index,
             source_chunk,
@@ -2113,7 +2111,9 @@ def _generate_learning_blocks_for_ranges_with_provider(
             output_language,
             detail_level,
             _neighbor_context(ranges, index),
+            groups=groups,
         )
+        return {**block, "start": time_range.start, "end": time_range.end}
 
     blocks_by_index.update(
         _generate_learning_block_tasks_adaptively(
@@ -2145,22 +2145,9 @@ def _generate_existing_range_blocks_with_provider(
     progress: ProgressCallback | None,
     section: Literal["detailed", "high"],
 ) -> list[dict]:
-    translated_by_start = {round(segment.start, 2): segment for segment in translated_transcript}
+    groups = passages(source_transcript, translated_transcript, ranges, section)
     blocks_by_index: dict[int, dict] = {}
-    tasks: list[LearningBlockTask] = []
-    for index, time_range in enumerate(ranges):
-        source_chunk, translated_chunk = _chunks_for_time_range(
-            source_transcript,
-            translated_by_start,
-            time_range,
-        )
-        if not source_chunk:
-            block = _existing_structure_for_range(existing_study, index, time_range)
-            if section == "high":
-                block["detailed_notes"] = _existing_detailed_notes_for_range(existing_study, index, time_range)
-            blocks_by_index[index] = block
-            continue
-        tasks.append((index, time_range, source_chunk, translated_chunk))
+    tasks = [(i, time_range, *groups[i].chunks("all")) for i, time_range in enumerate(ranges)]
 
     def make_block(
         index: int,
@@ -2180,6 +2167,7 @@ def _generate_existing_range_blocks_with_provider(
             output_language=output_language,
             detail_level=detail_level,
             section=section,
+            groups=groups,
         )
 
     blocks_by_index.update(
@@ -2211,6 +2199,7 @@ def _generate_existing_range_block_with_provider(
     output_language: OutputLanguage,
     detail_level: StudyDetailLevel,
     section: Literal["detailed", "high"],
+    groups: list[Passage] | None = None,
 ) -> dict:
     fallback = _fallback_learning_block(index, source_chunk, translated_chunk, output_language)
     structure = _existing_structure_for_range(existing_study, index, time_range)
@@ -2225,6 +2214,7 @@ def _generate_existing_range_block_with_provider(
             provider=provider,
             output_language=output_language,
             detail_level=detail_level,
+            groups=groups,
         )
         high_fidelity_text = fallback["high_fidelity_text"]
     else:
@@ -2239,6 +2229,7 @@ def _generate_existing_range_block_with_provider(
             provider=provider,
             output_language=output_language,
             detail_level=detail_level,
+            groups=groups,
         )
     return {
         "id": f"block-{index + 1}",
@@ -2263,6 +2254,7 @@ def _generate_learning_block_with_provider(
     output_language: OutputLanguage,
     detail_level: StudyDetailLevel = "standard",
     neighbor_context: str = "",
+    groups: list[Passage] | None = None,
 ) -> dict:
     fallback = _fallback_learning_block(index, source_chunk, translated_chunk, output_language)
     try:
@@ -2310,6 +2302,7 @@ def _generate_learning_block_with_provider(
         provider=provider,
         output_language=output_language,
         detail_level=detail_level,
+        groups=groups,
     )
 
     high_fidelity_text = _generate_learning_block_high_fidelity_with_provider(
@@ -2322,6 +2315,7 @@ def _generate_learning_block_with_provider(
         provider=provider,
         output_language=output_language,
         detail_level=detail_level,
+        groups=groups,
     )
 
     priority =str(structure.get("priority") or fallback["priority"]).lower()
@@ -2358,25 +2352,7 @@ def _generate_learning_block_structure_with_provider(
         [
             {
                 "role": "system",
-                "content": (
-                    f"Extract the learning-block structure from one course transcript segment in {target_language}. "
-                    "Use only the provided transcript lines and adjacent block context. Do not add facts outside "
-                    "the transcript. Do not write long interpretation, detailed notes, or high-fidelity prose. "
-                    "Return strict JSON only: {\"title\":string,\"summary\":string,"
-                    "\"priority\":\"focus|skim|skip|review\",\"key_points\":[{\"type\":string,"
-                    "\"text\":string,\"evidence\":string}],\"terms\":[string],\"open_questions\":[string]}. "
-                    f"All user-visible strings except proper nouns, product names, code identifiers, and short "
-                    f"abbreviations must be written in {target_language}. The title should be short. "
-                    "The summary should explain the block in one or two sentences. "
-                    "priority tells the learner how to treat the block: focus carries the course's main ideas; "
-                    "skim is supporting detail; skip has little learning value, such as greetings, logistics, "
-                    "or repetition; review is dense or easy to forget and worth revisiting. "
-                    "key_points must extract concrete concepts, claims, methods, examples, steps, warnings, "
-                    "definitions, comparisons, transitions, or uncertainties rather than generic topic names. "
-                    "Use evidence to briefly identify what transcript content supports each point. "
-                    "terms should list important terms, names, product names, or method names in this block. "
-                    "open_questions should include only uncertainty or unresolved points actually present in the transcript."
-                ),
+                "content": prompt("structure_system", target_language, target_language),
             },
             {
                 "role": "user",
@@ -2475,38 +2451,18 @@ def _generate_learning_block_interpretation_with_provider(
     provider: LlmProvider,
     output_language: OutputLanguage,
     detail_level: StudyDetailLevel,
+    groups: list[Passage] | None = None,
 ) -> str:
-    target_language = _target_language_name(output_language)
+    lines, translations = groups[index].chunks("detailed") if groups else (source_chunk, translated_chunk)
+    passage = _learning_block_user_context(
+        title, index, lines, translations, context_summary, clock=source_chunk,
+    )
+    fields = json.dumps(_serializable_learning_block_structure(structure), ensure_ascii=False)
     payload = _chat_json(
         provider,
         [
-            {
-                "role": "system",
-                "content": (
-                    f"Write the interpretation layer for one course learning block in {target_language}. "
-                    "Use only the provided transcript, course context, and extracted learning-block structure. "
-                    "Do not invent facts outside the transcript. Do not produce a raw subtitle retelling. "
-                    "Do not write the high-fidelity detailed version in this call. "
-                    "Return strict JSON only: {\"detailed_notes\": string}. "
-                    "detailed_notes should explain what this block is about, why it matters, and how it connects "
-                    "to the course thread. It should help the learner decide whether to focus, skim, skip, or review. "
-                    "Integrate key points naturally instead of mechanically listing every item."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    _learning_block_user_context(
-                        title,
-                        index,
-                        source_chunk,
-                        translated_chunk,
-                        context_summary,
-                    )
-                    + "\n\nLearning block structure:\n"
-                    + json.dumps(_serializable_learning_block_structure(structure), ensure_ascii=False)
-                ),
-            },
+            {"role": "system", "content": prompt("interpretation_system", _target_language_name(output_language))},
+            {"role": "user", "content": prompt("interpretation_user", passage, fields)},
         ],
         temperature=_learning_temperature(detail_level),
         max_tokens=_learning_block_interpretation_tokens(detail_level, source_chunk),
@@ -2534,41 +2490,32 @@ def _generate_learning_block_high_fidelity_with_provider(
     provider: LlmProvider,
     output_language: OutputLanguage,
     detail_level: StudyDetailLevel,
+    groups: list[Passage] | None = None,
 ) -> str:
-    strategy = _study_strategy(detail_level)
-    target_language = _target_language_name(output_language)
+    limit = _learning_block_high_fidelity_tokens(_study_strategy(detail_level), source_chunk)
+    temperature = _learning_temperature(detail_level)
+    _, reserve = _effective_task_parameters(
+        provider, task_key="high_fidelity", temperature=temperature, max_tokens=limit,
+    )
+    system = prompt("fidelity_system", _target_language_name(output_language))
+    lines, translations = groups[index].chunks("high") if groups else (source_chunk, translated_chunk)
+    fields = _serializable_learning_block_structure(structure)
+    fields["open_questions"] = []
+
+    def narration(adjacent: str = "") -> str:
+        text = _learning_block_user_context(title, index, lines, translations, context_summary, adjacent)
+        passage = prompt("narration_questions").rstrip() + "\n" + text
+        return prompt("fidelity_user", passage, json.dumps(fields, ensure_ascii=False))
+
+    user = narration()
+    room = (provider.context_window or 16384) - reserve - 256 - _estimate_text_tokens(system) - _estimate_text_tokens(user)
+    if adjacent := neighbors(groups or [], index, room, _estimate_text_tokens):
+        user = narration(adjacent)
     payload = _chat_json(
         provider,
-        [
-            {
-                "role": "system",
-                "content": (
-                    f"Write the high-fidelity detailed layer for one course learning block in {target_language}. "
-                    "Use only the provided transcript, course context, and learning-block structure. "
-                    "Do not add facts outside the transcript. Do not flatten several distinct claims into one "
-                    "generic sentence. Do not output a raw subtitle dump. "
-                    "Return strict JSON only: {\"high_fidelity_text\": string}. "
-                    "high_fidelity_text should preserve the original teaching path: setup, claims, reasoning chain, "
-                    "examples, numbers, definitions, steps, caveats, transitions, comparisons, limitations, and "
-                    "unresolved or uncertain points when present. Prefer finer decomposition over premature compression. "
-                    "Keep enough detail that a learner who cannot watch the video can still recover most of the "
-                    "information value from this block. Avoid verbatim subtitle copying except for terms, short "
-                    "phrases, or necessary definitions. "
-                    "Use cautious wording for transcript uncertainty instead of inventing corrections. "
-                    "The result should substitute for close watching while still being skimmable."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    _learning_block_user_context(title, index, source_chunk, translated_chunk, context_summary)
-                    + "\n\nLearning block structure:\n"
-                    + json.dumps(_serializable_learning_block_structure(structure), ensure_ascii=False)
-                ),
-            },
-        ],
-        temperature=_learning_temperature(detail_level),
-        max_tokens=_learning_block_high_fidelity_tokens(strategy, source_chunk),
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        temperature=temperature,
+        max_tokens=limit,
         timeout=180,
         task_key="high_fidelity",
     )
@@ -2588,15 +2535,12 @@ def _learning_block_user_context(
     translated_chunk: list[TranscriptSegment],
     context_summary: str,
     neighbor_context: str = "",
+    *, clock: list[TranscriptSegment] | None = None,
 ) -> str:
-    return (
-        f"Course title: {title}\n"
-        f"Course context: {context_summary}\n"
-        f"Block index: {index + 1}\n"
-        f"Time range: {_format_time(source_chunk[0].start)}-{_format_time(source_chunk[-1].end)}\n\n"
-        f"Adjacent block context:\n{neighbor_context or 'No adjacent context.'}\n\n"
-        "Transcript lines:\n"
-        + _paired_transcript_lines(source_chunk, translated_chunk)
+    times = clock or source_chunk
+    return prompt(
+        "block", title, context_summary, index + 1, _format_time(times[0].start), _format_time(times[-1].end),
+        neighbor_context or "No adjacent context.", _paired_transcript_lines(source_chunk, translated_chunk),
     )
 
 
@@ -2662,6 +2606,7 @@ def _generate_outline_with_provider(
     context_summary: str,
     provider: LlmProvider,
     output_language: OutputLanguage,
+    *, transcript: list[TranscriptSegment] | None = None,
 ) -> list[OutlineNode]:
     target_language = _target_language_name(output_language)
     block_index = "\n".join(
@@ -2669,45 +2614,24 @@ def _generate_outline_with_provider(
         f"{block['title']}: {block['summary']}"
         for block in blocks
     )
+    system, user, evidence = add_index(
+        prompt("outline_system", target_language), prompt("outline_user", title, context_summary, block_index),
+        transcript or [], provider.context_window, _estimate_text_tokens, _format_time,
+    )
     payload = _chat_json(
         provider,
-        [
-            {
-                "role": "system",
-                "content": (
-                    f"Build a hierarchical course outline in {target_language}. "
-                    "Use only the block index. Merge adjacent blocks when they form one topic. "
-                    "Create up to three visible levels whenever the material supports it: "
-                    "level 1 for major topics, level 2 for subtopics, and level 3 for concrete "
-                    "concepts, examples, claims, caveats, or steps. "
-                    "Return strict JSON only: {\"outline\":[{\"id\":string,\"start\":seconds,\"end\":seconds,"
-                    "\"title\":string,\"summary\":string,\"children\":array}]}. "
-                    "start and end are seconds from the start of the video. "
-                    "Include source block ids such as block-2 or block-2_block-3 inside every id so "
-                    "timestamps can be calibrated."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Course title: {title}\nCourse context: {context_summary}\nBlocks:\n{block_index}",
-            },
-        ],
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
         temperature=0.25,
         max_tokens=5000,
         timeout=180,
         task_key="outline",
     )
     if not isinstance(payload, dict):
-        raise TypeError("Outline payload must be an object")
-    outline_payload = [
-        _normalize_outline_node(node)
-        for node in _ensure_list(payload.get("outline"))
-        if isinstance(node, dict)
-    ]
-    outline = [OutlineNode.model_validate(node) for node in outline_payload]
-    if not outline:
-        return _outline_from_blocks(blocks)
-    return _calibrate_outline_times(outline, blocks)
+        raise ValueError("大纲为空、条目缺失或编号重复，请重新生成大纲。")
+    raw = payload.get("outline")
+    outline = _calibrate_outline_times(validated_tree(raw), blocks)
+    align_evidence(outline, raw, evidence)
+    return outline
 
 
 def _assemble_study_from_blocks(
@@ -2793,29 +2717,6 @@ def _blocks_from_time_map(ranges: list[TimeRange]) -> list[dict]:
     ]
 
 
-def _chunks_for_time_range(
-    source_transcript: list[TranscriptSegment],
-    translated_by_start: dict[float, TranscriptSegment],
-    time_range: TimeRange,
-) -> tuple[list[TranscriptSegment], list[TranscriptSegment]]:
-    source_chunk = [
-        segment
-        for segment in source_transcript
-        if _segment_overlaps_range(segment, time_range.start, time_range.end)
-    ]
-    if not source_chunk:
-        source_chunk = [
-            segment
-            for segment in source_transcript
-            if time_range.start <= segment.start <= time_range.end
-        ][:1]
-    translated_chunk = [
-        translated_by_start.get(round(segment.start, 2))
-        or TranscriptSegment(start=segment.start, end=segment.end, text=segment.text)
-        for segment in source_chunk
-    ]
-    return source_chunk, translated_chunk
-
 
 def _existing_structure_for_range(study: StudyMaterial, index: int, time_range: TimeRange) -> dict:
     block = _block_from_time_range(index, time_range)
@@ -2828,10 +2729,12 @@ def _existing_structure_for_range(study: StudyMaterial, index: int, time_range: 
 def _outline_key_points_for_range(study: StudyMaterial, index: int, time_range: TimeRange) -> list[str]:
     block_id = f"block-{index + 1}"
     for node in study.outline:
-        if block_id in node.id or _outline_node_matches_range(node, time_range):
-            points = [child.title for child in node.children if child.title.strip()]
-            if not points:
-                points = [node.summary] if node.summary.strip() else []
+        ids = re.findall(r"block-\d+", node.id)
+        if (block_id in ids if ids else _outline_node_matches_range(node, time_range)):
+            points = [c.title for c in node.children if c.title.strip()
+                      and c.start < time_range.end and c.end > time_range.start]
+            if not points and len(ids) <= 1 and node.summary.strip():
+                points.append(node.summary)
             return points
     return []
 
@@ -2869,10 +2772,6 @@ def _block_from_time_range(index: int, time_range: TimeRange) -> dict:
     }
 
 
-def _segment_overlaps_range(segment: TranscriptSegment, start: float, end: float) -> bool:
-    return segment.start < end and segment.end > start
-
-
 def _section_label(section: StudySection) -> str:
     return {
         "all": "学习地图",
@@ -2884,79 +2783,19 @@ def _section_label(section: StudySection) -> str:
 
 
 def _outline_from_blocks(blocks: list[dict]) -> list[OutlineNode]:
-    outline: list[OutlineNode] = []
+    outline = []
     for block in blocks:
-        block_id = str(block["id"])
-        block_start = float(block["start"])
-        block_end = float(block["end"])
-        summary = str(block["summary"])
-        details = str(block.get("detailed_notes") or summary)
-        key_points = [str(point) for point in block.get("key_points") or [] if str(point).strip()]
-        if not key_points:
-            key_points = [summary]
+        key, title, summary = block["id"], block["title"], block["summary"]
+        start, end = float(block["start"]), float(block["end"])
+        points = dict.fromkeys(_normalize_key_points(block.get("key_points")))
+        points.pop(title.strip(), None)
+        points.pop(summary.strip(), None)
         children = [
-            OutlineNode(
-                id=f"{block_id}-point-{index + 1}",
-                start=block_start,
-                end=block_end,
-                title=point,
-                summary=point,
-                children=[
-                    OutlineNode(
-                        id=f"{block_id}-point-{index + 1}-detail-1",
-                        start=block_start,
-                        end=block_end,
-                        title=_first_words(details, 12),
-                        summary=details,
-                        children=[],
-                    )
-                ],
-            )
-            for index, point in enumerate(key_points)
+            OutlineNode(id=f"{key}-point-{i + 1}", start=start, end=end, title=point, summary="")
+            for i, point in enumerate(points)
         ]
-        outline.append(
-            OutlineNode(
-                id=block_id,
-                start=block_start,
-                end=block_end,
-                title=str(block["title"]),
-                summary=summary,
-                children=children,
-            )
-        )
+        outline.append(OutlineNode(id=key, start=start, end=end, title=title, summary=summary, children=children))
     return outline
-
-
-def _calibrate_outline_times(outline: list[OutlineNode], blocks: list[dict]) -> list[OutlineNode]:
-    block_ranges = {
-        str(block["id"]): (float(block["start"]), float(block["end"]))
-        for block in blocks
-    }
-
-    def calibrate(node: OutlineNode) -> OutlineNode:
-        children = [calibrate(child) for child in node.children]
-        block_ids = [block_id for block_id in re.findall(r"block-\d+", node.id) if block_id in block_ranges]
-        if block_ids:
-            starts = [block_ranges[block_id][0] for block_id in block_ids]
-            ends = [block_ranges[block_id][1] for block_id in block_ids]
-            return node.model_copy(
-                update={
-                    "start": min(starts),
-                    "end": max(ends),
-                    "children": children,
-                }
-            )
-        if children:
-            return node.model_copy(
-                update={
-                    "start": min(child.start for child in children),
-                    "end": max(child.end for child in children),
-                    "children": children,
-                }
-            )
-        return node.model_copy(update={"children": children})
-
-    return [calibrate(node) for node in outline]
 
 
 def _fallback_learning_block(
@@ -3172,55 +3011,85 @@ def _loads_json_content(content: str) -> object:
             return value
 
 
+def _learning_envelope(content: str) -> str:
+    body = content.strip()
+    fence = "```"
+    if body.startswith(fence) and body.endswith(fence):
+        body = body[3:-3].removeprefix("json").strip()
+    if len(content) > 24000 or not body.startswith("{") or not body.endswith("}"):
+        raise ValueError("模型回复不完整或过长，无法完整修复 JSON。未采用残缺内容。")
+    return body[1:-1].strip().rstrip(",").rstrip()
+
+
+def _story_original(body: str, key: str) -> str:
+    name, _, value = body.partition(":")
+    value = value.strip()
+    if name.strip().strip('"') == key and len(value) >= 2 and value[0] == value[-1] == '"':
+        # Escape literal quotes and line breaks without decoding existing escapes twice.
+        raw = re.sub(r'\\[\s\S]|["\r\n\t]', lambda m: m[0] if m[0].startswith("\\")
+                     else json.dumps(m[0])[1:-1], value[1:-1])
+        try:
+            return json.loads('"' + raw + '"')
+        except json.JSONDecodeError:
+            pass
+    raise ValueError("无法确认正文完整，未采用格式错误的学习材料。")
+
+
+def _story_content(value: str) -> str:
+    return value.strip().replace("\r\n", "\n").replace("“", '"').replace("”", '"')
+
+
 def _repair_json_content(
     provider: LlmProvider,
     original_messages: list[dict[str, str]],
     content: str,
     *,
     error: json.JSONDecodeError,
+    max_tokens: int,
     timeout: float,
     task_key: TaskParameterKey | None,
     should_cancel: CancelCallback | None = None,
 ) -> object:
-    instruction_reference = "\n\n".join(
-        f"{message['role'].upper()}:\n{message['content']}"
-        for message in original_messages
-    )
+    story_key = None
+    if task_key == "high_fidelity":
+        story_key = "high_fidelity_text"
+    elif task_key == "interpretation" and '"detailed_notes"' in original_messages[0]["content"]:
+        story_key = "detailed_notes"
+    envelope = _learning_envelope(content) if task_key in _LEARNING_TASKS else ""
+    if story_key:
+        original = _story_original(envelope, story_key)
+        system = prompt("prose_repair_system")
+        user = prompt("prose_repair_user", story_key, content)
+    else:
+        instruction_reference = "\n\n".join(
+            f"{message['role'].upper()}:\n{message['content']}" for message in original_messages
+        )
+        system = prompt("repair_system")
+        user = prompt("repair_user", error.msg, error.lineno, error.colno,
+                      _trim_for_json_repair(instruction_reference, 12000), _trim_for_json_repair(content))
+        max_tokens = min(max(provider.max_tokens or 5000, 3000), 8000)
     repaired = _chat_text(
         provider,
-        [
-            {
-                "role": "system",
-                "content": (
-                    "You repair malformed JSON for a video learning app. Return valid JSON only. "
-                    "Preserve the schema requested by the original instruction. Do not add explanations. "
-                    "Do not add new facts. If an array item is incomplete, discard that item."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"The JSON parser failed with: {error.msg} at line {error.lineno}, column {error.colno}.\n"
-                    "Repair the malformed payload so it satisfies the original instruction.\n\n"
-                    f"Original instruction:\n{_trim_for_json_repair(instruction_reference, 12000)}\n\n"
-                    f"Malformed payload:\n{_trim_for_json_repair(content)}"
-                ),
-            },
-        ],
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
         temperature=0,
-        max_tokens=max(1000, min(max(provider.max_tokens or 5000, 3000), 8000)),
+        max_tokens=max_tokens,
         timeout=timeout,
         task_key=task_key,
         should_cancel=should_cancel,
     )
     try:
-        return _loads_json_content(repaired)
+        result = _loads_json_content(repaired)
     except json.JSONDecodeError as repair_exc:
         raise ValueError(
             "模型返回了无法解析的 JSON，自动修复也失败；"
             f"原始错误在 line {error.lineno}, column {error.colno}: {error.msg}; "
             f"修复后错误在 line {repair_exc.lineno}, column {repair_exc.colno}: {repair_exc.msg}"
         ) from repair_exc
+    if story_key:
+        text = result.get(story_key) if isinstance(result, dict) else None
+        if not isinstance(text, str) or _story_content(text) != _story_content(original):
+            raise ValueError("修复 JSON 时正文发生变化，未采用修复结果。")
+    return result
 
 
 def _trim_for_json_repair(content: str, limit: int = 24000) -> str:
@@ -3228,15 +3097,6 @@ def _trim_for_json_repair(content: str, limit: int = 24000) -> str:
         return content
     return f"{content[: limit // 2]}\n...truncated middle...\n{content[-limit // 2 :]}"
 
-
-def _normalize_outline_node(payload: dict) -> dict:
-    normalized = dict(payload)
-    normalized["children"] = [
-        _normalize_outline_node(child)
-        for child in _ensure_list(normalized.get("children"))
-        if isinstance(child, dict)
-    ]
-    return normalized
 
 
 def _ensure_list(value: object) -> list:
