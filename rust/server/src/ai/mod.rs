@@ -28,8 +28,6 @@ fn check(token: &CancellationToken) -> Result<()> {
 
 mod asr;
 mod blocks;
-#[cfg(feature = "test-runner")]
-mod fixture;
 mod ranges;
 mod search;
 mod study;
@@ -311,18 +309,11 @@ async fn execute(
     let mut lib = s.lib.lock().unwrap();
     let study = lib.models.validate("StudyMaterial", &study)?;
     let mut write = || {
-        let result = lib.update(
+        lib.update(
             &run.item,
             json!({"study":study}),
             Some(|v| json!(study_input(v))),
-        );
-        #[cfg(feature = "test-runner")]
-        if result.is_ok() {
-            if let Some(f) = fake::runner() {
-                f.observe_write(id)
-            }
-        }
-        result
+        )
     };
     if let Some(c) = &run.ctx {
         let status = if kind == Kind::Study && study["outline_pending"] == true {

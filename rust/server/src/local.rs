@@ -62,10 +62,6 @@ pub fn relative(s: &Service, op: &Operation, path: &Path) -> Result<V> {
     })
 }
 async fn duration(s: &Service, path: &Path) -> V {
-    #[cfg(feature = "test-runner")]
-    if let Some(f) = crate::fake::runner() {
-        return f.values["duration"].clone();
-    }
     json!(proc::probe(&s.environment(), path, &s.stop).await)
 }
 fn new_item(s: &Service, path: &Path, external: bool) -> Result<V> {
@@ -201,10 +197,6 @@ pub async fn upload(State(s): State<Service>, multipart: Multipart) -> Response 
         .unwrap_or_else(crate::failure)
 }
 async fn picker(s: &Service, multiple: bool) -> Result<Vec<PathBuf>> {
-    #[cfg(feature = "test-runner")]
-    if let Some(f) = crate::fake::runner() {
-        return f.picker(multiple).await;
-    }
     if s.nas_media.is_some() {
         return Err(bad("请用浏览器上传视频，或从 NAS 目录选择。"));
     }
@@ -237,10 +229,6 @@ async fn link(s: &Service, item: &mut V, path: &Path, external: bool) -> Result<
             .path()
             .join(format!("{}.{}", string(&item["id"]), extension(path)?));
         tokio::fs::copy(&real, &target).await?;
-        #[cfg(feature = "test-runner")]
-        if let Some(f) = crate::fake::runner() {
-            f.pause("copy", 1, None).await?
-        }
         item["local_video_path"] = relative(s, &op, &target)?;
         Some(op)
     };

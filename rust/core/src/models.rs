@@ -1,4 +1,4 @@
-//! Frozen ordered field definitions are exported once, not interpreted by Python at run time.
+//! The ordered field definitions in contract.json are the service's data schema.
 //! Retain the raw request separately for Pydantic's model_fields_set semantics.
 use crate::{string, Error, Result};
 use regex::Regex;

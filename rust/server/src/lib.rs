@@ -4,8 +4,6 @@ mod ai;
 mod assist;
 mod auth;
 pub mod extractor;
-#[cfg(feature = "test-runner")]
-mod fake;
 mod files;
 mod local;
 mod media;
@@ -111,13 +109,7 @@ impl Service {
             &Default::default(),
         )?;
         let environment = settings.environment();
-        let probe = |path: &std::path::Path| {
-            #[cfg(feature = "test-runner")]
-            if fake::runner().is_some() {
-                return fake::duration(path);
-            }
-            c.probe.and_then(|probe| probe(path, &environment))
-        };
+        let probe = |path: &std::path::Path| c.probe.and_then(|probe| probe(path, &environment));
         let mut lib = if let Some((share, media)) = center {
             Library::open_center(&c.workspace, &c.data, &share, &media)?
         } else {
@@ -398,12 +390,6 @@ async fn delete_item(
     let revision = expected_revision(&headers);
     if route.as_str().ends_with("/local-video") {
         let snapshot = s.lib.lock().unwrap().get(&key);
-        #[cfg(feature = "test-runner")]
-        if let Some(f) = fake::runner() {
-            if let Err(e) = f.pause("detach", 1, None).await {
-                return failure(e);
-            }
-        }
         return reply(move || {
             let v = snapshot?;
             Library::ensure_current(&v, revision.as_deref())?;

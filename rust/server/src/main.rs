@@ -5,11 +5,10 @@ use tokio::net::TcpListener;
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::io::Result<()> {
     let args: Vec<_> = env::args().collect();
-    if args.iter().any(|a| a == "--require-test-runner")
-        && (!cfg!(feature = "test-runner") || env::var_os("CN_FAKE").is_none())
-    {
+    // Old migration clients must fail closed instead of running real media jobs.
+    if args.iter().any(|a| a == "--require-test-runner") {
         return Err(std::io::Error::other(
-            "Contract tests require --features test-runner",
+            "The migration test runner is no longer supported",
         ));
     }
     let arg = |k: &str| args.windows(2).find(|a| a[0] == k).map(|a| a[1].clone());

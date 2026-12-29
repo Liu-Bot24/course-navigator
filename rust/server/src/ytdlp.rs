@@ -242,19 +242,11 @@ impl Run {
         )))
     }
     pub async fn metadata(&self, r: &V) -> Result<V> {
-        #[cfg(feature = "test-runner")]
-        if let Some(f) = crate::fake::runner() {
-            return f.metadata(self, r).await;
-        }
         let raw = self.call(Action::Info, r, Path::new(""), "").await?;
         let v: V = serde_json::from_str(&raw).map_err(|_| bad("yt-dlp returned invalid JSON"))?;
         metadata(&v, string(&r["url"]))
     }
     pub async fn video(&self, r: &V, dir: &Path, id: &str) -> Result<PathBuf> {
-        #[cfg(feature = "test-runner")]
-        if let Some(f) = crate::fake::runner() {
-            return f.download(self, dir, id).await;
-        }
         self.progress("download", 1, "正在准备缓存视频");
         self.call(Action::Video, r, &dir.join(format!("{id}.%(ext)s")), "")
             .await?;
@@ -306,17 +298,7 @@ impl Run {
             }
         }
         let template = dir.join("%(id)s.%(ext)s");
-        let actual = self.call(Action::Subs, r, &template, lang);
-        #[cfg(feature = "test-runner")]
-        if let Some(f) = crate::fake::runner() {
-            if let Some(result) = f.subtitle(self, dir, m, lang).await? {
-                return Ok(result);
-            }
-        } else {
-            actual.await?;
-        }
-        #[cfg(not(feature = "test-runner"))]
-        actual.await?;
+        self.call(Action::Subs, r, &template, lang).await?;
         if let Some(path) = newest(dir, "", &["srt", "vtt"]) {
             let stem = path.file_stem().unwrap().to_string_lossy();
             let tag = if stem == string(&m["id"]) {

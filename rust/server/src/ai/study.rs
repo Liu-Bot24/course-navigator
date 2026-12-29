@@ -115,13 +115,6 @@ impl Run<'_> {
         .await
     }
     pub(super) async fn study(&self) -> Result<V> {
-        #[cfg(feature = "test-runner")]
-        if let Some(port) = fixture::port() {
-            let result = self
-                .callback(port, "study", &mut self.item["study"].clone())
-                .await?;
-            return Ok(self.stamp(result, true));
-        }
         let old = &self.item["study"];
         let section = string(&self.req["section"]);
         let single = section != "all" && !old.is_null();

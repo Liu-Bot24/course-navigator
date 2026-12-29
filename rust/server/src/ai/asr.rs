@@ -486,16 +486,9 @@ impl Run<'_> {
         )
         .ok_or_else(|| bad("请先为 ASR 校正配置可用模型"))?;
         let search = self.req["search"]["enabled"] == true;
-        let generate = || self.suggestions(&p, rows(&self.req["transcript"]), search);
-        #[cfg(not(feature = "test-runner"))]
-        let suggestions = generate().await?;
-        #[cfg(feature = "test-runner")]
-        let suggestions = if let Some(port) = fixture::port() {
-            let out = self.callback(port, "correction", &mut V::Null).await?;
-            rows(&out).to_vec()
-        } else {
-            generate().await?
-        };
+        let suggestions = self
+            .suggestions(&p, rows(&self.req["transcript"]), search)
+            .await?;
         self.progress(96, "finalizing", "正在整理校正建议和置信度")?;
         let ctx = self.ctx.as_ref().unwrap();
         let id = string(&self.item["id"]);

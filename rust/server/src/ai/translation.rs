@@ -458,12 +458,6 @@ impl Run<'_> {
                 s[k] = old[k].clone()
             }
         }
-        #[cfg(feature = "test-runner")]
-        if let Some(port) = fixture::port() {
-            let result = self.callback(port, "translation", &mut s).await?;
-            s["translated_transcript"] = result;
-            return self.complete_translation(s);
-        }
         if self.same() {
             // No model runs on this path. Keep a verified summary so that
             // retrying a missing outline does not regenerate course context.

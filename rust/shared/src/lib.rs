@@ -196,10 +196,9 @@ pub const DEFAULT_WEB_PORT: u16 = 15173;
 #[cfg(test)]
 mod dotenv_tests {
     use super::*;
-    use std::process::Command;
 
     #[test]
-    fn dotenv_matches_python() {
+    fn dotenv_preserves_legacy_settings_with_lf_and_crlf() {
         let input = r#"export CN_FIRST = 'it\'s \\ literal \n' # comment
 'CN_QUOTED_KEY' = "value" # comment
 CN_PLAIN=abc#keep # drop
@@ -245,52 +244,6 @@ CN_FROM_ENV=${CN_PARITY_PROCESS:-fallback}
             ),
         ]);
 
-        let venv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.venv");
-        let python = venv.join(if cfg!(windows) {
-            "Scripts/python.exe"
-        } else {
-            "bin/python"
-        });
-        if python.is_file() {
-            let script = r#"
-import io, sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from dotenv import dotenv_values
-from importlib.metadata import version
-assert version('python-dotenv') == '1.2.2'
-values = dotenv_values(stream=io.StringIO(sys.argv[1]))
-with TemporaryDirectory() as folder:
-    path = Path(folder) / "fixture.env"
-    path.write_bytes(sys.argv[1].replace("\n", "\r\n").encode())
-    assert dotenv_values(path) == values
-for key, value in sorted(values.items()):
-    if value is not None:
-        print(key.encode().hex(), value.encode().hex())
-"#;
-            let output = Command::new(python)
-                .args(["-I", "-c", script, input])
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-            let encoded = actual
-                .iter()
-                .map(|(key, value)| format!("{} {}", hex(key), hex(value)))
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert_eq!(
-                encoded,
-                String::from_utf8(output.stdout)
-                    .unwrap()
-                    .replace("\r\n", "\n")
-                    .trim_end_matches('\n')
-            );
-        }
         assert_eq!(actual, expected);
     }
 }

@@ -37,4 +37,3 @@ tempfile.workspace = true
 default = ["picker"]
 picker = ["dep:rfd"]
 nas = ["dep:tokio-native-tls"]
-test-runner = []
