@@ -4,7 +4,7 @@ use std::{io::Read, time::Duration};
 use tokio::time::sleep;
 
 fn client(timeout: u64, environment: &Environment) -> Result<Client> {
-    let read = Duration::from_secs(timeout.min(120));
+    let read = Duration::from_secs(timeout);
     #[cfg(feature = "test-runner")]
     let read = if fake::runner().is_some_and(|f| f.values["short_read"] == true) {
         Duration::from_millis(250)
@@ -265,6 +265,83 @@ fn trim_middle(s: &str, n: usize) -> String {
         )
     }
 }
+fn truncated(v: &V) -> bool {
+    [&v["choices"][0], v, &v["incomplete_details"]]
+        .iter()
+        .any(|obj| {
+            [
+                "finish_reason",
+                "finishReason",
+                "stop_reason",
+                "stopReason",
+                "reason",
+                "status",
+            ]
+            .iter()
+            .any(|key| {
+                matches!(
+                    string(&obj[*key]).trim().to_ascii_lowercase().as_str(),
+                    "length"
+                        | "max_tokens"
+                        | "max_output_tokens"
+                        | "max_completion_tokens"
+                        | "model_context_window_exceeded"
+                        | "incomplete"
+                        | "truncated"
+                )
+            })
+        })
+}
+fn envelope(text: &str) -> Option<&str> {
+    let raw = text.trim();
+    let body = if let Some(inner) = raw.strip_prefix("```") {
+        inner
+            .strip_prefix("json")
+            .unwrap_or(inner)
+            .trim_end()
+            .strip_suffix("```")?
+            .trim()
+    } else {
+        raw
+    };
+    Some(
+        body.strip_prefix('{')?
+            .strip_suffix('}')?
+            .trim()
+            .trim_end_matches(',')
+            .trim_end(),
+    )
+}
+// A format repair may escape an inner quote or a literal newline. Keep an
+// independent copy of the original string to catch rewrites and omissions,
+// including providers that returned no finish reason.
+fn story_original(text: &str, field: &str) -> Option<String> {
+    let (name, value) = envelope(text)?.split_once(':')?;
+    if name.trim().trim_matches('"') != field {
+        return None;
+    }
+    let raw = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let mut buf = String::from("\"");
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                buf.push(c);
+                buf.push(chars.next()?);
+            }
+            '"' => buf.push_str("\\\""),
+            '\r' => buf.push_str("\\r"),
+            '\n' => buf.push_str("\\n"),
+            '\t' => buf.push_str("\\t"),
+            _ => buf.push(c),
+        }
+    }
+    buf.push('"');
+    serde_json::from_str(&buf).ok()
+}
+fn story_content(s: &str) -> String {
+    s.trim().replace("\r\n", "\n").replace(['“', '”'], "\"")
+}
 pub fn bounded_env(environment: &Environment, name: &str, default: usize, max: usize) -> usize {
     environment
         .var(name)
@@ -354,12 +431,13 @@ impl Provider {
             match result {
                 Ok(v) => {
                     check(&self.token)?;
-                    if task == "high_fidelity"
-                        && (v["choices"][0]["finish_reason"] == "length"
-                            || v["stop_reason"] == "max_tokens")
+                    if matches!(
+                        task,
+                        "high_fidelity" | "interpretation" | "outline" | "guide"
+                    ) && truncated(&v)
                     {
                         return Err(bad(
-                            "模型截断了回顾，未保存不完整的内容。请提高回顾的输出上限。",
+                            "模型截断了学习材料，未采用残缺内容。请提高对应任务的输出上限。",
                         ));
                     }
                     if anthropic {
@@ -403,13 +481,32 @@ impl Provider {
         // silently save a shortened account in place of a full recap.
         const REPAIR_RESPONSE: usize = 24000;
         const REPAIR_REQUEST: usize = 12000;
-        if task == "high_fidelity" && text.chars().count() > REPAIR_RESPONSE {
+        let story = match task {
+            "high_fidelity" => Some("high_fidelity_text"),
+            "interpretation" if system.contains("\"detailed_notes\"") => Some("detailed_notes"),
+            _ => None,
+        };
+        if matches!(
+            task,
+            "high_fidelity" | "interpretation" | "outline" | "guide"
+        ) && (text.chars().count() > REPAIR_RESPONSE || envelope(&text).is_none())
+        {
             return Err(bad(
-                "回顾的 JSON 格式有误，内容过长，无法完整修复。未替换原有材料。",
+                "模型回复不完整或过长，无法完整修复 JSON。未采用残缺内容。",
             ));
         }
         let payload = trim_middle(&text, REPAIR_RESPONSE);
-        let (sys, usr, tokens) = if task.starts_with("asr") {
+        let mut original_story = None;
+        let (sys, usr, tokens) = if let Some(key) = story {
+            let original = story_original(&text, key)
+                .ok_or_else(|| bad("无法确认正文完整，未采用格式错误的学习材料。"))?;
+            original_story = Some((key, original));
+            (
+                prompt!("prose_repair_system"),
+                prompt!("prose_repair_user", key, payload),
+                max,
+            )
+        } else if task.starts_with("asr") {
             let all = format!("{system}\n{user}");
             let key = if all.contains("\"background\"") {
                 "background"
@@ -425,29 +522,29 @@ impl Provider {
             )
         } else {
             let request = format!("SYSTEM:\n{system}\n\nUSER:\n{user}");
-            if task == "high_fidelity" && request.chars().count() > REPAIR_REQUEST {
-                return Err(bad(
-                    "回顾的 JSON 格式有误，无法在保留完整原文的情况下修复。未替换原有材料。",
-                ));
-            }
             let original = trim_middle(&request, REPAIR_REQUEST);
             (
                 prompt!("repair_system"),
                 prompt!("repair_user", msg, line, col, original, payload),
-                if task == "high_fidelity" {
-                    max
-                } else {
-                    self.profile["max_tokens"]
-                        .as_u64()
-                        .unwrap_or(5000)
-                        .clamp(3000, 8000) as usize
-                },
+                self.profile["max_tokens"]
+                    .as_u64()
+                    .unwrap_or(5000)
+                    .clamp(3000, 8000) as usize,
             )
         };
         let repaired = self
             .text(self.body(&sys, &usr, task, json!(0), tokens), timeout, task)
             .await?;
-        parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))
+        let fixed = parse(&repaired).map_err(|(m,l,c)|bad(&format!("模型返回了无法解析的 JSON，自动修复也失败；原始错误在 line {line}, column {col}: {msg}; 修复后错误在 line {l}, column {c}: {m}")))?;
+        if let Some((field, original)) = original_story {
+            if fixed[field]
+                .as_str()
+                .is_none_or(|s| story_content(s) != story_content(&original))
+            {
+                return Err(bad("修复 JSON 时正文发生变化，未采用修复结果。"));
+            }
+        }
+        Ok(fixed)
     }
 }
 

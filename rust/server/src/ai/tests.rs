@@ -497,6 +497,61 @@ async fn a_truncated_recap_cannot_be_saved_as_a_successful_shorter_story() {
 }
 
 #[tokio::test]
+async fn learning_repair_uses_the_whole_reply_and_cannot_change_the_story() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let sink = log.clone();
+    let handler = move |Json(v): Json<V>| {
+        let sink = sink.clone();
+        async move {
+            let sys = string(&v["messages"][0]["content"]);
+            let user = string(&v["messages"][1]["content"]);
+            sink.lock().unwrap().push(v.clone());
+            if sys.starts_with("You repair") {
+                if user.contains("缩写") {
+                    return reply_json(json!({"high_fidelity_text":"缩写"}));
+                }
+                return reply_json(json!({"high_fidelity_text":"课堂举了“例子”。\n完整结论。"}));
+            }
+            let answer = match sys {
+                "partial" => r#"{"high_fidelity_text":"例子"#,
+                "loss" => r#"{high_fidelity_text:"缩写内容会丢。"}"#,
+                "stop" => {
+                    return Json(
+                        json!({"stop_reason":"MAX_TOKENS","choices":[{"message":{"content":"{}"}}]}),
+                    )
+                }
+                _ => r#"{"high_fidelity_text":"课堂举了"例子"。\n完整结论。"}"#,
+            };
+            Json(json!({"choices":[{"message":{"content":answer}}]}))
+        }
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let r = task(&s, &base);
+    let p = r.provider(&["learning"]).unwrap();
+    let chat = |sys: &str, task: &'static str| {
+        p.chat(sys.into(), "source".repeat(2500), task, json!(0), 7200, 30)
+    };
+    let value = chat("quoted", "high_fidelity").await.unwrap();
+    assert_eq!(value["high_fidelity_text"], "课堂举了“例子”。\n完整结论。");
+    {
+        let calls = log.lock().unwrap();
+        let repair = &calls[1];
+        assert_eq!(repair["max_tokens"], 7200);
+        let prompt = string(&repair["messages"][1]["content"]);
+        assert!(!prompt.contains("sourcesource") && prompt.contains("完整结论。"));
+    }
+    for t in ["outline", "guide", "interpretation", "high_fidelity"] {
+        assert!(chat("stop", t).await.is_err());
+    }
+    assert!(chat("partial", "high_fidelity").await.is_err());
+    assert!(chat("loss", "high_fidelity").await.is_err());
+    assert_eq!(log.lock().unwrap().len(), 9);
+    h.abort();
+}
+
+#[tokio::test]
 async fn recap_can_follow_a_contrast_across_blocks_without_reassigning_the_example() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let capture = requests.clone();
