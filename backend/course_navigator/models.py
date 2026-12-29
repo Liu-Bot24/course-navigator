@@ -400,6 +400,7 @@ class StudyMaterial(BaseModel):
     input_fingerprint: str | None = None
     generation_version: int | None = None
     learning_complete: bool = False
+    outline_pending: bool = False
     translation_complete: bool = False
     one_line: str
     translated_title: str | None = None

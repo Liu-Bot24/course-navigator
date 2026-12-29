@@ -29,13 +29,13 @@ fn apply_guide(s: &mut V, g: &V) {
 // a draft; a placeholder is not a successful replacement for existing advice.
 fn protect_guide(old: &V, guide: &V) -> Result<()> {
     let present = |v: &V| list(v).iter().any(|item| !string(item).trim().is_empty());
-    let had_content = |key: &str| present(&old[key]);
-    let lost = GUIDE
-        .iter()
-        .any(|key| had_content(key) && !present(&guide[*key]));
-    let empty = string(&guide["one_line"]).trim().is_empty()
-        && !GUIDE.iter().any(|key| present(&guide[*key]));
-    if lost || empty {
+    let lost = GUIDE.iter().any(|key| {
+        let required = matches!(*key, "beginner_focus" | "experienced_guidance");
+        let explicitly_none =
+            *key == "prerequisites" && guide[*key].as_array().is_some_and(Vec::is_empty);
+        (required || present(&old[*key])) && !present(&guide[*key]) && !explicitly_none
+    });
+    if lost {
         return Err(bad("导览返回不完整，未替换原有学习材料。"));
     }
     Ok(())
@@ -109,7 +109,7 @@ impl Run<'_> {
             prompt!("guide_user", self.title(), context, text),
             "guide",
             json!(0.25),
-            1600,
+            3200,
             120,
         )
         .await
@@ -125,7 +125,9 @@ impl Run<'_> {
         let old = &self.item["study"];
         let section = string(&self.req["section"]);
         let single = section != "all" && !old.is_null();
-        if single && !usable(old, self.output(), &self.fingerprint) {
+        let same_study = usable(old, self.output(), &self.fingerprint)
+            || (old["outline_pending"] == true && cached(old, self.output(), &self.fingerprint));
+        if single && !same_study {
             return Err(bad(
                 "输出语言、课程内容或缓存版本已变化，请先全部重新生成学习材料。",
             ));
@@ -196,7 +198,8 @@ impl Run<'_> {
                     self.progress(45, "outline", "正在重新生成大纲")?;
                     let blocks =
                         from_ranges(ranges, if ranges.is_empty() { old } else { &V::Null });
-                    s["outline"] = self.outline(&global, &prompt, &blocks).await?
+                    s["outline"] = self.outline(&global, &prompt, &blocks).await?;
+                    s["outline_pending"] = json!(false);
                 }
                 _ => {
                     self.progress(20, section, &format!("正在重新生成{label}"))?;
@@ -248,18 +251,20 @@ impl Run<'_> {
         };
         self.progress(12, "guide", "正在生成学习导览")?;
         let g = self.guide(&global, &prompt).await?;
-        protect_guide(old, &g)?;
+        let previous = if same_study { old } else { &V::Null };
+        protect_guide(previous, &g)?;
         let mut s = empty_study(&self.line(&summary, None));
         s["translated_title"] = title;
         s["context_summary"] = json!(summary);
         apply_guide(&mut s, &g);
         let keep_intro = string(&g["one_line"]).trim().is_empty()
-            && usable(old, self.output(), &self.fingerprint)
+            && same_study
             && !string(&old["one_line"]).trim().is_empty();
         if keep_intro {
             s["one_line"] = old["one_line"].clone();
         }
-        let mut draft = merge(old, s.clone());
+        let mut draft = merge(previous, s.clone());
+        draft["prerequisites"] = s["prerequisites"].clone();
         self.publish(&draft)?;
         let translated = if self.same() {
             self.partial(&mut draft, self.lines())?;
@@ -304,8 +309,28 @@ impl Run<'_> {
         }
         s["outline"] = outline(&blocks);
         self.publish(&merge(&draft, s.clone()))?;
-        if let Ok(nodes) = self.outline(&global, &prompt, &blocks).await {
-            s["outline"] = nodes
+        match self.outline(&global, &prompt, &blocks).await {
+            Ok(nodes) => {
+                s["outline"] = nodes;
+                s["outline_pending"] = json!(false);
+            }
+            Err(e) => {
+                check(&self.token)?;
+                // Never publish a partial result over an existing learning
+                // record, even if its transcript or output language changed.
+                if same_study
+                    || old["learning_complete"] == true
+                    || !rows(&old["outline"]).is_empty()
+                    || !rows(&old["time_map"]).is_empty()
+                    || ["detailed_notes", "high_fidelity_text"]
+                        .iter()
+                        .any(|k| !string(&old[*k]).trim().is_empty())
+                    || GUIDE.iter().any(|k| !rows(&old[*k]).is_empty())
+                {
+                    return Err(e);
+                }
+                s["outline_pending"] = json!(true);
+            }
         }
         self.publish(&merge(&draft, s.clone()))?;
         self.progress(96, "assembly", "正在组装时间地图、解读和回顾文本")?;
@@ -316,6 +341,20 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_audiences_are_required_but_no_prerequisite_is_valid() {
+        let old = json!({"prerequisites":["old"]});
+        let mut new = json!({"beginner_focus":"新手", "experienced_guidance":["熟手"]});
+        assert!(protect_guide(&old, &new).is_err());
+        assert!(protect_guide(&V::Null, &new).is_ok());
+        new["prerequisites"] = json!([]);
+        assert!(protect_guide(&old, &new).is_ok());
+        for key in ["beginner_focus", "experienced_guidance"] {
+            let mut missing = new.clone();
+            missing[key] = json!(["  ", null]);
+            assert!(protect_guide(&V::Null, &missing).is_err());
+        }
+    }
     #[test]
     fn merge_guide() {
         let mut old = empty_study("old");

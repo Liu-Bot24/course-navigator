@@ -26,6 +26,7 @@ export type StudyMaterial = {
   input_fingerprint?: string | null;
   generation_version?: number | null;
   learning_complete?: boolean;
+  outline_pending?: boolean;
   translation_complete?: boolean;
   one_line: string;
   translated_title?: string | null;

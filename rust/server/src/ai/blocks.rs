@@ -187,16 +187,34 @@ pub(super) fn notes(blocks: &[V], key: &str) -> String {
         .join("\n\n")
 }
 pub(super) fn outline(blocks: &[V]) -> V {
-    V::Array(blocks.iter().map(|b|{
- let node=|id:&str,t:&str,s:&str,kids:V|json!({"id":id,"start":b["start"],"end":b["end"],"title":t,"summary":s,"children":kids});
- let id=string(&b["id"]);let summary=string(&b["summary"]);let details=string(&b["detailed_notes"]);let details=if details.is_empty(){summary}else{details};
- let mut points=key_points(&b["key_points"]);if points.is_empty(){points.push(summary.into())}
- let children=points.iter().enumerate().map(|(i,x)|{
- let pid=format!("{id}-point-{}",i+1);
- node(&pid,x,x,json!([node(&format!("{pid}-detail-1"),&first(details,12),details,json!([]))]))
- }).collect();
- node(id,string(&b["title"]),summary,V::Array(children))
- }).collect())
+    // Temporary navigation has one real seek time per block. It must never
+    // repeat the interpretation under each point as fabricated detail.
+    V::Array(blocks.iter().map(|b| {
+        let id=string(&b["id"]);
+        let title=string(&b["title"]);
+        let summary=string(&b["summary"]);
+        let mut seen=std::collections::HashSet::from([title.trim().to_string(),summary.trim().to_string()]);
+        let children:Vec<_>=key_points(&b["key_points"]).into_iter()
+            .filter(|p|seen.insert(p.clone()))
+            .enumerate().map(|(i,p)| json!({
+                "id":format!("{id}-point-{}",i+1),"start":b["start"],"end":b["end"],
+                "title":p,"summary":"","children":[]
+            })).collect();
+        json!({"id":id,"start":b["start"],"end":b["end"],"title":title,"summary":summary,"children":children})
+    }).collect())
+}
+fn valid_tree(nodes: &[V], ids: &mut std::collections::HashSet<String>) -> bool {
+    nodes.iter().all(|node| {
+        let id = string(&node["id"]).trim();
+        !id.is_empty()
+            && ids.insert(id.to_owned())
+            && !string(&node["title"]).trim().is_empty()
+            && node.get("children").is_none_or(|children| {
+                children
+                    .as_array()
+                    .is_some_and(|items| valid_tree(items, ids))
+            })
+    })
 }
 fn normalize_outline(n: &V) -> V {
     let mut node = n.clone();
@@ -297,20 +315,17 @@ impl Run<'_> {
         let v = p
             .chat(system, user, "outline", json!(0.25), 5000, 180)
             .await?;
-        if !v.is_object() {
-            return Err(bad("Outline payload must be an object"));
+        let raw = rows(&v["outline"]);
+        if raw.is_empty() || !valid_tree(raw, &mut Default::default()) {
+            return Err(bad("大纲为空、条目缺失或编号重复，请重新生成大纲。"));
         }
         let mut nodes = vec![];
         let lib = self.service.lib.lock().unwrap();
-        for x in list(&v["outline"]).iter().filter(|x| x.is_object()) {
+        for x in raw {
             let node = lib.models.validate("OutlineNode", &normalize_outline(x))?;
             nodes.push(anchors::timed(x, &node, blocks, evidence));
         }
-        Ok(if nodes.is_empty() {
-            outline(blocks)
-        } else {
-            V::Array(nodes)
-        })
+        Ok(V::Array(nodes))
     }
     async fn block(
         &self,
@@ -712,7 +727,8 @@ mod tests {
     fn outline_and_languages() {
         let b = json!({"id":"block-1","title":"x","summary":"s","start":0.0,"end":10.0});
         let mut v = outline(std::slice::from_ref(&b));
-        assert_eq!(v[0]["children"][0]["children"][0]["summary"], "s");
+        assert_eq!(v[0]["summary"], "s");
+        assert_eq!(v[0]["children"], json!([]));
         v[0]["end"] = json!(1.);
         assert_eq!(calibrate(&v[0], &[b])["end"], 10.);
         for (text, lang, repair) in [

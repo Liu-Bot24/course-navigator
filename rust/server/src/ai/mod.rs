@@ -119,7 +119,15 @@ fn usable(s: &V, output: &str, hash: &str) -> bool {
         return false;
     }
     if !s["generation_version"].is_null() || !s["input_fingerprint"].is_null() {
-        return s["learning_complete"] == true && cached(s, output, hash);
+        return s["learning_complete"] == true
+            && s["outline_pending"] != true
+            && cached(s, output, hash);
+    }
+    if s["output_language"]
+        .as_str()
+        .is_some_and(|lang| !lang.is_empty() && lang != output)
+    {
+        return false;
     }
     static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?s)^(?:.+ (?:已更新标题译文。|正在翻译字幕\.\.\.|已生成字幕译文。|暂时没有可用字幕。)|No transcript is available for .+ yet\.)$").unwrap()
@@ -139,7 +147,7 @@ fn empty_study(line: &str) -> V {
         "one_line":line, "time_map":[], "outline":[], "detailed_notes":"", "high_fidelity_text":"",
         "translated_transcript":[], "translated_title":null, "context_summary":null,
         "input_fingerprint":null,"generation_version":null,"output_language":null,
-        "learning_complete":false,"translation_complete":false
+        "learning_complete":false,"outline_pending":false,"translation_complete":false
     });
     for k in GUIDE {
         s[k] = json!([])
@@ -211,7 +219,7 @@ impl Run<'_> {
         s["output_language"] = self.req["output_language"].clone();
         s["generation_version"] = json!(3);
         s["input_fingerprint"] = json!(self.fingerprint);
-        s["learning_complete"] = json!(learning);
+        s["learning_complete"] = json!(learning && s["outline_pending"] != true);
         s
     }
 }
@@ -312,10 +320,17 @@ async fn execute(
         result
     };
     if let Some(c) = &run.ctx {
-        c.publish(write)?;
-        if kind == Kind::Study && run.req["section"] != "all" {
-            c.section_complete()
-        }
+        let status = if kind == Kind::Study && study["outline_pending"] == true {
+            Some((
+                "partial",
+                "大纲未生成，其他学习材料已保存。可单独重新生成大纲。",
+            ))
+        } else if kind == Kind::Study && run.req["section"] != "all" {
+            Some(("complete", "学习材料局部已更新"))
+        } else {
+            None
+        };
+        c.publish_with_status(write, status)?;
     } else {
         write()?;
     }

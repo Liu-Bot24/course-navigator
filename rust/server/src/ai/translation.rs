@@ -501,6 +501,8 @@ impl Run<'_> {
             return Err(bad("字幕翻译结果不完整，请重试。"));
         }
         s["translation_complete"] = json!(true);
+        s["outline_pending"] =
+            json!(old["outline_pending"] == true && cached(old, self.output(), &self.fingerprint));
         Ok(self.stamp(s, usable(old, self.output(), &self.fingerprint)))
     }
 }

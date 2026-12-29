@@ -196,7 +196,7 @@ async fn full_generation_and_section_reuse() {
             json!({"high_fidelity_text":"详解"})
         } else {
             assert!(system.starts_with("Build"));
-            json!({"outline":[]})
+            json!({"outline":[{"id":"block-1","start":0,"end":60,"title":"课程","summary":"摘要","children":[{"id":"block-1-key","start":0,"end":60,"title":"重点","summary":"重点内容"}]}]})
         };
         log.lock()
             .unwrap()
@@ -408,6 +408,76 @@ async fn recap_preserves_each_cue_once_across_overlaps_gaps_and_instantaneous_ro
         .await
         .is_err());
     assert_eq!(seen.lock().unwrap().len(), 3);
+    h.abort();
+}
+
+#[tokio::test]
+async fn outline_failure_preserves_a_good_study_and_first_attempt_can_retry_one_layer() {
+    let mode = Arc::new(AtomicUsize::new(0));
+    let count = Arc::new(AtomicUsize::new(0));
+    let answer = mode.clone();
+    let requests = count.clone();
+    let handler = move |Json(v): Json<V>| {
+        let answer = answer.clone();
+        let requests = requests.clone();
+        async move {
+            requests.fetch_add(1, Ordering::SeqCst);
+            let sys = string(&v["messages"][0]["content"]);
+            if sys.starts_with("Output") {
+                return reply_json(
+                    json!({"one_line":"New","prerequisites":[],"beginner_focus":["Begin"],"experienced_guidance":["Review"]}),
+                );
+            }
+            if sys.starts_with("Build") {
+                let node = json!({"id":"block-1","title":"Actual topic","summary":"S","start":0.0,"end":60.0});
+                return reply_json(match answer.load(Ordering::SeqCst) {
+                    0 => json!({"outline":[]}),
+                    1 => json!({"outline":[node]}),
+                    2 => json!({"outline":[node,node]}),
+                    _ => json!({"outline":[node,null]}),
+                });
+            }
+            reply_json(
+                json!({"summary":"Summary","blocks":[{"start":0.0,"end":60.0}],"title":"Topic","key_points":["Alpha","Alpha","Summary","Topic"],"detailed_notes":"All points","high_fidelity_text":"The complete class"}),
+            )
+        }
+    };
+    let (base, h) = local(Router::new().fallback(handler)).await;
+    let d = tempfile::tempdir().unwrap();
+    let s = service(&d);
+    let mut r = task(&s, &base);
+    r.req["output_language"] = json!("en");
+    let pending = r.study().await.unwrap();
+    assert_eq!(pending["learning_complete"], false);
+    assert_eq!(pending["outline_pending"], true);
+    assert_eq!(rows(&pending["outline"][0]["children"]).len(), 1);
+    assert_eq!(pending["outline"][0]["children"][0]["children"], json!([]));
+    assert!(string(&pending["high_fidelity_text"]).contains("The complete class"));
+    Arc::make_mut(&mut r.item)["study"] = pending.clone();
+    r.req["section"] = json!("guide");
+    assert_eq!(r.study().await.unwrap()["learning_complete"], false);
+    r.req["section"] = json!("outline");
+    assert!(r.study().await.is_err());
+    mode.store(1, Ordering::SeqCst);
+    count.store(0, Ordering::SeqCst);
+    let complete = r.study().await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(complete["learning_complete"], true);
+    assert_eq!(complete["outline_pending"], false);
+    assert_eq!(complete["outline"][0]["title"], "Actual topic");
+    assert_eq!(
+        complete["high_fidelity_text"],
+        pending["high_fidelity_text"]
+    );
+    Arc::make_mut(&mut r.item)["study"] = complete.clone();
+    for invalid in [0, 2, 3] {
+        mode.store(invalid, Ordering::SeqCst);
+        for part in ["all", "outline"] {
+            r.req["section"] = json!(part);
+            assert!(r.study().await.is_err());
+            assert_eq!(r.item["study"], complete);
+        }
+    }
     h.abort();
 }
 
@@ -850,7 +920,9 @@ async fn legacy_section_never_replaces_empty_layers() {
     let handler = |Json(v): Json<V>| async move {
         let sys = string(&v["messages"][0]["content"]);
         if sys.starts_with("Output") {
-            reply_json(json!({"one_line":"New guide"}))
+            reply_json(
+                json!({"one_line":"New guide","beginner_focus":["Begin"],"experienced_guidance":["Check"]}),
+            )
         } else {
             reply_json(json!({"detailed_notes":"  ","high_fidelity_text":["not text"]}))
         }
