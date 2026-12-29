@@ -44,7 +44,7 @@ NAS 需要识别语音时，默认使用已连接电脑的 Whisper。也可以�
 
 | 版本 | 主要变化 |
 | --- | --- |
-| [0.2.4](https://github.com/Liu-Bot24/course-navigator/commit/639e5914b489b4a6db43392bae7d73e432739af9) | 新安装默认使用本机，NAS 可按需开启。完善导览的初学与进阶建议、按字幕定位的大纲、解读和课堂回顾。较长的回顾可按讲解阶段显示小标题。 |
+| [0.2.4](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.4) | 新安装默认使用本机，NAS 可按需开启。完善导览的初学与进阶建议、按字幕定位的大纲、解读和课堂回顾。较长的回顾可按讲解阶段显示小标题。 |
 | [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | NAS 默认使用已连接电脑的本地算力转写，用户可手动选择 ASR 接口。 |
 | [0.2.2](https://github.com/Liu-Bot24/course-navigator/commit/53537d1e4ee80fc8bb0ca4db565492e3bdf4bcf8) | 启动器可切换本机和 NAS 网页服务，支持直接编辑共享课程库。 |
 | [0.2.1](https://github.com/Liu-Bot24/course-navigator/commit/522b795f99bdfcd25ae14cbb45822916233be89c) | 增加可选的双向同步，按课程选择内容并记住决定。 |
@@ -172,9 +172,10 @@ brew upgrade --cask liu-bot24/course-navigator/course-navigator
 
 ## Windows 本地安装
 
-最新 [GitHub Release](https://github.com/Liu-Bot24/course-navigator/releases/latest) 提供 Windows x64 安装器，文件名形如 `Course.Navigator-版本-windows-x64-setup.exe`。
+从[最新正式版](https://github.com/Liu-Bot24/course-navigator/releases/latest) 下载与电脑匹配的安装包。在「设置 → 系统 → 系统信息 → 系统类型」中查看处理器架构。
 
-Windows 11 Arm 电脑请在[所有版本](https://github.com/Liu-Bot24/course-navigator/releases)中查找标有 **Pre-release** 的 Windows ARM64 版本，下载以 `windows-arm64-setup.exe` 结尾的文件。可在「设置 → 系统 → 系统信息 → 系统类型」查看处理器架构。Intel 或 AMD 的 x64 电脑请继续使用 x64 稳定版。
+- Intel 或 AMD 的 x64 电脑请选择 `windows-x64-setup.exe` 结尾的文件。
+- Windows 11 ARM64 电脑请选择 `windows-arm64-setup.exe` 结尾的文件。
 
 下载安装器后运行，按向导完成安装，再从开始菜单启动 `Course Navigator`。安装包已内置运行所需的工具，包括视频缓存和音频提取用到的 `ffmpeg`，无需另外安装。
 

@@ -44,7 +44,7 @@ Desktop and NAS development follows **`main`**, currently at **0.2.4** in source
 
 | Version | Changes |
 | --- | --- |
-| [0.2.4](https://github.com/Liu-Bot24/course-navigator/commit/639e5914b489b4a6db43392bae7d73e432739af9) | New installations use a local library by default. NAS access is optional. Study material improvements cover advice for both experience levels, transcript-based outline navigation, interpretation, and chronological recaps with optional subheadings for longer passages. |
+| [0.2.4](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.4) | New installations use a local library by default. NAS access is optional. Study material improvements cover advice for both experience levels, transcript-based outline navigation, interpretation, and chronological recaps with optional subheadings for longer passages. |
 | [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | The NAS uses a connected desktop for transcription by default. Users can select an ASR API instead. |
 | [0.2.2](https://github.com/Liu-Bot24/course-navigator/commit/53537d1e4ee80fc8bb0ca4db565492e3bdf4bcf8) | The launcher can open the local app or the NAS web service for direct access to a shared library. |
 | [0.2.1](https://github.com/Liu-Bot24/course-navigator/commit/522b795f99bdfcd25ae14cbb45822916233be89c) | Optional two-way sync remembers which courses and content to sync. |
@@ -172,9 +172,10 @@ See [macOS Local Install](docs/mac-install.en.md) for the full install steps.
 
 ## Windows Local Install
 
-The latest [GitHub release](https://github.com/Liu-Bot24/course-navigator/releases/latest) provides a Windows x64 installer named like `Course.Navigator-version-windows-x64-setup.exe`.
+Choose the installer for your PC from the [latest stable release](https://github.com/Liu-Bot24/course-navigator/releases/latest). Check **Settings → System → About → System type** to identify your processor.
 
-For Windows 11 on Arm, find the Windows ARM64 **Pre-release** in [all releases](https://github.com/Liu-Bot24/course-navigator/releases) and download the file ending in `windows-arm64-setup.exe`. Check **Settings → System → About → System type** for your processor architecture. On Intel or AMD x64 PCs, use the stable x64 installer.
+- On Intel or AMD x64 PCs, download the file ending in `windows-x64-setup.exe`.
+- On Windows 11 on Arm, download the file ending in `windows-arm64-setup.exe`.
 
 Download and run the installer, follow the setup wizard, then launch `Course Navigator` from the Start menu. The installer includes the tools the app needs, including `ffmpeg` for video cache and audio extraction, so there is nothing else to install.
 
