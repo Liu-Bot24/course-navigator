@@ -166,10 +166,6 @@ struct State {
 impl State {
     fn prune(&mut self) {
         let retained = 200;
-        #[cfg(feature = "test-runner")]
-        let retained = crate::fake::runner()
-            .and_then(|f| f.values["retained"].as_u64())
-            .map_or(retained, |n| n as usize);
         while self.done.len() > retained
             || self
                 .done
@@ -314,10 +310,6 @@ impl Jobs {
             return Err(Error(503, json!("服务正在退出，请稍后重试。")));
         }
         let limit = 64;
-        #[cfg(feature = "test-runner")]
-        let limit = crate::fake::runner()
-            .and_then(|f| f.values["limit"].as_u64())
-            .map_or(limit, |n| n as usize);
         if state.pending.len() + state.running.len() >= limit {
             return Err(Error(429, json!("后台任务队列已满，请等待已有任务完成。")));
         }

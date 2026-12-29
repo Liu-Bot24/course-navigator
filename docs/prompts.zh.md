@@ -1,6 +1,6 @@
 # Course Navigator 内置 Prompt 中文审阅稿
 
-这份文档用中文概括运行时代码里的每个 AI 环节：它为什么存在、读什么、返回什么，以及模型必须遵守的约定。原文以 `backend/course_navigator/ai.py` 和 `backend/course_navigator/asr.py` 为准；修改 Prompt 时同步更新这里。
+桌面端和 NAS 服务使用 [Rust 提示词模板](../rust/server/src/ai/prompts/)，由 [学习材料生成流程](../rust/server/src/ai/study.rs) 组织调用。调整提示词时请同步更新本说明，运行 [Rust 生成测试](../rust/server/src/ai/tests.rs)，对照修改前后的请求、材料和播放定位。
 
 所有返回 JSON 的调用在解析失败时，会把原始指令和坏掉的返回交给同一模型做一次 JSON 修复：只修格式，不加新事实，不完整的条目直接丢弃。
 

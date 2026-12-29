@@ -5,12 +5,6 @@ use tokio::time::sleep;
 
 fn client(timeout: u64, environment: &Environment) -> Result<Client> {
     let read = Duration::from_secs(timeout.min(120));
-    #[cfg(feature = "test-runner")]
-    let read = if fake::runner().is_some_and(|f| f.values["short_read"] == true) {
-        Duration::from_millis(250)
-    } else {
-        read
-    };
     crate::network::client(environment)?
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("python-httpx/0.28.1")
@@ -102,29 +96,6 @@ async fn post_json(request: RequestBuilder, data: Bytes, after: &mut Option<f64>
     tokio::select! {result=send(request,after)=>result,err=wait=>err}
 }
 async fn send(request: RequestBuilder, retry: &mut Option<f64>) -> Result<V> {
-    #[cfg(feature = "test-runner")]
-    let request = if let Some(mock) = fake::runner() {
-        // Contract tests with fake credentials must never leave loopback.
-        let (client, built) = request.build_split();
-        let mut r = built.map_err(network)?;
-        let original = r.url().to_string();
-        if let Some(port) = mock.values["http_port"].as_u64() {
-            r.headers_mut()
-                .insert("x-fixture-url", original.parse().unwrap());
-            *r.url_mut() = format!("http://127.0.0.1:{port}/fixture").parse().unwrap();
-        } else if original == "https://api.tavily.com/search"
-            && mock.values["search_port"].is_number()
-        {
-            *r.url_mut() = format!("http://127.0.0.1:{}/search", mock.values["search_port"])
-                .parse()
-                .unwrap();
-        } else if r.url().host_str() != Some("127.0.0.1") {
-            return Err(bad("No loopback fixture"));
-        }
-        RequestBuilder::from_parts(client, r)
-    } else {
-        request
-    };
     let r = request.send().await.map_err(network)?;
     let status = r.status();
     let url = r.url().to_string();

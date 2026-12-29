@@ -1,6 +1,6 @@
 # Course Navigator Rust workspace
 
-桌面启动器在进程内运行 Axum，公开全部 43 个冻结接口。独立二进制用于开发和对照测试。以下命令从仓库根目录运行。
+桌面启动器在进程内运行 Axum。桌面端和 NAS 共用 `navigator-server`。本地开发和接口测试也直接启动这个服务。以下命令从仓库根目录运行。
 
 ## 组件
 
@@ -11,9 +11,9 @@
 | `navigator-server` | Axum 路由、Tokio 任务队列、媒体流程、学习材料、翻译、ASR 校正与搜索、原生选择器、静态前端和视频流。库与同名开发二进制共用一套服务。 |
 | `asr-worker` | P1 本地转写工作进程，接收 FFmpeg 输出的单声道 PCM。 |
 
-核心库用 `Models::validate` 将输入变成按字段顺序排列的 serde_json 值。请求的原始对象只用于判断某个字段是否出现，显式 null 与省略不同。`rust/core/src/contract.json` 保存 47 个模型和 ModelProfileConfig 的字段、默认值、嵌套引用和校验规则。修改 Python 契约后可显式运行 `.venv\Scripts\python.exe rust/core/export_contract.py` 并审阅差异。Cargo 构建和服务运行均不调用 Python。
+[数据结构定义](core/src/contract.json)记录字段、默认值、嵌套引用和校验规则，由 `Models::validate` 按字段顺序处理。修改数据结构时直接维护此文件及其 [Rust 校验逻辑](core/src/models.rs)。需要区分字段省略与显式 `null` 时，应同时检查原始请求。
 
-`Library` 在工作区上加写锁，重新读取当前实例，按被编辑字段合并。耗时任务先取快照，提交时给 `update` 传入相应的输入比较函数。课程列表按修改时间和字节数缓存。缺失的实例 ID 与绝对路径及创建时间相关，迁移副本可能有不同 ID。不要让 Python 和 Rust 同时写同一个库，Python 不获取 Rust 的文件锁。
+`Library` 在工作区上加写锁，重新读取当前实例，按被编辑字段合并。耗时任务先取快照，提交时给 `update` 传入相应的输入比较函数。课程列表按修改时间和字节数缓存。缺失的实例 ID 与绝对路径及创建时间相关，迁移副本可能有不同 ID。旧版本不使用当前写锁，查阅历史数据时请使用独立副本。
 
 ## 本地启动
 
@@ -42,7 +42,7 @@ rust\target\service\navigator-server.exe --workspace output\p5-dev\workspace --d
 - `COURSE_NAVIGATOR_JS_RUNTIME` 默认 quickjs，可指定 quickjs、node、deno 及冒号后的绝对路径。
 - `COURSE_NAVIGATOR_EXTRACTOR_DIR` 指向 P2 的版本目录。未指定时使用预置工具。任务开始执行时选择并锁定版本。库函数 `navigator_server::extractor::change_version` 由启动器调用，没有更新用的 HTTP 路由。
 - 开发默认把 ggml-base.bin 存在数据目录的 models 下。`COURSE_NAVIGATOR_MODEL_DIR` 可单独指定持久目录。`COURSE_NAVIGATOR_WHISPER_MODEL_URL` 可指定镜像，文件大小与 SHA-256 固定。取消时保留可续传的 .part。显式设置 `COURSE_NAVIGATOR_WHISPER_BINARY` 会选择旧 Whisper CLI 兼容模式。
-- 原字幕优先会在符合条件时尝试已配置的在线 ASR，随后尝试本地 ASR。只在指定的隔离 .env 里配置测试服务。浏览器模式会交给 yt-dlp 读取所选浏览器的登录状态。播放源刷新沿用 Python 的默认 Chrome 模式。
+- 原字幕优先会在符合条件时尝试已配置的在线 ASR，随后尝试本地 ASR。只在指定的隔离 .env 里配置测试服务。浏览器模式会交给 yt-dlp 读取所选浏览器的登录状态。播放源刷新默认使用 Chrome 模式。
 - 选择器由本机开发二进制用 `--video-picker single` 或 `--video-picker multiple` 运行 rfd，取消返回空选择，300 秒后终止。其他嵌入宿主须处理同一命令行约定，返回 JSON 路径数组。
 
 ## 嵌入
@@ -53,21 +53,14 @@ rust\target\service\navigator-server.exe --workspace output\p5-dev\workspace --d
 
 ## 验证
 
-`npm run test:backend` 默认测试 Rust workspace。`npm run test:python` 运行冻结基线，`npm run test:contracts` 运行双端 HTTP 和差分对照。这两项需要 uv 和 Python。`npm run test:all` 包括上述套件、两个网页和启动器 Rust 测试。下面是单独运行及指定隔离目录的方法。
+安装依赖和本机工具的步骤见[桌面端本机构建](../docs/native-build.md)。日常回归运行 `npm run test:all`，包括 Rust 工作区、网页、启动器界面、Windows 构建目标检查和启动器 Rust 测试。
 
-```powershell
-cargo test --locked --manifest-path rust/Cargo.toml --workspace
-$env:COURSE_NAVIGATOR_WORKSPACE_DIR="$PWD\output\pytest-workspace"
-$env:COURSE_NAVIGATOR_DATA_DIR="$PWD\output\pytest-data"
-cargo build --locked --manifest-path rust/Cargo.toml -p navigator-server --features test-runner
-$env:CN_TEST_SERVER="$PWD\rust\target\debug\navigator-server.exe"
-.venv\Scripts\python.exe -m pytest rust/tests -q
-```
+| 单独检查 | 命令 |
+| --- | --- |
+| Rust 工作区，含兼容测试 | `npm run test:backend` |
+| 仅运行服务兼容测试 | `npm run test:contracts` |
+| NAS 服务 | `cargo test --locked --manifest-path rust/Cargo.toml -p navigator-server --no-default-features --features nas` |
 
-未指定 `CN_TEST_SERVER` 时夹具会自行构建带 `test-runner` 的 debug 二进制。普通 service 构建不含替身。Python 环境变量用于隔离 FastAPI 导入时创建的默认应用。可选 `CN_COPIED_LIBRARY` 只接受仓库 `output/` 下的私人副本，测试另建临时副本。未设置时仅跳过该项。
+[兼容测试](server/tests/contracts.rs)在临时目录运行实际的 Rust 服务，检查旧课程重启读取、接口方法、进程设置优先级和本地代理。旧版[接口清单](../fixtures/0.1.9/routes.json)和[输入指纹样例](../fixtures/0.1.9/study-input.json)只作为固定数据。新功能和提示词使用当前服务的测试，回归对照选用修改前后的 Rust 版本。
 
-`test_generation.py` 先对 Python 录制回环模拟请求，再由 Rust 消费同一份录制。逐项核对目标路径、除主机地址外的请求头、完整 UTF-8 请求体和课程文件字节。并发块允许按内容配对。设置 `CN_RECORD_DIR` 为已存在的隔离目录可保留各场景的 `.json.gz`。测试使用合成课程、模拟凭据和回环服务。只有测试构建支持缩短读超时、替换固定搜索地址和连接原测试的生成器替身。
-
-`test_contract.py` 重收集原 HTTP 测试，并为线程池、写入故障和轨道语言提供跨进程版本。Rust 轮次所有请求均交给 Rust 服务。原测试中的暂停信号、回调观测值和选择结果由本地夹具传递。另有独立的进程与命令集成测试，用 rustc 构建测试工具，验证真实子进程、管道和回环 HTTP 行为。
-
-繁转简词典来自 OpenCC-Python-Reimplemented 0.1.7 的 TSPhrases 和 TSCharacters，许可和来源声明在 `core/opencc/`。版本变化时同时核对 Python 的 t2s 黄金摘要和真实语料。
+繁转简词典来自 OpenCC-Python-Reimplemented 0.1.7 的 TSPhrases 和 TSCharacters。许可和来源声明位于 `core/opencc/`。更新时核对 [Rust 繁转简样例](core/src/simplify.rs)和实际语料。

@@ -1,4 +1,4 @@
-// Frozen inputs and outputs from backend/tests/test_subtitles.py.
+// Subtitle compatibility examples captured during the 0.1.9 migration.
 use serde_json::Value;
 fn check(raw: &str) {
     for case in serde_json::from_str::<Vec<Value>>(raw).unwrap() {

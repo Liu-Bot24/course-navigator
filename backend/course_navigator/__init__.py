@@ -1,1 +1,0 @@
-"""Course Navigator backend package."""

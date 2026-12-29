@@ -2,11 +2,6 @@ use navigator_core::{bad, settings::Environment, Result};
 use reqwest::{Client, ClientBuilder, Proxy, Url};
 
 pub(crate) fn client(environment: &Environment) -> Result<ClientBuilder> {
-    #[cfg(feature = "test-runner")]
-    if crate::fake::runner().is_some() {
-        return Ok(Client::builder().no_proxy());
-    }
-
     let mut builder = Client::builder().no_proxy();
     let variables = environment.vars();
     let proxy_value = |name: &str| {

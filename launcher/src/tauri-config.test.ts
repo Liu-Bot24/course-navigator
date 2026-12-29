@@ -103,9 +103,12 @@ describe("Tauri app shell", () => {
     expect(prepare).toContain('windows ? "windows" : "darwin-" + process.arch');
     expect(prepare).toContain('"asr-worker-avx2.exe"');
     expect(await read("rust/asr-worker/Cargo.toml")).toContain("whisper-rs");
-    for (const file of ["pyproject.toml", "uv.lock"]) {
-      expect(await read(file)).not.toMatch(/"(openai-whisper|torch|yt-dlp)[>=<~!0-9., ]*"/);
-    }
+    expect(prepare).not.toMatch(/pyproject\.toml|uv\.lock|\.venv\b|openai-whisper|\bpip\b|\btorch\b/i);
+    const launcher = await read("launcher/src-tauri/Cargo.toml");
+    expect(launcher).toContain('navigator-server = { path = "../../rust/server" }');
+    const runtime = await read("launcher/src-tauri/src/runtime.rs");
+    expect(runtime).toContain("Service::open(");
+    expect(runtime).not.toMatch(/uvicorn|course_navigator\.app|python\.exe/i);
   });
 
   it("uses a cross-platform asset preparation script for app bundles", async () => {

@@ -236,10 +236,6 @@ async fn extract(
         (old, item, None)
     };
     let id = string(&item["id"]);
-    #[cfg(feature = "test-runner")]
-    if let Some(f) = crate::fake::runner() {
-        f.pause("lease", 1, Some(&ctx)).await?
-    }
     let op = {
         let l = s.lib.lock().unwrap();
         if let Some(c) = &ctx.job {
@@ -293,13 +289,6 @@ async fn extract(
     };
     if matches!(string(&saved["transcript_source"]), "asr" | "online_asr") {
         let mut settings = s.settings.lock().unwrap();
-        #[cfg(feature = "test-runner")]
-        if let Some(f) = crate::fake::runner() {
-            if let Some(limit) = f.values["threshold"].as_u64() {
-                settings.cleanup_above(limit);
-                return Ok(saved);
-            }
-        }
         settings.auto_cleanup()
     }
     Ok(saved)
@@ -388,21 +377,11 @@ async fn transcript(
             ctx.progress("online_asr", 32, &format!("{reason}，正在切换在线 ASR"))
         }
         ctx.check()?;
-        let actual = async {
-            if online {
-                online::transcribe(ctx, &r, dir, id, path, settings).await
-            } else {
-                whisper::transcribe(ctx, &r, dir, id, path).await
-            }
-        };
-        #[cfg(feature = "test-runner")]
-        let result = if let Some(f) = crate::fake::runner() {
-            f.asr(ctx,&r,dir,path,json!({"online":online,"provider":settings["provider"],"item_id":id,"operation":dir})).await
+        let result = if online {
+            online::transcribe(ctx, &r, dir, id, path, settings).await
         } else {
-            actual.await
+            whisper::transcribe(ctx, &r, dir, id, path).await
         };
-        #[cfg(not(feature = "test-runner"))]
-        let result = actual.await;
         ctx.check()?;
         let name = if online { "在线" } else { "本地" };
         match result {

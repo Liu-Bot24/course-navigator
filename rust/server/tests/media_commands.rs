@@ -81,7 +81,6 @@ async fn media_tool_paths_profiles_legacy_and_online_chunks() {
         .env("USERPROFILE", root)
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root)
-        .env_remove("CN_FAKE")
         .env("COURSE_NAVIGATOR_JS_RUNTIME", "quickjs")
         .arg("--workspace")
         .arg(&workspace)
