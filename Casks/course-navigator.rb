@@ -1,6 +1,6 @@
 cask "course-navigator" do
-  version "0.2.4"
-  sha256 "ab029599a16e16b5ac89f25dd49bd7c596768d6afd995e4184f9747803c2bee8"
+  version "0.2.5"
+  sha256 "a5f0bed3d1494abed049c76cf977667ff8cb8d3df222d11a8273c73f29d296d8"
 
   url "https://github.com/Liu-Bot24/course-navigator/releases/download/v#{version}/Course.Navigator-#{version}-macos-arm64.dmg"
   name "Course Navigator"
