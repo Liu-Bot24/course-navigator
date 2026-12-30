@@ -1,6 +1,40 @@
 use super::*;
 use blocks::{from_ranges, notes, outline};
 use translation::{metadata, whole};
+
+// A thought prompt may cite a subtitle start. Keep the question even if the
+// model supplied an invalid clock, and leave times inside the question alone.
+fn validate_thought_times(guide: &mut V, lines: &[V]) {
+    let Some(prompts) = guide.get_mut("thought_prompts").and_then(V::as_array_mut) else {
+        return;
+    };
+    static SUFFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\s*[\[［【]([0-9]{1,4}[:：][0-9]{1,2}(?:[:：][0-9]{1,2})?)",
+            r"(?:\s*[-–—~至]\s*[0-9:：]+)?[\]］】]([?？]?)\s*$"
+        ))
+        .unwrap()
+    });
+    let starts: std::collections::HashSet<_> = lines
+        .iter()
+        .map(|line| translation::time(num(&line["start"])))
+        .collect();
+    for item in prompts {
+        let Some(question) = item.as_str() else {
+            continue;
+        };
+        let Some(m) = SUFFIX.captures(question) else {
+            continue;
+        };
+        let start = m[1].replace('：', ":");
+        let mut text = format!("{}{}", &question[..m.get(0).unwrap().start()], &m[2]);
+        if starts.contains(&start) {
+            text = format!("{} [{start}]", text.trim_end());
+        }
+        *item = V::String(text);
+    }
+}
+
 fn apply_guide(s: &mut V, g: &V) {
     if !g.is_object() {
         return;
@@ -104,15 +138,18 @@ impl Run<'_> {
             p.window(),
             &format!("{}\n{context}", self.title()),
         );
-        p.chat(
-            prompt!("guide_system", self.target()),
-            prompt!("guide_user", self.title(), context, text),
-            "guide",
-            json!(0.25),
-            3200,
-            120,
-        )
-        .await
+        let mut guide = p
+            .chat(
+                prompt!("guide_system", self.target()),
+                prompt!("guide_user", self.title(), context, text),
+                "guide",
+                json!(0.25),
+                3200,
+                120,
+            )
+            .await?;
+        validate_thought_times(&mut guide, self.lines());
+        Ok(guide)
     }
     pub(super) async fn study(&self) -> Result<V> {
         let old = &self.item["study"];
@@ -326,6 +363,52 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thought_times_keep_only_subtitle_starts_without_losing_questions() {
+        let lines = [
+            json!({"start":137.8,"end":139.0}),
+            json!({"start":3723.0,"end":3725.0}),
+        ];
+        let mut guide = json!({
+            "thought_prompts": [
+                "先量什么？ [02:17]",
+                "如何复查【01：02：03–01：02：05】？",
+                "条件改变了吗？ [02:19]",
+                "What changes [99:12]?",
+                "为什么在 [02:19] 改变设置？",
+                "有哪些取舍？"
+            ],
+            "beginner_focus": ["保留原文 [02:19]"]
+        });
+        validate_thought_times(&mut guide, &lines);
+        assert_eq!(
+            guide["thought_prompts"],
+            json!([
+                "先量什么？ [02:17]",
+                "如何复查？ [01:02:03]",
+                "条件改变了吗？",
+                "What changes?",
+                "为什么在 [02:19] 改变设置？",
+                "有哪些取舍？"
+            ])
+        );
+        assert_eq!(guide["beginner_focus"], json!(["保留原文 [02:19]"]));
+    }
+
+    #[test]
+    fn thought_time_validation_leaves_missing_or_non_text_values_to_guide_checks() {
+        for mut guide in [
+            json!({}),
+            json!([]),
+            json!({"thought_prompts":null}),
+            json!({"thought_prompts":[null, 7, {}]}),
+        ] {
+            let original = guide.clone();
+            validate_thought_times(&mut guide, &[]);
+            assert_eq!(guide, original);
+        }
+    }
+
     #[test]
     fn guide_arrays_never_publish_non_text_as_advice() {
         let mut target = empty_study("");

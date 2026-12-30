@@ -48,7 +48,7 @@
 ```sh
 npm ci
 npm run build
-docker build -f deploy/nas/Dockerfile -t course-navigator:0.2.4 .
+docker build -f deploy/nas/Dockerfile -t course-navigator:0.2.5 .
 ```
 
 2. 在 NAS 的专用目录放置 [compose.yaml](../deploy/nas/compose.yaml) 与 .env。下面各项都要替换成实际值。地址使用固定局域网 IPv4。共享根应是 Docker 实际可见的绝对路径，另外两项与中心库记录中的相对路径一致。
@@ -65,7 +65,7 @@ MEDIA_REL=Study/Lessons
 ```sh
 docker compose config
 docker volume create course-navigator-private
-docker run --rm --network none -v course-navigator-private:/private --entrypoint sh course-navigator:0.2.4 /app/init.sh 192.0.2.10
+docker run --rm --network none -v course-navigator-private:/private --entrypoint sh course-navigator:0.2.5 /app/init.sh 192.0.2.10
 docker compose up -d --no-build
 docker compose ps
 ```

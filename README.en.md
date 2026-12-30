@@ -32,7 +32,7 @@ When speech recognition is needed, the NAS uses Whisper on a connected computer 
 
 ## Versions and branches
 
-Desktop and NAS development follows **`main`**, currently at **0.2.4** in source. See [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest) for installers. Installers and the Homebrew cask follow published releases and can lag behind the source tree.
+Desktop and NAS development follows **`main`**, currently at **0.2.5** in source. See [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest) for installers. Installers and the Homebrew cask follow published releases and can lag behind the source tree.
 
 | Branch | Purpose |
 | --- | --- |
@@ -44,6 +44,7 @@ Desktop and NAS development follows **`main`**, currently at **0.2.4** in source
 
 | Version | Changes |
 | --- | --- |
+| [0.2.5](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.5) | Study guides include exercises with self-checks and optional timestamps for questions. Outlines use short descriptions. Interpretations explain ideas and conditions, while recaps follow the class in order, including demonstrations and derivations. Existing materials stay intact. |
 | [0.2.4](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.4) | New installations use a local library by default. NAS access is optional. Study material improvements cover advice for both experience levels, transcript-based outline navigation, interpretation, and chronological recaps with optional subheadings for longer passages. |
 | [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | The NAS uses a connected desktop for transcription by default. Users can select an ASR API instead. |
 | [0.2.2](https://github.com/Liu-Bot24/course-navigator/commit/53537d1e4ee80fc8bb0ca4db565492e3bdf4bcf8) | The launcher can open the local app or the NAS web service for direct access to a shared library. |

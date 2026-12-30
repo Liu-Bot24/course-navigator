@@ -32,7 +32,7 @@ NAS 需要识别语音时，默认使用已连接电脑的 Whisper。也可以�
 
 ## 版本与分支
 
-桌面端和 NAS 服务都从 **`main`** 开发，当前源码版本为 **0.2.4**。下载安装包请看 [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest)。安装包与 Homebrew Cask 跟随正式发布，版本可能落后于源码。
+桌面端和 NAS 服务都从 **`main`** 开发，当前源码版本为 **0.2.5**。下载安装包请看 [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest)。安装包与 Homebrew Cask 跟随正式发布，版本可能落后于源码。
 
 | 分支 | 用途 |
 | --- | --- |
@@ -44,6 +44,7 @@ NAS 需要识别语音时，默认使用已连接电脑的 Whisper。也可以�
 
 | 版本 | 主要变化 |
 | --- | --- |
+| [0.2.5](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.5) | 导览增加可核对的练习和思考题时间，保留初学与进阶建议。大纲用短句定位，解读侧重原理与适用条件，回顾按讲课顺序保留示范、推导与细节。已有材料保持不变。 |
 | [0.2.4](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.4) | 新安装默认使用本机，NAS 可按需开启。完善导览的初学与进阶建议、按字幕定位的大纲、解读和课堂回顾。较长的回顾可按讲解阶段显示小标题。 |
 | [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | NAS 默认使用已连接电脑的本地算力转写，用户可手动选择 ASR 接口。 |
 | [0.2.2](https://github.com/Liu-Bot24/course-navigator/commit/53537d1e4ee80fc8bb0ca4db565492e3bdf4bcf8) | 启动器可切换本机和 NAS 网页服务，支持直接编辑共享课程库。 |
