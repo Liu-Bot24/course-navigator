@@ -26,6 +26,7 @@ fn check(token: &CancellationToken) -> Result<()> {
     }
 }
 
+pub(crate) mod agent;
 mod asr;
 mod blocks;
 mod ranges;
@@ -40,6 +41,7 @@ use std::collections::HashMap;
 type Gate = tokio::sync::Mutex<()>;
 #[derive(Default, Clone)]
 pub(super) struct Learning {
+    pub(crate) agents: agent::Sessions,
     locks: Arc<Mutex<HashMap<String, std::sync::Weak<Gate>>>>,
     drafts: Arc<Mutex<HashMap<String, Draft>>>,
 }
@@ -83,6 +85,7 @@ impl Learning {
 }
 struct Run<'a> {
     service: &'a Service,
+    agent: Option<Arc<agent::Exchange>>,
     item: Arc<V>,
     req: V,
     model: V,
@@ -100,13 +103,7 @@ impl Drop for Run<'_> {
             .remove(string(&self.item["id"]));
     }
 }
-const GUIDE: [&str; 5] = [
-    "prerequisites",
-    "thought_prompts",
-    "review_suggestions",
-    "beginner_focus",
-    "experienced_guidance",
-];
+use navigator_core::courses::{has_learning_content, GUIDE};
 fn cached(study: &V, output: &str, hash: &str) -> bool {
     study["output_language"] == output
         && study["generation_version"] == 3
@@ -128,22 +125,6 @@ fn usable(s: &V, output: &str, hash: &str) -> bool {
         return false;
     }
     has_learning_content(s)
-}
-// An old introduction can be worth preserving even when it is no longer
-// eligible for reuse in the requested language.
-fn has_learning_content(s: &V) -> bool {
-    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?s)^(?:.+ (?:已更新标题译文。|正在翻译字幕\.\.\.|已生成字幕译文。|暂时没有可用字幕。)|No transcript is available for .+ yet\.)$").unwrap()
-    });
-    let line = string(&s["one_line"]).trim();
-    (!line.is_empty() && !PLACEHOLDER.is_match(line))
-        || GUIDE
-            .into_iter()
-            .chain(["time_map", "outline"])
-            .any(|k| !rows(&s[k]).is_empty())
-        || ["detailed_notes", "high_fidelity_text"]
-            .iter()
-            .any(|k| !string(&s[*k]).trim().is_empty())
 }
 fn empty_study(line: &str) -> V {
     let mut s = json!({
@@ -171,10 +152,26 @@ impl Run<'_> {
     fn title(&self) -> &str {
         string(&self.item["title"])
     }
+    fn study_metadata(&self) -> std::borrow::Cow<'_, V> {
+        let raw = &self.item["metadata"];
+        if self.agent.is_none() || raw.is_null() {
+            return std::borrow::Cow::Borrowed(raw);
+        }
+        // A media URL can be signed or identify a private local path. The
+        // model needs the title and speaker context, never a retrieval link.
+        let mut data = raw.clone();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("webpage_url");
+        }
+        std::borrow::Cow::Owned(data)
+    }
     fn lines(&self) -> &[V] {
         rows(&self.item["transcript"])
     }
     fn provider(&self, roles: &[&str]) -> Option<Provider> {
+        if let Some(agent) = &self.agent {
+            return Some(Provider::agent(agent.clone(), self.token.clone()));
+        }
         roles.iter().find_map(|r| {
             Provider::find(
                 &self.model,
@@ -206,6 +203,10 @@ impl Run<'_> {
             return Err(conflict(
                 "Course changed during generation; discard the draft and try again",
             ));
+        }
+        // Only publish completed, validated agent output to the web viewer.
+        if self.agent.is_some() {
+            return Ok(());
         }
         self.service.learning.drafts.lock().unwrap().insert(
             id.into(),
@@ -246,7 +247,14 @@ pub(super) async fn handle(s: Service, id: &str, route: &str, mut req: V) -> Res
         _ => Kind::Study,
     };
     if route == "study" {
-        return execute(&s, item, kind, req, None).await;
+        if s.jobs
+            .active_learning()
+            .iter()
+            .any(|(p, agent)| *agent && p.item_id == id)
+        {
+            return Err(conflict("这门课已有 Agent 在处理，请先查看进度。"));
+        }
+        return execute(&s, item, kind, req, None, None).await;
     }
     let jobs = s.jobs.clone();
     let instance = item["instance_id"].clone();
@@ -255,7 +263,7 @@ pub(super) async fn handle(s: Service, id: &str, route: &str, mut req: V) -> Res
         id,
         string(&instance),
         move |ctx| async move {
-            execute(&s, item, kind, req, Some(ctx))
+            execute(&s, item, kind, req, Some(ctx), None)
                 .await
                 .map(|_| ())
                 .map_err(|e| {
@@ -272,6 +280,7 @@ async fn execute(
     kind: Kind,
     req: V,
     ctx: Option<Context>,
+    agent: Option<Arc<agent::Exchange>>,
 ) -> Result<V> {
     let id = string(&expected["id"]);
     let token = ctx
@@ -288,10 +297,18 @@ async fn execute(
             "Course was deleted or replaced before this job started",
         ));
     }
-    let (model, _) = s.settings.lock().unwrap().generation();
     let fingerprint = study_input(&item);
+    let model = if agent.is_some() {
+        if expected["study"] != item["study"] || study_input(&expected) != fingerprint {
+            return Err(conflict("课程已更改，请重新选择课程。"));
+        }
+        V::Null
+    } else {
+        s.settings.lock().unwrap().generation().0
+    };
     let run = Run {
         service: s,
+        agent,
         item,
         req,
         model,

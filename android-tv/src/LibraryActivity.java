@@ -24,13 +24,14 @@ public final class LibraryActivity extends Activity {
     private Vault vault;
     private Pairing pairing;
     private AlertDialog dialog;
-    private int album,index,zone=1,tool;
+    private int album,index,zone=LIST,tool,returnZone=LIST,detailPage;
+    private final Map<String,String> selectedIds=new HashMap<>();
     private volatile int request;
     private boolean loading;
     private String status="",notice="";
     private Lesson preview;
     private Runnable pending;
-    private static final int SIDEBAR=0, LIST=1, TOOLS=2;
+    private static final int SIDEBAR=0, LIST=1, TOOLS=2, DETAILS=3;
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);
@@ -92,7 +93,7 @@ public final class LibraryActivity extends Activity {
                     boolean changed=source==null||!source.address.equals(next.address);
                     source=next;
                     all.clear();all.addAll(data);
-                    if(changed){names.clear();album=index=0;}
+                    if(changed){names.clear();selectedIds.clear();album=index=0;}
                     rebuild(changed?null:last);
                     loading=false;zone=all.isEmpty()?TOOLS:LIST;
                     status=all.isEmpty()?"中心库还没有课程，请在电脑端选择同步。":"";
@@ -116,7 +117,7 @@ public final class LibraryActivity extends Activity {
         });
     }
     private void focus(){
-        preview=null;
+        preview=null;detailPage=0;
         if(pending!=null)main.removeCallbacks(pending);
         Course c=selected();
         if(c!=null){
@@ -196,29 +197,49 @@ public final class LibraryActivity extends Activity {
             public void failed(){main.post(()->{if(d.isShowing())d.setMessage("配对失败，请重新开始。");});}
         });
     }
+    private void switchAlbum(int next){
+        if(next==album)return;
+        selectedIds.put(names.get(album),selected().id);
+        album=next;
+        index=0;
+        String last=selectedIds.get(names.get(album));
+        if(last!=null)for(int i=0;i<rows().size();i++){
+            if(rows().get(i).id.equals(last)){index=i;break;}
+        }
+        notice="";focus();
+    }
     @Override public boolean onKeyDown(int k,KeyEvent e){
-        if(k==KEYCODE_MENU){if(e.getRepeatCount()==0)connect();return true;}
+        boolean ok=Board.ok(k),left=k==KEYCODE_DPAD_LEFT,right=k==KEYCODE_DPAD_RIGHT;
+        if(e.getRepeatCount()>0&&(ok||left||right||k==KEYCODE_BACK||k==KEYCODE_MENU))return true;
+        if(k==KEYCODE_MENU){connect();return true;}
         if(k==KEYCODE_BACK){
-            if(zone==TOOLS&&!all.isEmpty())zone=LIST;
-            else if(index>0&&zone==LIST){index=0;focus();}
-            else if(zone==LIST&&!all.isEmpty())zone=SIDEBAR;
-            else{return super.onKeyDown(k,e);}
-        }else if(Board.ok(k)){
-            if(e.getRepeatCount()>0)return true;
+            if(zone==TOOLS&&!all.isEmpty())zone=returnZone;
+            else if(zone==DETAILS||zone==SIDEBAR)zone=LIST;
+            else return super.onKeyDown(k,e);
+        }else if(ok){
             if(zone==TOOLS){if(tool==1||source==null)connect();else if(!loading)load(source,false);}
             else if(zone==SIDEBAR)zone=LIST;else open();
-        }else if(k==KEYCODE_DPAD_LEFT||k==KEYCODE_DPAD_RIGHT){
-            if(zone==TOOLS)tool=source==null?1:k==KEYCODE_DPAD_LEFT?0:1;
-            else zone=k==KEYCODE_DPAD_LEFT?SIDEBAR:LIST;
+        }else if(left||right){
+            if(zone==TOOLS)tool=source==null?1:left?0:1;
+            else if(!all.isEmpty()){
+                if(zone==LIST)zone=left?SIDEBAR:DETAILS;
+                else if((right&&zone==SIDEBAR)||(left&&zone==DETAILS))zone=LIST;
+            }
         }else if(k==KEYCODE_DPAD_UP||k==KEYCODE_DPAD_DOWN||k==KEYCODE_PAGE_UP||k==KEYCODE_PAGE_DOWN){
-            int step=k==KEYCODE_DPAD_UP?-1:k==KEYCODE_DPAD_DOWN?1:k==KEYCODE_PAGE_UP?-6:6;
-            if(zone==TOOLS){if(step>0&&!all.isEmpty())zone=LIST;}
-            else if(zone==SIDEBAR){
-                if(step<0&&album==0){zone=TOOLS;tool=0;}
-                else{album=Board.clamp(album+step,names.size()-1);index=0;notice="";focus();}
+            int step=k==KEYCODE_DPAD_UP?-1:k==KEYCODE_DPAD_DOWN?1:k==KEYCODE_PAGE_UP?-5:5;
+            if(zone==TOOLS){
+                if(step>0&&!all.isEmpty()&&e.getRepeatCount()==0)zone=returnZone;
+            }else if(zone==DETAILS){
+                detailPage=Board.clamp(detailPage+Integer.signum(step),screen.pageCount()-1);
             }else if(!all.isEmpty()){
-                if(index==0&&step<0){zone=TOOLS;tool=0;}
-                else{index=Board.clamp(index+step,rows().size()-1);notice="";focus();}
+                int current=zone==SIDEBAR?album:index;
+                if(current==0&&k==KEYCODE_DPAD_UP&&e.getRepeatCount()==0){
+                    returnZone=zone;zone=TOOLS;tool=0;
+                }else if(zone==SIDEBAR)switchAlbum(Board.clamp(album+step,names.size()-1));
+                else{
+                    int next=Board.clamp(index+step,rows().size()-1);
+                    if(next!=index){index=next;notice="";focus();}
+                }
             }
         }else return super.onKeyDown(k,e);
         screen.invalidate();return true;
@@ -226,6 +247,20 @@ public final class LibraryActivity extends Activity {
 
     private final class Shelf extends Board {
         Shelf(){super(LibraryActivity.this);}
+        private Course detailItem;
+        private String detailSummary;
+        private TextPages details;
+        int pageCount(){return details==null?1:details.count();}
+        private void append(android.text.SpannableStringBuilder text,String value,int size,int color,boolean bold){
+            if(value.isEmpty())return;
+            if(text.length()>0)text.append('\n');
+            int from=text.length();
+            text.append(value);
+            int flags=android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+            text.setSpan(new android.text.style.AbsoluteSizeSpan(size),from,text.length(),flags);
+            text.setSpan(new android.text.style.ForegroundColorSpan(color),from,text.length(),flags);
+            if(bold)text.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),from,text.length(),flags);
+        }
         @Override void paint(){
             background();
             mark(42,28,45);strong("课程导航",100,59,200,26,PAPER);
@@ -240,57 +275,78 @@ public final class LibraryActivity extends Activity {
             if(all.isEmpty()){
                 mark(594,214,92);
                 center(loading?"正在读取课程库":source==null?"在电视上打开课程库":"暂时无法打开课程库",100,365,1080,32,PAPER);
-                center(status.isEmpty()?"连接 NAS 后，即可一边看视频，一边阅读字幕、笔记和课程大纲。":status,
+                center(status.isEmpty()?"连接 NAS 后，即可一边看视频，一边阅读字幕、大纲、解读和回顾。":status,
                     86,412,1108,21,SOFT);
                 center(source==null?"按确定连接   ·   也可按菜单键设置":"按确定重试   ·   菜单键切换课程库",90,492,1100,18,AQUA);
                 describe("课程导航 "+(status.isEmpty()?"连接课程库":status));return;
             }
-            label("我的专辑",46,133,200,17,SOFT);
-            int start=clamp(album-4,names.size()-9);
-            for(int n=start;n<names.size()&&n<start+9;n++){
-                float y=152+(n-start)*54;
+            label("我的专辑",46,133,200,18,SOFT);
+            int start=clamp(album-3,names.size()-7);
+            for(int n=start;n<names.size()&&n<start+7;n++){
+                int y=152+(n-start)*69;
                 boolean chosen=album==n,active=zone==SIDEBAR&&chosen;
-                if(chosen)rect(40,y,314,y+49,11,active?PAPER:0xff1e4351);
-                if(chosen&&!active)rect(40,y+11,44,y+38,2,AQUA);
-                String val=names.get(n);
-                text(val,57,y+32,203,18,active?NIGHT:chosen?AQUA:PAPER,chosen?BOLD:NORMAL);
-                center(""+albums.get(n).size(),264,y+31,42,15,active?PANEL:SOFT);
+                if(chosen)rect(38,y,341,y+63,11,active?PAPER:0xff1e4351);
+                if(chosen&&!active)rect(38,y+12,42,y+51,2,AQUA);
+                wrap(names.get(n),51,y+3,239,57,18,16,active?NIGHT:chosen?AQUA:PAPER,chosen);
+                center(""+albums.get(n).size(),290,y+37,46,16,active?PANEL:SOFT);
             }
-            if(names.size()>9)track(46,648,262,(album+1f)/names.size(),SOFT);
-            strong(names.get(album),345,133,423,20,PAPER);
-            label((index+1)+" / "+rows().size(),788,132,100,16,SOFT);
-            int top=clamp(index-2,rows().size()-6);
-            for(int i=top;i<rows().size()&&i<top+6;i++){
-                Course c=rows().get(i);float y=152+(i-top)*84;
+            if(names.size()>7)track(44,648,290,(album+1f)/names.size(),SOFT);
+            String albumTitle=names.get(album);
+            int headingSize=20;
+            while(headingSize>16&&layout(albumTitle,406,headingSize,PAPER,3,true).getLineCount()>1)headingSize--;
+            wrap(albumTitle,361,96,406,52,headingSize,16,PAPER,true);
+            label((index+1)+" / "+rows().size(),773,132,108,17,SOFT);
+            int top=clamp(index-2,rows().size()-5);
+            for(int i=top;i<rows().size()&&i<top+5;i++){
+                Course c=rows().get(i);int y=152+(i-top)*100;
                 boolean active=i==index&&zone==LIST;
-                if(i==index)rect(341,y,882,y+78,13,active?PAPER:RAISED);
-                else if(i<top+5)rule(354,y+81,872);
+                if(i==index)rect(355,y,868,y+94,13,active?PAPER:RAISED);
+                else if(i<top+4)rule(365,y+97,857);
                 long pos=position(c);
                 String count=c.order>=1&&c.order<999?number((int)c.order):number(i+1);
-                center(count,352,y+46,45,19,active?0xff1a6c69:i==index?AQUA:SOFT);
-                strong(c.title,410,y+32,450,20,active?NIGHT:PAPER);
-                String sub=c.length()+"   ·   "+(pos>0?"续播 "+clock(pos):c.mediaLabel())+
-                    (album==0?"   ·   "+c.album:c.study?"   ·   含学习资料":"");
-                label(sub,410,y+59,450,15,active?0xff486477:SOFT);
-                if(pos>0&&c.duration>0)track(410,y+69,190,(float)pos/c.duration,active?0xff08756b:AQUA);
+                center(count,361,y+50,46,19,active?0xff1a6c69:i==index?AQUA:SOFT);
+                boolean tall=layout(c.title,440,18,PAPER,4,true).getLineCount()>2;
+                wrap(c.title,415,y+4,440,tall?81:60,21,16,active?NIGHT:PAPER,true);
+                if(!tall){
+                    String sub=c.length()+"   ·   "+(pos>0?"续播 "+clock(pos):c.mediaLabel())+
+                        (c.study?"   ·   含学习资料":"");
+                    label(sub,415,y+81,440,16,active?0xff405a6b:SOFT);
+                }
+                if(pos>0&&c.duration>0)track(415,y+86,250,(float)pos/c.duration,active?0xff08756b:AQUA);
             }
             Course c=selected();
-            rect(910,114,1239,649,18,PANEL);
-            label(fallback(c.group,"课程概览"),934,154,277,16,AQUA);
-            int titleHeight=paragraph(c.title,934,177,280,23,PAPER,4,true);
-            int y=191+titleHeight;
-            if(!c.title.equals(c.original))y+=paragraph(c.original,934,y,278,15,SOFT,2,false)+12;
-            rule(934,y+7,1213);
-            label("本节内容",934,y+43,270,16,SOFT);
-            String summary=preview==null?fallback(notice,"正在读取…"):fallback(preview.summary,
-                preview.pages.get(0).isEmpty()?"这门课还没有学习资料。":preview.pages.get(0).get(0).title);
-            paragraph(summary,934,y+61,279,18,PAPER,Math.max(2,(536-y-61)/26),false);
-            rule(934,555,1213);
-            label(c.mediaLabel()+"   ·   "+c.length(),934,590,272,17,BLUE);
-            label((c.text?"有字幕":"暂无字幕")+(c.study?"   ·   有大纲与笔记":""),934,622,272,17,SOFT);
-            label("← → 切换分栏      ↑ ↓ 选择      确定  打开      菜单  连接设置",45,689,845,16,SOFT);
-            if(!status.isEmpty())label(status,815,689,420,16,WARN);
-            describe("课程导航 "+all.size()+" 门课 "+names.get(album)+" 第 "+(index+1)+" 项 "+(zone==LIST?"课程":zone==SIDEBAR?"专辑":"工具"));
+            rect(887,113,1244,648,18,PANEL);
+            if(zone==DETAILS)edge(887,113,1244,648,18,AQUA);
+            String description=preview==null?fallback(notice,"正在读取…"):fallback(preview.summary,
+                preview.pages.get(CAPTIONS).isEmpty()?"这门课还没有课程概览。":preview.pages.get(CAPTIONS).get(0).title);
+            if(c!=detailItem||!description.equals(detailSummary)){
+                detailItem=c;detailSummary=description;
+                android.text.SpannableStringBuilder text=new android.text.SpannableStringBuilder();
+                append(text,c.title,23,PAPER,true);
+                if(!c.title.equals(c.original))append(text,c.original,18,SOFT,false);
+                append(text,c.group.isEmpty()?c.album:c.group+" · "+c.album,18,AQUA,false);
+                append(text,"本节内容",19,SOFT,true);
+                append(text,description,20,PAPER,false);
+                details=new TextPages(ReadingPane.layout(text,317,19,PAPER,false),396);
+            }
+            detailPage=clamp(detailPage,pageCount()-1);
+            label("课程概览",907,150,163,18,AQUA);
+            if(pageCount()>1)label((detailPage+1)+" / "+pageCount()+" 页",1116,150,112,17,PAPER);
+            details.draw(this,detailPage,907,165);
+            rule(907,567,1223);
+            long elapsed=position(c);
+            String media=c.mediaLabel()+"   ·   "+c.length()+(elapsed>0?"   ·   续播 "+clock(elapsed):"");
+            wrap(media,907,571,310,32,17,15,PAPER,false);
+            label(pageCount()>1?(zone==DETAILS?"↑ ↓ 翻页     ← 回到课程":"按 → 阅读完整概览"):
+                (c.text?"有字幕":"暂无字幕")+(c.study?"   ·   有学习资料":""),907,627,320,17,zone==DETAILS||pageCount()>1?AQUA:SOFT);
+            String keys=zone==TOOLS?"← → 选择     确定 执行     ↓ 返回":
+                zone==SIDEBAR?"↑ ↓ 选择专辑     → 进入课程     返回 回到课程":
+                zone==DETAILS?"↑ ↓ 翻页     ← 返回课程     确定 打开课程":
+                "← 专辑     ↑ ↓ 选择课程     → 概览     确定 打开     菜单 连接设置";
+            label(keys,42,687,755,18,SOFT);
+            if(!status.isEmpty())wrap(status,815,657,425,54,16,15,WARN,false);
+            describe("课程导航 "+all.size()+" 门课 "+names.get(album)+" 第 "+(index+1)+" 项 "+
+                (zone==LIST?"课程":zone==SIDEBAR?"专辑":zone==DETAILS?"概览 "+(detailPage+1)+"/"+pageCount():"工具"));
         }
     }
 }

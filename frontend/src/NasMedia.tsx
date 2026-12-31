@@ -38,6 +38,9 @@ export const NAS_COPY = {
     onlineAsrCustomHelp:"填写 NAS 能访问的 /v1 或完整 /audio/transcriptions 地址。不需要认证时可留空密钥。响应须含时间戳、SRT 或 VTT。",
     onlineAsrNotConfigured:"请在模型设置的「ASR 接口」中选择并保存转写服务。",
     onlineAsrProviderHelp:"可以使用在线服务，也可以连接局域网中的 OpenAI 兼容转写接口。",
+    modeBrowser:"本机浏览器",
+    cookieSource:"浏览器",
+    browserCookieHint:"YouTube 和哔哩哔哩由本机获取字幕和视频，再保存到 NAS。登录信息只在电脑上使用。其他网站使用公开访问。",
     modeCookies:"已导入的 Cookie",
     cookieTextHelp:"保存后仅在此 NAS 服务上使用。支持 cookies.txt、浏览器导出的 JSON 或 Cookie 请求头。",
   },
@@ -75,14 +78,26 @@ export const NAS_COPY = {
     onlineAsrCustomHelp:"Use /v1 or the full /audio/transcriptions URL accessible from the NAS. Leave the key empty if no authentication is needed. Timestamps, SRT or VTT are required.",
     onlineAsrNotConfigured:"Choose a transcription service in Model Settings or upload subtitles.",
     onlineAsrProviderHelp:"Choose a hosted service or an OpenAI-compatible transcription endpoint on your LAN.",
+    modeBrowser:"This computer",
+    cookieSource:"Browser",
+    browserCookieHint:"Fetch YouTube and Bilibili subtitles and videos on this computer, then save them to the NAS. Browser credentials stay on this computer. Other sites use public access.",
     modeCookies:"Imported cookies",
     cookieTextHelp:"These cookies will be used by this NAS service. Paste cookies.txt, a browser JSON export or a Cookie header.",
   }
 };
 
+export function launcherBrowser(userAgent:string) {
+  if (/Edg\//.test(userAgent)) return "edge";
+  if (/Firefox\//.test(userAgent)) return "firefox";
+  if (/OPR\//.test(userAgent)) return "opera";
+  if (/Vivaldi\//.test(userAgent)) return "vivaldi";
+  if (/Macintosh/.test(userAgent) && /Safari\//.test(userAgent) && !/Chrome\//.test(userAgent)) return "safari";
+  return "chrome";
+}
+
 // Check only the local relay. An unavailable NAS must not be mistaken for
 // a closed launcher. Direct HTTPS tabs work with the API independently.
-export function LauncherNotice({language}:{language:UiLanguage}) {
+export function LauncherNotice({language,onDesktopMedia}:{language:UiLanguage;onDesktopMedia?:(enabled:boolean)=>void}) {
   const [offline,setOffline]=useState(false);
   const [origin,setOrigin]=useState("");
   useEffect(()=>{
@@ -93,15 +108,16 @@ export function LauncherNotice({language}:{language:UiLanguage}) {
       try {
         const response=await fetch("/_launcher/connection",{cache:"no-store",signal:AbortSignal.timeout(3500)});
         if(!response.ok)throw new Error();
-        const url=new URL((await response.json()).origin);
+        const info=await response.json();
+        const url=new URL(info.origin);
         if(url.protocol!=="https:" || url.username || url.password)throw new Error();
-        if(!closed){setOrigin(url.origin);setOffline(false)}
+        if(!closed){setOrigin(url.origin);setOffline(false);onDesktopMedia?.(info.desktop_media===1)}
       }catch{if(!closed)setOffline(true)}
       if(!closed)timer=window.setTimeout(check,5000);
     };
     void check();
     return ()=>{closed=true;window.clearTimeout(timer)};
-  },[]);
+  },[onDesktopMedia]);
   if(!offline)return null;
   return <div className="error-strip" role="alert">
     {language==="en"?"Please start Course Navigator and reopen the NAS library.":"请启动课程导航客户端，重新打开 NAS 课程库。"}

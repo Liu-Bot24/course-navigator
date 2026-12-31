@@ -1,6 +1,6 @@
 [package]
 name = "course-navigator-launcher"
-version = "0.2.5"
+version = "0.2.6"
 description = "Course Navigator Mac Launcher"
 authors = ["Course Navigator"]
 edition = "2021"
@@ -15,7 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 navigator-server = { path = "../../rust/server" }
 navigator-core = { path = "../../rust/core" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
+sha2 = "0.10"
 navigator-shared = { path = "../../rust/shared" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

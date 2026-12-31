@@ -1,5 +1,7 @@
 //! Optional, launcher-owned browser connection to a single HTTPS origin.
-//! It has no workspace, sync loop, model keys, persistent cache or child process.
+//! It has no workspace, sync loop, model keys or persistent cache. Only explicit
+//! desktop media requests start a supervised, short-lived extractor.
+mod media;
 mod transcription;
 use axum::{
     body::Body,
@@ -17,6 +19,8 @@ pub use transcription::Transcriber;
 
 #[derive(Clone)]
 pub struct Connection {
+    #[cfg(test)]
+    test_tool: Option<std::path::PathBuf>,
     client: Client,
     origin: Url,
     secret: String,
@@ -55,6 +59,8 @@ impl Connection {
             .build()
             .map_err(|_| "无法初始化安全连接，请检查 NAS 证书。")?;
         Ok(Self {
+            #[cfg(test)]
+            test_tool: None,
             origin,
             client,
             secret: key.into(),
@@ -85,6 +91,26 @@ impl Connection {
         }
         Ok(())
     }
+    pub async fn agent_tool(
+        &self,
+        owner: &str,
+        allow_replace: bool,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let response=self.client.post(self.origin.join("/api/nas/agent").unwrap())
+            .timeout(Duration::from_secs(30)).bearer_auth(&self.secret).header("x-cn-agent","1")
+            .json(&serde_json::json!({"owner":owner, "allow_replace":allow_replace,"name":name,"args":args}))
+            .send().await.map_err(|_| "与 NAS 的连接已中断。请用 course_list 或 course_next 确认进度后再继续。")?;
+        let status = response.status();
+        let incompatible = "请检查 NAS 连接，确认 NAS 服务已升级到支持 Agent 的版本。";
+        let value = response.json::<Value>().await.map_err(|_| incompatible)?;
+        if !status.is_success() {
+            return Err(value["detail"].as_str().unwrap_or(incompatible).into());
+        }
+        Ok(value)
+    }
+
     pub async fn listen(self, preferred: u16) -> Result<Browser, String> {
         let listener = match TcpListener::bind(("127.0.0.1", preferred)).await {
             Ok(l) => l,
@@ -97,8 +123,10 @@ impl Connection {
             .map_err(|_| "无法读取端口。")?
             .to_string();
         let url = format!("http://{host}/");
-        let router = Router::new().fallback(forward).with_state((self, host));
         let stop = CancellationToken::new();
+        let router = Router::new()
+            .fallback(forward)
+            .with_state((self, host, stop.clone()));
         let cancel = stop.clone();
         tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -130,22 +158,43 @@ fn same_origin(headers: &HeaderMap, host: &str) -> bool {
         && matches!(text("sec-fetch-site"), "" | "none" | "same-origin")
         && (!headers.contains_key("origin") || text("origin") == format!("http://{host}"))
 }
-async fn forward(State((link, host)): State<(Connection, String)>, request: Request) -> Response {
+async fn forward(
+    State((link, host, stop)): State<(Connection, String, CancellationToken)>,
+    request: Request,
+) -> Response {
     if !same_origin(request.headers(), &host)
         || request.uri().authority().is_some()
         || request.uri().path() == "/session"
+        || request.uri().path() == "/api/nas/agent"
         || request.uri().path().starts_with("/api/nas/transcription/")
+        || request.uri().path().starts_with(crate::acquire::PREFIX)
     {
         return StatusCode::FORBIDDEN.into_response();
     }
     if request.uri().path() == "/_launcher/connection" && request.method() == "GET" {
         return (
             [("cache-control", "no-store")],
-            axum::Json(serde_json::json!({"origin":link.origin.as_str()})),
+            axum::Json(serde_json::json!({"origin":link.origin.as_str(),"desktop_media":1})),
         )
             .into_response();
     }
-    let (parts, body) = request.into_parts();
+    let (mut parts, mut body) = request.into_parts();
+    let mut local = None;
+    if parts.headers.contains_key("x-cn-local-media") {
+        let (task, clean) = match media::Task::from_request(&parts, &host, body).await {
+            Ok(v) => v,
+            Err(message) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"detail":message})),
+                )
+                    .into_response()
+            }
+        };
+        parts.headers.remove("content-length");
+        body = Body::from(clean);
+        local = Some(task);
+    }
     let mut url = link.origin.clone();
     url.set_path(parts.uri.path());
     url.set_query(parts.uri.query());
@@ -168,6 +217,16 @@ async fn forward(State((link, host)): State<(Connection, String)>, request: Requ
             upstream = upstream.header(h, value)
         }
     }
+    let worker = local.map(|task| {
+        let key = task.key.clone();
+        let cancel = stop.child_token();
+        let child = cancel.clone();
+        tokio::spawn(task.run(link.clone(), child));
+        (key, cancel.drop_guard())
+    });
+    if let Some((key, _)) = &worker {
+        upstream = upstream.header(crate::acquire::KEY, key)
+    }
     let Ok(remote) = upstream
         .body(reqwest::Body::wrap_stream(body.into_data_stream()))
         .send()
@@ -179,6 +238,11 @@ async fn forward(State((link, host)): State<(Connection, String)>, request: Requ
         )
             .into_response();
     };
+    if remote.status().is_success() {
+        if let Some((_, guard)) = worker {
+            guard.disarm();
+        }
+    }
     let mut reply = Response::builder().status(remote.status());
     for h in [
         "content-type",

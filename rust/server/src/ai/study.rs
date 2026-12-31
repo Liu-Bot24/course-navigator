@@ -61,7 +61,7 @@ fn apply_guide(s: &mut V, g: &V) {
 }
 // The final save is atomic. Refuse an incomplete replacement before publishing
 // a draft; a placeholder is not a successful replacement for existing advice.
-fn protect_guide(old: &V, guide: &V) -> Result<()> {
+pub(super) fn protect_guide(old: &V, guide: &V) -> Result<()> {
     let present = |v: &V| list(v).iter().any(|item| !string(item).trim().is_empty());
     let lost = GUIDE.iter().any(|key| {
         let required = matches!(*key, "beginner_focus" | "experienced_guidance");
@@ -154,9 +154,22 @@ impl Run<'_> {
     pub(super) async fn study(&self) -> Result<V> {
         let old = &self.item["study"];
         let section = string(&self.req["section"]);
+        if self.agent.is_some() && section == "missing" {
+            // Keep every existing section. Save the whole repair in a single
+            // guarded update, even when several sections were missing.
+            let mut material = old.clone();
+            for part in courses::missing_sections(old) {
+                material = self.study_section(&material, part).await?;
+            }
+            return Ok(material);
+        }
+        self.study_section(old, section).await
+    }
+    async fn study_section(&self, old: &V, section: &str) -> Result<V> {
         let single = section != "all" && !old.is_null();
         let same_study = usable(old, self.output(), &self.fingerprint)
-            || (old["outline_pending"] == true && cached(old, self.output(), &self.fingerprint));
+            || ((old["outline_pending"] == true || (self.agent.is_some() && single))
+                && cached(old, self.output(), &self.fingerprint));
         if single && !same_study {
             return Err(bad(
                 "输出语言、课程内容或缓存版本已变化，请先全部重新生成学习材料。",
@@ -209,7 +222,7 @@ impl Run<'_> {
             self.context(if single { &global } else { &context })
                 .await?
         };
-        let prompt = with_metadata(&summary, &self.item["metadata"]);
+        let prompt = with_metadata(&summary, &self.study_metadata());
         if single {
             let mut s = old.clone();
             s["context_summary"] = json!(summary);
@@ -217,7 +230,17 @@ impl Run<'_> {
             match section {
                 "guide" => {
                     self.progress(35, "guide", "正在重新生成导览")?;
-                    let guide = self.guide(&global, &prompt).await?;
+                    let mut guide = self.guide(&global, &prompt).await?;
+                    if self.agent.is_some() && self.req["keep_existing"] == true {
+                        if courses::has_introduction(old) {
+                            guide["one_line"] = old["one_line"].clone()
+                        }
+                        for key in GUIDE {
+                            if rows(&old[key]).iter().any(|v| !string(v).trim().is_empty()) {
+                                guide[key] = old[key].clone();
+                            }
+                        }
+                    }
                     protect_guide(old, &guide)?;
                     apply_guide(&mut s, &guide);
                     if !ranges.is_empty() && string(&s["one_line"]).trim().is_empty() {
@@ -296,7 +319,17 @@ impl Run<'_> {
         let mut draft = merge(previous, s.clone());
         draft["prerequisites"] = s["prerequisites"].clone();
         self.publish(&draft)?;
-        let translated = if self.same() {
+        let translated = if self.agent.is_some()
+            && self.req["keep_existing"] == true
+            && cache["translation_complete"] == true
+            && rows(&cache["translated_transcript"]).len() == self.lines().len()
+            && rows(&cache["translated_transcript"])
+                .iter()
+                .all(|v| !string(&v["text"]).trim().is_empty())
+        {
+            self.progress(73, "translation", "已保留现有字幕译文")?;
+            rows(&cache["translated_transcript"]).to_vec()
+        } else if self.same() {
             self.partial(&mut draft, self.lines())?;
             self.progress(73, "translation", "源语言与输出语言一致，已复用原始字幕")?;
             self.lines().to_vec()

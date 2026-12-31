@@ -203,7 +203,7 @@ pub(super) fn outline(blocks: &[V]) -> V {
         json!({"id":id,"start":b["start"],"end":b["end"],"title":title,"summary":summary,"children":children})
     }).collect())
 }
-fn valid_tree(nodes: &[V], ids: &mut std::collections::HashSet<String>) -> bool {
+pub(super) fn valid_tree(nodes: &[V], ids: &mut std::collections::HashSet<String>) -> bool {
     nodes.iter().all(|node| {
         let id = string(&node["id"]).trim();
         !id.is_empty()
@@ -384,7 +384,7 @@ impl Run<'_> {
                 .chat(
                     prompt!("structure_system", self.target(), self.target()),
                     user(&t.neighbor, &t.original),
-                    "interpretation",
+                    p.stage("interpretation", "block_structure"),
                     json!(s.temp),
                     budget(s.base * 0.45, 360., 1600, 4000),
                     150,
@@ -399,7 +399,7 @@ impl Run<'_> {
                         .chat(
                             prompt!("language_system", self.target()),
                             prompt!("language_user", user("", &t.original), structure(&v)),
-                            "interpretation",
+                            p.stage("interpretation", "block_language"),
                             json!(0.1),
                             1200,
                             90,

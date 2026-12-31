@@ -126,18 +126,19 @@ pub fn language(value: &str) -> Option<String> {
     (RE.is_match(&tag) && !matches!(tag.to_ascii_lowercase().as_str(), "und" | "mul" | "zxx"))
         .then_some(tag)
 }
+pub fn is_caption_track(name: &str) -> bool {
+    !matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "" | "danmaku" | "live_chat" | "comments" | "rechat"
+    )
+}
 fn tracks<'a>(m: &'a V, key: &str) -> Vec<&'a str> {
     m[key]
         .as_array()
         .into_iter()
         .flatten()
         .map(string)
-        .filter(|s| {
-            !matches!(
-                s.trim().to_lowercase().as_str(),
-                "danmaku" | "live_chat" | "comments" | "rechat"
-            )
-        })
+        .filter(|s| is_caption_track(s))
         .collect()
 }
 pub fn has_tracks(m: &V) -> bool {
@@ -170,6 +171,25 @@ pub fn choose<'a>(m: &'a V, request: &'a str) -> &'a str {
     let auto = tracks(m, "automatic_captions");
     let all = [manual.as_slice(), auto.as_slice()].concat();
     let src = string(&m["language"]).trim();
+    if m["extractor"] == "youtube" {
+        // yt-dlp can offer a translated track for every target language.
+        // A human-made track in the spoken language takes precedence over
+        // YouTube's automatic source track, then any language preference.
+        let original = auto
+            .iter()
+            .filter_map(|&tag| Some((tag, tag.strip_suffix("-orig")?)))
+            .find(|(_, lang)| {
+                language(src).is_none() || base(lang).eq_ignore_ascii_case(base(src))
+            });
+        if let Some((tag, lang)) = original {
+            return preferred(&manual, &[lang]).unwrap_or(tag);
+        }
+        if language(src).is_some() {
+            if let Some(tag) = preferred(&manual, &[src]) {
+                return tag;
+            }
+        }
+    }
     if !src.is_empty() {
         if all.contains(&src) {
             return src;
@@ -213,6 +233,21 @@ pub fn choose<'a>(m: &'a V, request: &'a str) -> &'a str {
     } else {
         src
     }
+}
+#[test]
+fn youtube_source_is_not_an_auto_translation() {
+    let mut m = json!({"extractor":"youtube","subtitles":["live_chat"],"automatic_captions":["de","en","ja","ja-orig","zh-Hans"]});
+    assert_eq!(choose(&m, "auto"), "ja-orig");
+    assert_eq!(choose(&m, "de"), "de");
+    m["subtitles"] = json!(["en", "ja"]);
+    assert_eq!(choose(&m, "auto"), "ja");
+    m["language"] = json!("en-US");
+    assert_eq!(choose(&m, "auto"), "en");
+    m["subtitles"] = json!(["live_chat"]);
+    m["automatic_captions"] = json!(["en", "en-US-orig", "zh"]);
+    assert_eq!(choose(&m, "auto"), "en-US-orig");
+    m["extractor"] = json!("Other");
+    assert_eq!(choose(&m, "auto"), "en");
 }
 #[test]
 fn priority() {

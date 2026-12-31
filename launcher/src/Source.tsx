@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, CheckCircle2, HardDrive, Laptop, Settings2, Server, ShieldCheck, AudioLines, X } from "lucide-react";
 import { CenterSync } from "./CenterSync";
+import { AgentPairing } from "./AgentPairing";
 import "./source.css";
 
 type Source = {enabled:boolean; nas:boolean; address:string; configured:boolean; pinned:boolean};
@@ -41,6 +42,7 @@ export function SourceSelector({children}:{children:ReactNode}) {
         <button disabled={busy} aria-pressed={source.nas} onClick={()=>void select(true)}><Server size={16}/>NAS</button>
       </div>}
       {error&&<span role="alert">{error}</span>}
+      {desktop() && <AgentPairing nas={source.nas}/>}
       <button type="button" className="source-preferences" disabled={busy} onClick={()=>{setError("");settings.current?.showModal()}}>
         <Settings2 size={16}/>启动器设置
       </button>

@@ -1,3 +1,4 @@
+import { getYouTubeVideoId } from "./utils";
 import type {
   AsrCacheCleanupResult,
   AsrCacheSettings,
@@ -125,6 +126,30 @@ export async function importWorkspaceVideoFromPicker(itemId: string): Promise<Co
   });
 }
 
+function desktopVideo(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.port) return false;
+    if (["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"].includes(url.hostname)) {
+      return /^[\w-]{11}$/.test(getYouTubeVideoId(raw) ?? "");
+    }
+    return ["www.bilibili.com", "m.bilibili.com", "bilibili.com"].includes(url.hostname) &&
+      /^\/video\/(?:BV[\da-zA-Z]{10}|av\d{1,20})\/?$/.test(url.pathname);
+  } catch { return false; }
+}
+
+function mediaRequest(input: {url: string; mode: ExtractMode; browser: string; cookies_path?: string}): RequestInit {
+  if (!isNas || input.mode !== "browser") return { method: "POST", body: JSON.stringify(input) };
+  if (!desktopVideo(input.url)) {
+    return { method: "POST", body: JSON.stringify({ ...input, mode: "normal", browser: undefined, cookies_path: undefined }) };
+  }
+  return {
+    method: "POST",
+    headers: { "x-cn-local-media": "1" },
+    body: JSON.stringify({ ...input, cookies_path: undefined }),
+  };
+}
+
 export async function extractCourse(input: {
   url: string;
   mode: ExtractMode;
@@ -133,10 +158,7 @@ export async function extractCourse(input: {
   language?: string;
   subtitle_source?: TranscriptSource;
 }): Promise<CourseItem> {
-  return requestJson<CourseItem>("/extract", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return requestJson<CourseItem>("/extract", mediaRequest(input));
 }
 
 export async function startExtractJob(input: {
@@ -147,10 +169,7 @@ export async function startExtractJob(input: {
   language?: string;
   subtitle_source?: TranscriptSource;
 }): Promise<StudyJobStatus> {
-  return requestJson<StudyJobStatus>("/extract-jobs", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return requestJson<StudyJobStatus>("/extract-jobs", mediaRequest(input));
 }
 
 export async function previewCourse(input: {
@@ -161,10 +180,7 @@ export async function previewCourse(input: {
   language?: string;
   subtitle_source?: TranscriptSource;
 }): Promise<CourseItem> {
-  return requestJson<CourseItem>("/preview", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return requestJson<CourseItem>("/preview", mediaRequest(input));
 }
 
 export async function saveCookieText(text: string): Promise<{ path: string }> {
@@ -202,6 +218,10 @@ export async function startTranslationJob(itemId: string, outputLanguage: Output
     method: "POST",
     body: JSON.stringify({ output_language: outputLanguage }),
   });
+}
+
+export function getAgentJobs() {
+  return requestJson<{ active: StudyJobStatus[]; saved: Record<string, string> }>("/agent-jobs");
 }
 
 export async function getStudyJob(jobId: string): Promise<StudyJobStatus> {
@@ -351,20 +371,14 @@ export async function downloadVideo(
   itemId: string,
   input: { url: string; mode: ExtractMode; browser: string; cookies_path?: string },
 ): Promise<{ path: string }> {
-  return requestJson<{ path: string }>(`/items/${itemId}/download`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return requestJson<{ path: string }>(`/items/${itemId}/download`, mediaRequest(input));
 }
 
 export async function startDownloadJob(
   itemId: string,
   input: { url: string; mode: ExtractMode; browser: string; cookies_path?: string },
 ): Promise<StudyJobStatus> {
-  return requestJson<StudyJobStatus>(`/items/${itemId}/download-jobs`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  return requestJson<StudyJobStatus>(`/items/${itemId}/download-jobs`, mediaRequest(input));
 }
 
 export function itemVideoPath(itemId: string): string {

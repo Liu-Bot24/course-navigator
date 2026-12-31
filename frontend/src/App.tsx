@@ -1,4 +1,4 @@
-import { NAS_COPY, chooseUpload, useNasMedia, LauncherNotice } from "./NasMedia";
+import { NAS_COPY, chooseUpload, useNasMedia, LauncherNotice, launcherBrowser } from "./NasMedia";
 import { isNas, linkNasVideos } from "./api";
 import { CourseDetails, summarize } from "./courseDetails";
 import {
@@ -60,6 +60,7 @@ import {
   getAsrSearchSettings,
   getModelSettings,
   getOnlineAsrSettings,
+  getAgentJobs,
   getStudyJob,
   importCoursePackage,
   importLocalVideo,
@@ -134,13 +135,23 @@ import type {
   VideoMetadata,
   VideoSourceBindingInput,
 } from "./types";
-import { alignTranscriptTranslations, buildWebVttTrack, canonicalSourceKey, formatTime, getBilibiliVideoId, getYouTubeVideoId } from "./utils";
+import {
+  alignTranscriptTranslations,
+  buildWebVttTrack,
+  canonicalSourceKey,
+  composeSegmentLines,
+  formatTime,
+  getBilibiliVideoId,
+  getYouTubeVideoId,
+  type CaptionDisplayMode,
+  type TextDisplayMode,
+} from "./utils";
+import { guideSections, studyBlockCount, studyMarkdown, transcriptText } from "./studyCopy";
+import { useMaterialCopy } from "./useMaterialCopy";
 
 type AiTab = "guide" | "outline" | "detailed" | "high";
 type SourceMode = "embed" | "local";
 type VideoSourceStatus = "missing" | "remote" | "external" | "workspace";
-type TextDisplayMode = "source" | "target" | "bilingual";
-type CaptionDisplayMode = TextDisplayMode | "hidden";
 type CaptionPlacement = "overlay" | "panel";
 type LayoutDragKind = "left" | "right" | "player";
 type AsrSuggestionDirection = -1 | 1;
@@ -450,6 +461,14 @@ const COPY = {
     bindingVideoSource: "正在绑定视频源",
     workspaceVideoChangeDisabled: "Workspace 视频源不可直接更换",
     transcript: "字幕列表",
+    copyTranscriptHint: "按当前语言显示方式复制全部字幕，含时间戳",
+    copyStudyHint: "单击复制整栏 Markdown，双击复制纯文本",
+    copiedMarkdown: "已复制 Markdown",
+    copiedPlain: "已复制纯文本",
+    copiedTranscript: "已复制全部字幕和时间戳",
+    copyEmpty: "暂无可复制的内容",
+    copyMissingTranslation: "译文尚未齐全，未复制",
+    copyFailed: "复制失败，请检查浏览器的剪贴板权限",
     asrCorrection: "ASR 校正",
     openAsrCorrection: "打开 ASR 校正工作台",
     asrWorkbenchTitle: "ASR 校正工作台",
@@ -830,6 +849,14 @@ const COPY = {
     bindingVideoSource: "Binding video source",
     workspaceVideoChangeDisabled: "Workspace video sources cannot be changed directly",
     transcript: "Subtitle list",
+    copyTranscriptHint: "Copy all subtitles in the selected display mode with timestamps",
+    copyStudyHint: "Click to copy the whole section as Markdown. Double-click for plain text.",
+    copiedMarkdown: "Copied as Markdown",
+    copiedPlain: "Copied as plain text",
+    copiedTranscript: "Copied all subtitles with timestamps",
+    copyEmpty: "Nothing to copy yet",
+    copyMissingTranslation: "Translation incomplete. Nothing copied.",
+    copyFailed: "Copy failed. Check your browser’s clipboard permissions.",
     asrCorrection: "ASR correction",
     openAsrCorrection: "Open ASR correction workbench",
     asrWorkbenchTitle: "ASR correction workbench",
@@ -1109,8 +1136,11 @@ function activeJobCancelTitle(kind: ActiveJobKind | null, copy: (typeof COPY)[Ui
 
 export function App() {
   const [url, setUrl] = useState("");
-  const [mode, setMode] = useState<ExtractMode>("normal");
-  const [browser, setBrowser] = useState("chrome");
+  const [desktopMedia, setDesktopMedia] = useState(false);
+  const [chosenMode, setMode] = useState<ExtractMode | null>(null);
+  const mode = isNas && !desktopMedia && chosenMode === "browser"
+    ? "normal" : chosenMode ?? (desktopMedia ? "browser" : "normal");
+  const [browser, setBrowser] = useState(() => isNas ? launcherBrowser(navigator.userAgent) : "chrome");
   const [cookiesPath, setCookiesPath] = useState("");
   const [cookieTextModalOpen, setCookieTextModalOpen] = useState(false);
   const [cookieText, setCookieText] = useState("");
@@ -1150,6 +1180,7 @@ export function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [libraryErrors, setLibraryErrors] = useState<Record<string, string>>({});
+  const [agentJobs, setAgentJobs] = useState<StudyJobStatus[]>([]);
   const [jobStatus, setJobStatus] = useState<StudyJobStatus | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [asrSettingsOpen, setAsrSettingsOpen] = useState(false);
@@ -1408,6 +1439,13 @@ export function App() {
   const selectedStudy = selected?.study ?? null;
   const translatedTranscript = selectedStudy?.translated_transcript ?? [];
   const selectedHasStudy = hasStudyMaterial(selectedStudy);
+  const { feedback, copyMaterial } = useMaterialCopy(`${view}:${activeTab}:${selected?.id}`);
+  function copyActiveTab(plain: boolean, waitForDoubleClick = false) {
+    const text = selected?.transcript.length && selectedHasStudy && selectedStudy
+      ? studyMarkdown(activeTab, selectedStudy, copy)
+      : "";
+    void copyMaterial(text, plain ? "plain" : "markdown", waitForDoubleClick);
+  }
   const selectedIsBilibili = selected ? isBilibiliItem(selected) : false;
   const selectedIsLocalVideo = selected ? isWorkspaceLocalVideoItem(selected) : false;
   const selectedIsExternalVideo = selected ? isAvailableExternalVideoItem(selected) : false;
@@ -1425,7 +1463,8 @@ export function App() {
   const visibleStudyQueueTasks = studyQueueTasks.filter((task) => task.status === "queued" || task.status === "failed");
   const studyQueueTaskCount = studyQueueWaitingTasks.length;
   const studyQueueAriaLabel = studyQueueTaskCount ? `${copy.studyQueueStatus} ${studyQueueTaskCount}` : copy.studyQueueStatus;
-  const studyActionBusy = Boolean(busy && activeJobKind !== "study");
+  const agentJob = agentJobs.find(job => job.item_id === selected?.id);
+  const studyActionBusy = Boolean(agentJob || (busy && activeJobKind !== "study"));
   const canCancelActiveJob = isCancellableActiveJob(activeJobKind, jobStatus);
   const activeJobCancelling = jobStatus?.status === "cancelling";
   const activeJobCancelLabel = activeJobCancelTitle(activeJobKind, copy);
@@ -1527,6 +1566,54 @@ export function App() {
     details.invalidate(itemId);
     await fetchCourse(row);
   }
+
+  // Agent jobs can start outside this tab. Read only scheduler state, and
+  // invalidate the affected details once after a successful save. Never
+  // switch courses, move the player or interrupt a subtitle edit.
+  useEffect(() => {
+    let stopped = false;
+    let checking = false;
+    let timer: number | undefined;
+    const observed = new Map<string, string>();
+    const check = async () => {
+      if (stopped || document.hidden || checking) return;
+      checking = true;
+      window.clearTimeout(timer);
+      let delay = 15000;
+      try {
+        const { active, saved } = await getAgentJobs();
+        if (stopped) return;
+        setAgentJobs(prev => prev.length || active.length ? active : prev);
+        if (active.length) delay = 2500;
+        for (const [itemId, jobId] of Object.entries(saved)) {
+          if (observed.get(itemId) === jobId) continue;
+          if (activeIdRef.current === itemId) {
+            if (viewRef.current === "asr") continue;
+            await refreshItemInList(itemId);
+            if (stopped) return;
+          } else {
+            details.invalidate(itemId);
+          }
+          observed.set(itemId, jobId);
+        }
+      } catch {
+        // The agent endpoint is optional on older servers.
+        delay = 60000;
+      } finally {
+        checking = false;
+        if (!stopped && !document.hidden) timer = window.setTimeout(check, delay);
+      }
+    };
+    void check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [details]);
 
   function updateCourseItem(...args: Parameters<typeof patchCourse>) {
     if (isNas) args[2]=itemsRef.current.find(item=>item.id===args[0])?.nas_revision;
@@ -1746,7 +1833,7 @@ export function App() {
         await extractUrlToItem(normalizedUrl);
       }
     } catch (err) {
-      setError(extractionErrorMessage(err, mode, browser, copy.unknownError));
+      setError(extractionErrorMessage(err, mode, uiLanguage, copy.unknownError));
     } finally {
       setBusy(null);
       setJobStatus(null);
@@ -1784,7 +1871,7 @@ export function App() {
         await extractUrlToItem(normalizedUrl);
       }
     } catch (err) {
-      setError(extractionErrorMessage(err, mode, browser, copy.unknownError));
+      setError(extractionErrorMessage(err, mode, uiLanguage, copy.unknownError));
     } finally {
       setBusy(null);
       setJobStatus(null);
@@ -3381,6 +3468,7 @@ export function App() {
 
   return (
     <main className="app-shell">
+      {feedback && <div className="material-copy-feedback" role="status">{copy[feedback]}</div>}
       <header className="topbar">
         <div className="brand-cluster">
           <div className="brand">
@@ -3465,19 +3553,28 @@ export function App() {
             <span>{copy.extractAuth}</span>
             <select value={mode} onChange={(event) => setMode(event.target.value as ExtractMode)}>
               <option value="normal">{copy.modeNormal}</option>
-              {!isNas && <option value="browser">{copy.modeBrowser}</option>}
+              {(!isNas || desktopMedia) && <option value="browser">{copy.modeBrowser}</option>}
               <option value="cookies">{copy.modeCookies}</option>
             </select>
           </label>
           {mode === "browser" ? (
             <label className="control-field auth-source-field">
               <span>{copy.cookieSource}</span>
-              <input
+              {isNas ? <select value={browser} onChange={event => setBrowser(event.target.value)} title={copy.browserCookieHint}>
+                <option value="chrome">Chrome</option>
+                <option value="edge">Edge</option>
+                <option value="firefox">Firefox</option>
+                {/Macintosh/.test(navigator.userAgent) && <option value="safari">Safari</option>}
+                <option value="brave">Brave</option>
+                <option value="chromium">Chromium</option>
+                <option value="opera">Opera</option>
+                <option value="vivaldi">Vivaldi</option>
+              </select> : <input
                 className="short-input"
                 value={browser}
                 onChange={(event) => setBrowser(event.target.value)}
                 placeholder={copy.browserCookieHint}
-              />
+              />}
             </label>
           ) : mode === "cookies" ? (
             <div className="auth-cookie-field">
@@ -3677,7 +3774,7 @@ export function App() {
         <ImportMessageModal copy={copy} message={importMessage} onClose={() => setImportMessage(null)} />
       ) : null}
 
-      {isNas && <LauncherNotice language={uiLanguage}/>}
+      {isNas && <LauncherNotice language={uiLanguage} onDesktopMedia={setDesktopMedia}/>}
       {error ? <div className="error-strip" role="alert" aria-live="polite">
         {error}
         {isNas && subtitleSource !== "online_asr" && error === desktopFailure &&
@@ -3695,6 +3792,18 @@ export function App() {
           ))}</ul>
         </details>
       ) : null}
+      {!busy && agentJob && view === "workspace" && (
+        <div role="status" className="status-strip has-cancel">
+          <span>Agent · {uiLanguage === "zh-CN" ? agentJob.message : "Generating study map"} {agentJob.progress}%</span>
+          <div className="status-strip-progress"><span style={{ width: agentJob.progress + "%" }}/></div>
+          <button type="button" className="status-strip-cancel" aria-label={copy.cancelStudyJobButton}
+            title={copy.cancelStudyJobButton} onClick={() => void cancelJob(agentJob.job_id)
+              .then(() => setAgentJobs(prev => prev.filter(j => j.job_id !== agentJob.job_id)))
+              .catch(err => setError(errorMessage(err, copy.unknownError)))}>
+            <X size={14}/>
+          </button>
+        </div>
+      )}
       {busy ? (
         <div className={canCancelActiveJob ? "status-strip has-cancel" : "status-strip"}>
           <span>{busy}</span>
@@ -4112,7 +4221,20 @@ export function App() {
             <div className="section-title">
               <div className="section-heading">
                 <Captions size={16} />
-                <h2>{copy.transcript}</h2>
+                <h2>
+                  <button
+                    type="button"
+                    className="transcript-copy-title"
+                    title={copy.copyTranscriptHint}
+                    disabled={!selected?.transcript.length}
+                    onClick={() => void copyMaterial(
+                      transcriptText(selected?.transcript ?? [], translatedTranscript, transcriptDisplayMode),
+                      "transcript",
+                    )}
+                  >
+                    {copy.transcript}
+                  </button>
+                </h2>
               </div>
               <div className="transcript-tools">
                 <button
@@ -4157,18 +4279,25 @@ export function App() {
         <aside className={rightRailClassName}>
           <div className="ai-tab-strip">
             <div className="ai-tabs">
-              <TabButton active={activeTab === "guide"} onClick={() => setActiveTab("guide")}>
-                {copy.guide}
-              </TabButton>
-              <TabButton active={activeTab === "outline"} onClick={() => setActiveTab("outline")}>
-                {copy.outline}
-              </TabButton>
-              <TabButton active={activeTab === "detailed"} onClick={() => setActiveTab("detailed")}>
-                {copy.detailed}
-              </TabButton>
-              <TabButton active={activeTab === "high"} onClick={() => setActiveTab("high")}>
-                {copy.high}
-              </TabButton>
+              {(["guide", "outline", "detailed", "high"] as const).map((tab) => {
+                const active = activeTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    className={active ? "tab active" : "tab"}
+                    aria-pressed={active}
+                    title={active && selectedHasStudy ? copy.copyStudyHint : undefined}
+                    onClick={(event) => {
+                      if (!active) setActiveTab(tab);
+                      else if (event.detail < 2) copyActiveTab(false, event.detail === 1);
+                    }}
+                    onDoubleClick={active ? () => copyActiveTab(true) : undefined}
+                  >
+                    {copy[tab]}
+                  </button>
+                );
+              })}
             </div>
             <button
               className={studySettingsOpen ? "study-settings-toggle open" : "study-settings-toggle"}
@@ -7128,6 +7257,8 @@ function Player({
           key={youtubeEmbedSrc ? "youtube" : `bilibili-${seekRequestId}`}
           ref={iframeRef}
           className="player-frame"
+          // YouTube requires a referring origin (error 153). Keep paths and queries private.
+          referrerPolicy={youtubeEmbedSrc ? "strict-origin" : undefined}
           src={iframeSrc}
           title={item.title}
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
@@ -7471,18 +7602,10 @@ function StudyView({
         <section className="guide-lead">
           <h2>{study.one_line}</h2>
           {study.time_map.length ? (
-            <p>{formatCountMessage(copy.studyBlockCount, study.time_map.length)}</p>
+            <p>{studyBlockCount(study, copy)}</p>
           ) : null}
         </section>
-        <InfoList title={copy.prerequisites} items={study.prerequisites} fallback={copy.noPrerequisites} />
-        <InfoList title={copy.thoughtPrompts} items={study.thought_prompts} fallback={copy.noPrompts} />
-        <InfoList title={copy.reviewSuggestions} items={study.review_suggestions} fallback={copy.noReviews} />
-        <InfoList title={copy.beginnerFocus} items={study.beginner_focus ?? []} fallback={copy.noBeginnerFocus} />
-        <InfoList
-          title={copy.experiencedGuidance}
-          items={study.experienced_guidance ?? []}
-          fallback={copy.noExperiencedGuidance}
-        />
+        {guideSections(study, copy).map((section) => <InfoList key={section.title} {...section} />)}
       </div>
     );
   }
@@ -8498,10 +8621,6 @@ function studyTaskStatusLabel(status: StudyQueueTaskStatus, copy: (typeof COPY)[
   return copy.studyQueueQueued;
 }
 
-function formatCountMessage(template: string, count: number): string {
-  return template.replace("{count}", String(count));
-}
-
 function findActiveSegment(segments: TranscriptSegment[], currentTime: number): TranscriptSegment | undefined {
   const index = findActiveSegmentIndex(segments, currentTime);
   return index >= 0 ? segments[index] : undefined;
@@ -8535,47 +8654,6 @@ function findVisibleActiveOutlineNodeId(
 
 function isOutlineNodeActive(node: OutlineNode, currentTime: number): boolean {
   return currentTime >= node.start && currentTime < Math.max(node.end, node.start + 0.8);
-}
-
-function composeSegmentLines(
-  source: TranscriptSegment | undefined,
-  target: TranscriptSegment | undefined,
-  mode: CaptionDisplayMode,
-): Array<{ kind: "source" | "target"; key: string; text: string }> {
-  if (mode === "hidden") {
-    return [];
-  }
-  if (mode === "source") {
-    return source ? [{ kind: "source", key: "source", text: source.text }] : [];
-  }
-  if (mode === "target") {
-    const segment = target ?? source;
-    return segment ? [{ kind: target ? "target" : "source", key: "target", text: segment.text }] : [];
-  }
-  const lines: Array<{ kind: "source" | "target"; key: string; text: string }> = [];
-  if (target?.text && target.text !== source?.text) {
-    lines.push({ kind: "target", key: "target", text: target.text });
-  }
-  if (source?.text) {
-    lines.push({ kind: "source", key: "source", text: source.text });
-  }
-  return lines;
-}
-
-function TabButton({
-  active,
-  children,
-  onClick,
-}: {
-  active: boolean;
-  children: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button className={active ? "tab active" : "tab"} onClick={onClick}>
-      {children}
-    </button>
-  );
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -8652,23 +8730,39 @@ function asrCorrectionErrorMessage(error: unknown, copy: (typeof COPY)[UiLanguag
 function extractionErrorMessage(
   error: unknown,
   mode: ExtractMode,
-  browser: string,
+  language: UiLanguage,
   fallback: string,
 ): string {
   const message = errorMessage(error, fallback);
-  if (message.startsWith("yt-dlp 已按浏览器 Cookie 来源") || message.startsWith("yt-dlp 已使用 --cookies")) {
-    return message;
+  const english = language === "en";
+  // Older servers may wrap HTTP 429 in a generic sign-in error.
+  const blockedBrowser = /无法读取(?:所选)?浏览器的登录状态|无法读取浏览器 Cookie|could not copy.*cookie database|failed to decrypt with dpapi/i.test(message);
+  if (/(?:\b(?:http(?: error)?|status(?: code)?)[: =]+429\b|too many requests|限制了访问频率)/i.test(message)) {
+    if (blockedBrowser) {
+      return english
+        ? "The app couldn't read your browser session. The site also rate-limited public access (HTTP 429). Try again later."
+        : "客户端无法读取浏览器的登录状态，公开请求也被限流（HTTP 429）。请稍后重试。";
+    }
+    return english
+      ? "The video site is limiting requests (HTTP 429). Try again later."
+      : "视频网站限制了请求频率（HTTP 429），请稍后重试。";
   }
-  if (!message.includes("Sign in to confirm")) {
-    return message;
+  if (blockedBrowser) {
+    return english
+      ? "The app couldn't read your browser session. The browser can block access even when you're signed in."
+      : "客户端无法读取浏览器的登录状态。即使已登录，浏览器也可能限制其他程序读取。";
   }
-  if (mode === "browser") {
-    return `yt-dlp 已按浏览器 Cookie 来源 ${browser || "chrome"} 调用，但 YouTube 仍要求登录验证。请确认该来源对应已登录 YouTube 的浏览器配置，例如 chrome:Default 或 chrome:Profile 1；也可以切到 Cookies 文件模式。`;
+  if (/sign in to confirm|要求登录验证/i.test(message)) {
+    if (mode === "normal") {
+      return english
+        ? "This site requires verification. Select a signed-in browser or imported cookies."
+        : "视频网站要求登录验证。请在「提取登录」中选择浏览器或已导入的 Cookie。";
+    }
+    return english
+      ? "The site requested additional verification for this download. Check that the video is available in your account."
+      : "视频网站要求对本次提取进行额外验证，请确认当前账号可以观看这条视频。";
   }
-  if (mode === "cookies") {
-    return "yt-dlp 已按 Cookies 文件模式执行，但 YouTube 仍要求登录验证。请确认 cookies.txt 来自已登录 YouTube 的浏览器且没有过期。";
-  }
-  return "YouTube 要求登录验证。请把“提取登录”改为“浏览器 Cookie”或“Cookies 文件”后再提取字幕。";
+  return message;
 }
 
 function loadYouTubeIframeApi(): Promise<void> {

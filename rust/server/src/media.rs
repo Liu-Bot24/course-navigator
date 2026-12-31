@@ -5,7 +5,7 @@ use crate::{
     local, online,
     sources::{self, Ticket},
     whisper,
-    ytdlp::Run,
+    ytdlp::{Extractor, Run},
     Service,
 };
 use navigator_core::{
@@ -17,7 +17,17 @@ use serde_json::{json, Value as V};
 use std::path::Path;
 
 impl Service {
-    fn runner(&self, job: Option<Context>, remote: bool) -> Result<Run> {
+    fn media_tool(&self, r: &V) -> Result<Option<Extractor>> {
+        if sources::file_id(string(&r["url"])).is_some() {
+            return Ok(None);
+        }
+        #[cfg(feature = "nas")]
+        if self.nas_media.is_some() && r["mode"] == "browser" {
+            return self.acquisitions.open(r).map(Extractor::Desktop).map(Some);
+        }
+        Ok(Some(Extractor::Local(Pin::new()?)))
+    }
+    fn runner(&self, job: Option<Context>, pin: Option<Extractor>) -> Result<Run> {
         let token = job
             .as_ref()
             .map_or_else(|| self.stop.child_token(), |c| c.token.clone());
@@ -26,7 +36,7 @@ impl Service {
             job,
             desktop_progress: None,
             token,
-            pin: if remote { Some(Pin::new()?) } else { None },
+            pin,
             data: self.lib.lock().unwrap().data.clone(),
         })
     }
@@ -47,6 +57,7 @@ pub async fn handle(s: Service, kind: &str, id: &str, r: V) -> Result<V> {
         if courses::local(&item) || courses::external(&item) {
             return Err(bad(RECACHE));
         }
+        let tool = s.media_tool(&r)?;
         if kind == "download-jobs" {
             let jobs = s.jobs.clone();
             let instance = string(&item["instance_id"]).to_owned();
@@ -56,7 +67,7 @@ pub async fn handle(s: Service, kind: &str, id: &str, r: V) -> Result<V> {
                 &instance,
                 move |job| async move {
                     let result = async {
-                        let ctx = s.runner(Some(job), true)?;
+                        let ctx = s.runner(Some(job), tool)?;
                         let current = s.lib.lock().unwrap().validate_snapshot(&item)?;
                         download(&s, &ctx, &current, &r).await
                     }
@@ -65,9 +76,10 @@ pub async fn handle(s: Service, kind: &str, id: &str, r: V) -> Result<V> {
                 }
             )?));
         }
-        let ctx = s.runner(None, true)?;
+        let ctx = s.runner(None, tool)?;
         return download(&s, &ctx, &item, &r).await;
     }
+    let tool = s.media_tool(&r)?;
     let ticket = s.sources.begin();
     if kind == "extract-jobs" {
         let item = if let Some(key) = sources::file_id(url) {
@@ -89,14 +101,14 @@ pub async fn handle(s: Service, kind: &str, id: &str, r: V) -> Result<V> {
             string(&v["instance_id"]),
             &source,
             move |job| async move {
-                extract(&s, &r, ticket, Some(job), false)
+                extract(&s, &r, ticket, Some(job), false, tool)
                     .await
                     .map(|_| ())
                     .map_err(|e| string(&e.1).into())
             }
         )?));
     }
-    extract(&s, &r, ticket, None, kind == "preview").await
+    extract(&s, &r, ticket, None, kind == "preview", tool).await
 }
 async fn download(s: &Service, ctx: &Run, item: &V, r: &V) -> Result<V> {
     if item["source_url"] != r["url"] {
@@ -135,7 +147,7 @@ pub async fn playback(s: Service, id: &str, force: bool) -> Result<V> {
     if item["local_video_path"].is_string() || !force && playable(&item["metadata"]) {
         return Ok(courses::response(&item, &root));
     }
-    let ctx = s.runner(None, true)?;
+    let ctx = s.runner(None, Some(Extractor::Local(Pin::new()?)))?;
     let m = ctx
         .metadata(&json!({"url":item["source_url"],"mode":if s.nas_media.is_some(){"normal"}else{"browser"},"browser":"chrome"}))
         .await?;
@@ -172,10 +184,14 @@ async fn extract(
     ticket: Ticket,
     job: Option<Context>,
     preview: bool,
+    tool: Option<Extractor>,
 ) -> Result<V> {
     let url = string(&r["url"]);
     let key = sources::file_id(url);
-    let ctx = s.runner(job, key.is_none())?;
+    let ctx = s.runner(job, tool)?;
+    let cookies = crate::auth::youtube_cookie_input(r)?;
+    let r = cookies.as_ref().map_or(r, |(_, request)| request);
+    let mut caption = None;
     let (old, mut item, path) = if let Some(id) = key {
         let mut l = s.lib.lock().unwrap();
         let v = l.get(&id).map_err(|_| {
@@ -207,7 +223,8 @@ async fn extract(
                 .collect();
             (sources::find(&items, url), inputs)
         };
-        let m = ctx.metadata(r).await?;
+        let (m, track) = ctx.metadata_for(r, preview).await?;
+        caption = track;
         ctx.check()?;
         let mut lib = s.lib.lock().unwrap();
         ticket.check(url, &m)?;
@@ -250,8 +267,17 @@ async fn extract(
     };
     ctx.progress("metadata", 8, "已读取视频信息，正在准备字幕");
     let settings = s.settings.lock().unwrap().online_asr();
-    let (lines, source, language) =
-        transcript(&ctx, r, &item, op.path(), path.as_deref(), &settings, s).await?;
+    let (lines, source, language) = transcript(
+        &ctx,
+        r,
+        &item,
+        op.path(),
+        path.as_deref(),
+        caption.as_ref(),
+        &settings,
+        s,
+    )
+    .await?;
     if !same(&item["transcript"], &lines) {
         item["study"] = V::Null
     }
@@ -310,6 +336,7 @@ async fn transcript(
     item: &V,
     dir: &Path,
     path: Option<&Path>,
+    caption: Option<&crate::ytdlp::Caption>,
     settings: &V,
     service: &Service,
 ) -> Result<(V, V, V)> {
@@ -320,21 +347,29 @@ async fn transcript(
     let forced = matches!(mode, "asr" | "online_asr");
     if !forced && path.is_none() {
         ctx.progress("subtitles", 15, "正在下载站方字幕");
-        match ctx.subtitles(r, m, dir).await {
-            Ok((v, _)) if !local_asr && v == json!([]) => {}
+        match ctx.subtitles(r, m, dir, caption).await {
+            Ok((v, _)) if v == json!([]) => {
+                if subtitles::has_tracks(m)
+                    || item["transcript"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty())
+                {
+                    return Err(bad("没有取得有效字幕，原字幕已保留。"));
+                }
+            }
             Ok((v, language)) => {
                 ctx.progress("subtitles", 88, "站方字幕已下载");
-                if v == json!([]) {
-                    return Ok((v, V::Null, V::Null));
-                }
                 return Ok((v, json!("subtitles"), language));
             }
-            Err(e) if unavailable(string(&e.1)) => {
+            Err(e) => {
+                ctx.check()?;
+                if !unavailable(string(&e.1)) {
+                    return Err(e);
+                }
                 if subtitles::has_tracks(m) {
-                    return Err(bad("站方字幕存在，但当前访问方式没有下载到字幕；请使用浏览器模式或 cookies 重新提取。"));
+                    return Err(bad("视频列出了字幕，但未能取得有效内容。请稍后重试。"));
                 }
             }
-            Err(e) => return Err(e),
         }
     }
     let mut r = r.clone();

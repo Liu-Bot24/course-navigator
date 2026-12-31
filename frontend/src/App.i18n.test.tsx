@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   bindVideoSource,
@@ -17,6 +17,7 @@ import {
   getLibraryErrors,
   getModelSettings,
   getAsrCorrectionResult,
+  getAgentJobs,
   getStudyJob,
   importCoursePackage,
   importLocalVideo,
@@ -95,6 +96,7 @@ vi.mock("./api", () => ({
   })),
   getItem: apiMocks.getItem,
   getStudyJob: vi.fn(),
+  getAgentJobs: vi.fn(async () => ({active: [], saved: {}})),
   getAsrCorrectionResult: vi.fn(),
   getLibraryState: vi.fn(async () => ({
     manual_collections: [],
@@ -133,7 +135,7 @@ vi.mock("./api", () => ({
     threshold_bytes: 524288000,
     auto_cleanup_enabled: true,
   })),
-  saveCookieText: vi.fn(async () => ({ path: "/Users/LQ/cookies/manual.cookies.txt" })),
+  saveCookieText: vi.fn(async () => ({ path: "/Users/example/cookies/manual.cookies.txt" })),
   saveLibraryState: vi.fn(async (state) => state),
   saveOnlineAsrSettings: vi.fn(async () => ({
     provider: "xai",
@@ -171,6 +173,211 @@ describe("App language defaults", () => {
     window.localStorage.removeItem("course-navigator-asr-save-accepted-changes");
     window.localStorage.removeItem("course-navigator-asr-sort-by-confidence");
     window.localStorage.removeItem("course-navigator-study-detail-level");
+  });
+
+  it("refreshes the selected course after an external Agent saves without changing tabs", async () => {
+    const course = studyQueueCourse("agent-course", "Agent fixture");
+    listItems.mockResolvedValueOnce([course]);
+    vi.mocked(getAgentJobs).mockResolvedValueOnce({
+      active: [{item_id: course.id, job_id: "job", status: "running", progress: 65, phase: "outline", message: "生成中", error: null}],
+      saved: {},
+    });
+    render(<App/>);
+    await screen.findByText("Agent fixture guide.");
+    expect(screen.getByText(/Agent · 生成中/)).toBeTruthy();
+    const changed = structuredClone(course);
+    changed.study!.one_line = "Updated by Agent.";
+    fixtures.set(course.id, changed);
+    vi.mocked(getAgentJobs).mockResolvedValueOnce({ active: [], saved: {[course.id]: "job"} });
+    fireEvent.focus(window);
+    await screen.findByText("Updated by Agent.");
+    expect(screen.queryByText(/Agent · 生成中/)).toBeNull();
+    expect(startStudyJob).not.toHaveBeenCalled();
+  });
+
+  describe("material copy", () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    const button = (name: string) => screen.getByRole("button", { name });
+
+    beforeEach(() => {
+      vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it("switches first, copies the entire raw Markdown once, and writes only plain text for a double-click", async () => {
+      const course = studyQueueCourse("copy", "Sample");
+      const markdown = "[00:01-05:00] Trust\n\n### A heading\n**Keep this**\n\n[05:00-06:00] Last\n- Also this.";
+      course.study!.high_fidelity_text = markdown;
+      listItems.mockResolvedValueOnce([course]);
+      render(<App />);
+      await screen.findByText("Sample guide.");
+      const recap = button("回顾");
+      fireEvent.click(recap, { detail: 1 });
+      expect(writeText).not.toHaveBeenCalled();
+      expect(screen.getByText("Keep this")).toBeTruthy();
+
+      vi.useFakeTimers();
+      fireEvent.click(recap, { detail: 1 });
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(writeText.mock.calls).toEqual([[markdown]]);
+      expect(screen.getByText("已复制 Markdown")).toBeTruthy();
+
+      writeText.mockClear();
+      fireEvent.click(recap, { detail: 1 });
+      fireEvent.click(recap, { detail: 2 });
+      fireEvent.doubleClick(recap, { detail: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(writeText.mock.calls).toEqual([["[00:01-05:00] Trust\n\nA heading\nKeep this\n\n[05:00-06:00] Last\n• Also this."]]);
+      expect(screen.getByText("已复制纯文本")).toBeTruthy();
+
+      writeText.mockClear();
+      fireEvent.click(recap, { detail: 1 });
+      fireEvent.click(button("解读"));
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(writeText).not.toHaveBeenCalled();
+      fireEvent.click(button("解读"));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(writeText.mock.calls).toEqual([["Sample interpretation."]]);
+    });
+
+    it("keeps one deferred clipboard write for a browser double-click and cancels a pending tab on navigation", async () => {
+      const course = studyQueueCourse("deferred", "Sample");
+      course.study!.high_fidelity_text = "### Demo\n**Bold**";
+      listItems.mockResolvedValueOnce([course]);
+      render(<App />);
+      await screen.findByText("Sample guide.");
+      const recap = button("回顾");
+      fireEvent.click(recap);
+      // Exercise the async ClipboardItem path without accessing the system clipboard.
+      class TestItem {
+        constructor(readonly data: Record<string, Promise<Blob>>) {}
+      }
+      const saved: Blob[] = [];
+      const write = vi.fn(async ([item]: TestItem[]) => {
+        saved.push(await item.data["text/plain"]);
+      });
+      vi.stubGlobal("ClipboardItem", TestItem);
+      Object.assign(navigator.clipboard, { write });
+      vi.useFakeTimers();
+      fireEvent.click(recap, { detail: 1 });
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(saved).toEqual([]);
+      fireEvent.click(recap, { detail: 2 });
+      fireEvent.doubleClick(recap, { detail: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(saved).toHaveLength(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      fireEvent.click(recap, { detail: 1 });
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(saved).toHaveLength(2);
+      fireEvent.click(recap, { detail: 1 });
+      fireEvent.click(button("导览"));
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      vi.useRealTimers();
+      expect(await Promise.all(saved.map(readBlobText))).toEqual(["Demo\nBold", "### Demo\n**Bold**"]);
+      expect(screen.queryByText("复制失败，请检查浏览器的剪贴板权限")).toBeNull();
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it("keeps the guide's learner advice and copies collapsed parts of the outline", async () => {
+      const course = studyQueueCourse("guide", "Sample");
+      const study = course.study!;
+      study.prerequisites = ["First"];
+      study.thought_prompts = ["Question [00:01]"];
+      study.review_suggestions = ["Review"];
+      study.beginner_focus = ["Begin"];
+      study.experienced_guidance = ["Advanced"];
+      study.outline[0].children = [{
+        id: "inner", start: 1, end: 4, title: "Second", summary: "Nested", children: [
+          { id: "last", start: 2, end: 3, title: "Third", summary: "Deepest", children: [] },
+        ],
+      }];
+      listItems.mockResolvedValueOnce([course]);
+      render(<App />);
+      await screen.findByText("Sample guide.");
+      fireEvent.click(button("导览"));
+      await screen.findByText("已复制 Markdown");
+      const guide = writeText.mock.calls[0][0];
+      for (const part of ["# Sample guide.", "已整理为 1 个学习块", "- First", "- Question [00:01]", "- Review",
+        "## 初学学习建议\n\n- Begin", "## 进阶学习建议\n\n- Advanced"]) expect(guide).toContain(part);
+      fireEvent.click(button("大纲"));
+      fireEvent.click(button("L1"));
+      expect(screen.queryByText("Third")).toBeNull();
+      fireEvent.click(button("大纲"));
+      await screen.findByText("已复制 Markdown");
+      expect(writeText.mock.calls[1][0]).toContain("### [00:02] Third\n\nDeepest");
+      expect(writeText.mock.calls[1][0]).not.toContain("L1");
+    });
+
+    it("uses the subtitle list mode, original timestamps and all rows, independent of player captions", async () => {
+      const course = studyQueueCourse("transcript", "Sample");
+      course.transcript = [{ start: 1.4, end: 3, text: "One" }, { start: 3662.7, end: 3665, text: "Two" }];
+      course.study!.translated_transcript = course.transcript.map((line, i) => ({ ...line, text: i ? "二" : "一" }));
+      listItems.mockResolvedValueOnce([course]);
+      render(<App />);
+      await screen.findByText("Sample guide.");
+      const label = button("字幕列表");
+      fireEvent.click(button("字幕列表只看原文"));
+      fireEvent.click(label);
+      fireEvent.click(button("字幕列表只看译文"));
+      fireEvent.click(label);
+      fireEvent.click(button("字幕列表双语"));
+      fireEvent.click(label);
+      await screen.findByText("已复制全部字幕和时间戳");
+      expect(writeText.mock.calls).toEqual([
+        ["[00:01] One\n\n[01:01:02] Two"],
+        ["[00:01] 一\n\n[01:01:02] 二"],
+        ["[00:01] 一\nOne\n\n[01:01:02] 二\nTwo"],
+      ]);
+    });
+
+    it("supplies only the selected text when the async clipboard is unavailable", async () => {
+      const course = studyQueueCourse("copy-local", "Sample");
+      listItems.mockResolvedValueOnce([course]);
+      render(<App />);
+      await screen.findByText("Sample guide.");
+      vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: undefined } }));
+      const setData = vi.fn();
+      const savedCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+      const dispatchCopy = () => {
+        const event = new Event("copy", { cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { setData } });
+        return !document.dispatchEvent(event);
+      };
+      Object.defineProperty(document, "execCommand", { configurable: true, value: dispatchCopy });
+      try {
+        fireEvent.click(button("字幕列表"));
+        await screen.findByText("已复制全部字幕和时间戳");
+        expect(dispatchCopy()).toBe(false);
+        expect(setData.mock.calls).toEqual([["text/plain", "[00:00] Sample opening."]]);
+      } finally {
+        if (savedCommand) Object.defineProperty(document, "execCommand", savedCommand);
+        else Reflect.deleteProperty(document, "execCommand");
+      }
+    });
+
+    it("preserves the clipboard for empty content or missing translations and reports write failures", async () => {
+      const course = studyQueueCourse("empty", "Sample");
+      course.study!.high_fidelity_text = "";
+      listItems.mockResolvedValueOnce([course]);
+      render(<App />);
+      await screen.findByText("Sample guide.");
+      fireEvent.click(button("回顾"));
+      fireEvent.click(button("回顾"));
+      expect(screen.getByText("暂无可复制的内容")).toBeTruthy();
+      fireEvent.click(button("字幕列表只看译文"));
+      fireEvent.click(button("字幕列表"));
+      expect(screen.getByText("译文尚未齐全，未复制")).toBeTruthy();
+      expect(writeText).not.toHaveBeenCalled();
+      writeText.mockRejectedValueOnce(new Error("denied"));
+      fireEvent.click(button("字幕列表双语"));
+      fireEvent.click(button("字幕列表"));
+      await screen.findByText("复制失败，请检查浏览器的剪贴板权限");
+    });
   });
 
   it("loads only selected courses and ignores late selections", async () => {
@@ -218,6 +425,20 @@ describe("App language defaults", () => {
     expect(await screen.findByText("部分课程文件无法读取，其他课程仍可使用")).toBeTruthy();
     expect(screen.getByRole("link", { name: "broken.json" }).getAttribute("href")).toBe("/api/library-errors/broken.json");
     expect(screen.getByRole("button", { name: "翻译字幕" })).toBeTruthy();
+  });
+
+  it("prioritizes rate limits over a sign-in hint without displaying extraction logs", async () => {
+    vi.mocked(previewCourse).mockRejectedValueOnce(new Error(
+      "yt-dlp 已使用 --cookies，原始错误：HTTP Error 429: Too Many Requests. Sign in to confirm. private-fixture-only",
+    ));
+    render(<App />);
+    const input = await screen.findByPlaceholderText("粘贴课程或视频 URL");
+    fireEvent.change(input, { target: { value: "https://www.youtube.com/watch?v=TestMedia01" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("429");
+    expect(alert.textContent).toContain("稍后");
+    expect(alert.textContent).not.toMatch(/private-fixture|登录|cookies/i);
   });
 
   it("uses Chinese UI and a language menu by default", async () => {
@@ -272,7 +493,7 @@ describe("App language defaults", () => {
     await waitFor(() => {
       expect(saveCookieText).toHaveBeenCalledWith("Cookie: SID=one");
     });
-    expect(screen.getByDisplayValue("/Users/LQ/cookies/manual.cookies.txt")).toBeTruthy();
+    expect(screen.getByDisplayValue("/Users/example/cookies/manual.cookies.txt")).toBeTruthy();
   });
 
   it("uses a compact default study rail width", async () => {
@@ -303,7 +524,9 @@ describe("App language defaults", () => {
 
     const { container } = render(<App />);
 
-    expect(await screen.findByTitle("YouTube caption lesson")).toBeTruthy();
+    const frame = await screen.findByTitle("YouTube caption lesson");
+    expect(frame.getAttribute("referrerpolicy")).toBe("strict-origin");
+    expect(new URL(frame.getAttribute("src")!).searchParams.get("origin")).toBe(window.location.origin);
     expect(container.querySelector(".caption-overlay")).toBeTruthy();
     expect(container.querySelector(".caption-native-shield")).toBeNull();
   });
@@ -1849,7 +2072,7 @@ describe("App language defaults", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "强制在线播放" }));
 
-    expect(await screen.findByTitle("Bilibili lesson")).toBeTruthy();
+    expect((await screen.findByTitle("Bilibili lesson")).hasAttribute("referrerpolicy")).toBe(false);
   });
 
   it("clears a stale Bilibili player gate while a pasted YouTube URL is loading", async () => {
@@ -2519,7 +2742,10 @@ describe("App language defaults", () => {
 
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "翻译字幕" }));
+    // The toolbar renders before the selected course's transcript arrives.
+    const translate = await screen.findByRole("button", { name: "翻译字幕" }) as HTMLButtonElement;
+    await waitFor(() => expect(translate.disabled).toBe(false));
+    fireEvent.click(translate);
     fireEvent.click(await screen.findByRole("button", { name: "停止翻译字幕" }, { timeout: 4000 }));
 
     await waitFor(() => expect(cancelJob).toHaveBeenCalledWith("translation-job"));

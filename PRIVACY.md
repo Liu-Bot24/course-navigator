@@ -24,6 +24,10 @@ Course Navigator 会在你的电脑上保存：
 
 在启动器选中 NAS 时，电脑会主动连接该 NAS，接收转写任务。NAS 默认把需要识别的音频发给打开网页的电脑。直接访问 NAS 的网页时，其他已连接的空闲电脑也可接收音频。临时音频随任务结束清理，识别模型留在电脑上，字幕存回 NAS。只在信任的电脑上连接。选择「ASR 接口」会改用你指定的服务。
 
+通过启动器为 NAS 获取视频时，选择「本机浏览器」会由这台电脑访问网站，再把获取的字幕或媒体发给 NAS。浏览器的 Cookie 留在电脑上。使用 YouTube 文字稿时，桌面端通过系统辅助功能读取所选浏览器中与当前视频匹配的文字稿，无需浏览器扩展。
+
+批准 Agent 配对后，助手可以查看当前课程库的目录，并在处理任务时读取所需的字幕、课程信息和学习材料。助手使用的模型服务可能收到这些内容，具体取决于助手的配置。请只批准可信的助手。可在「连接 Agent」中撤销授权。
+
 Android TV 直接读取 SMB，保存的连接信息由 Android 密钥库保护。播放位置和显示偏好留在电视本机。选择「忘记此连接」可移除保存的连接。播放在线课程时，电视会访问视频所在的网站。
 
 只有在你启用对应功能时，Course Navigator 才会把数据发送到外部服务：
@@ -58,6 +62,10 @@ You control these files on your own machine. Do not share directories that conta
 When you enable sync, your NAS receives the selected course material, source URLs, video files or paths relative to the share. Decisions stay on each computer. Model settings and browser login files are excluded. Deleting a local course does not delete NAS copies or historical revisions. Restrict access to the share.
 
 With the NAS source selected, the server writes courses, uploads and cached videos directly to the NAS. The service stores access credentials, certificates, model settings and explicitly imported cookies in a private volume. The launcher saves the service address, access key and public CA certificate in a per-user configuration file. It uses a loopback port while connecting the browser to the NAS. Use a trusted computer. Removing a course from the NAS index preserves revisions and original videos.
+
+When you select the local browser for NAS media retrieval in the launcher, the computer accesses the website and sends the resulting subtitles or media to the NAS. Browser cookies stay on the computer. For a YouTube transcript, the desktop app uses system accessibility features to read the matching transcript in the selected browser. It requires no browser extension.
+
+An approved agent can list the selected library and read the subtitles, course information and study material needed for a task. Its model provider may receive this content depending on the agent’s configuration. Approve only agents you trust. You can revoke access in the launcher’s agent panel.
 
 Android TV reads SMB directly. Android Keystore protects saved connection details. Playback positions and display preferences stay on the TV. Use the forget option to remove a saved connection. Online playback contacts the video host.
 

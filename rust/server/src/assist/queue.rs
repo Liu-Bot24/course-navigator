@@ -268,7 +268,7 @@ impl Queue {
         }
     }
 }
-fn validate(lines: Value) -> Result<Value> {
+pub(crate) fn validate(lines: Value) -> Result<Value> {
     let invalid = || bad("收到的转写字幕或时间戳无效，原字幕已保留。");
     let rows = lines.as_array().ok_or_else(invalid)?;
     if rows.is_empty() || rows.len() > 100_000 {

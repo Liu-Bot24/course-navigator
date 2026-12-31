@@ -76,9 +76,24 @@ abstract class Board extends View {
         TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG|Paint.SUBPIXEL_TEXT_FLAG);
         p.setTextSize(size);p.setColor(color);p.setTypeface(bold?BOLD:NORMAL);
         l=StaticLayout.Builder.obtain(s,0,s.length(),p,width).setIncludePad(false)
-            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE).setLineSpacing(3,1)
+            .setBreakStrategy(bold?Layout.BREAK_STRATEGY_BALANCED:Layout.BREAK_STRATEGY_SIMPLE).setLineSpacing(3,1)
             .setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END).build();
         layouts.put(key,l);return l;
+    }
+    /** Wrap a compact label before reducing its size. Full titles remain available in Details. */
+    void wrap(String value,int x,int y,int width,int height,int size,int min,int color,boolean bold){
+        if(value==null||value.isEmpty())return;
+        StaticLayout lines=null;
+        for(int n=size;n>=min;n--){
+            lines=layout(value,width,n,color,Integer.MAX_VALUE,bold);
+            if(lines.getHeight()<=height)break;
+        }
+        if(lines.getHeight()>height){
+            int count=1;
+            while(count<lines.getLineCount()&&lines.getLineBottom(count)<=height)count++;
+            lines=layout(value,width,min,color,count,bold);
+        }
+        draw(lines,x,y+Math.max(0,(height-lines.getHeight())/2));
     }
     void draw(StaticLayout layout,float x,float y){
         g.save();g.translate(x,y);layout.draw(g);g.restore();

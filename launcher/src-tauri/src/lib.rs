@@ -1,3 +1,4 @@
+pub mod agent;
 mod asr_cache;
 mod center_sync;
 mod config;
@@ -336,6 +337,16 @@ async fn open_web_page(app: tauri::AppHandle) -> Result<(), String> {
 
 pub fn run() {
     runtime::prepare_environment();
+    let mut context = tauri::generate_context!();
+    let resume_nas = std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--resume-nas")
+        && source::is_nas();
+    if resume_nas {
+        for window in &mut context.config_mut().app.windows {
+            window.create = false;
+        }
+    }
     let app = tauri::Builder::default()
         // Must be the first plugin. Reopening a window must not create
         // another service owner, even when the tray is all that remains.
@@ -345,8 +356,10 @@ pub fn run() {
         }))
         .manage(runtime::ServiceState::new())
         .manage(source::Active::default())
-        .setup(|app| {
-            source::restore(app.handle().clone());
+        .manage(agent::Hub::default())
+        .setup(move |app| {
+            source::restore(app.handle().clone(), resume_nas);
+            agent::restore(app.handle().clone());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(ActivationPolicy::Regular);
             runtime::launcher_log(&format!(
@@ -438,6 +451,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent::agent_panel,
+            agent::agent_invite,
+            agent::agent_decide,
+            agent::agent_revoke,
             source::get_source,
             source::save_source,
             source::connect_nas,
@@ -461,7 +478,7 @@ pub fn run() {
             show_main_panel,
             open_web_page
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build Course Navigator");
 
     app.run(|app, event| match event {

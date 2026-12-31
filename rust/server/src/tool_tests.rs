@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
-fn build(root: &Path) -> PathBuf {
+pub(crate) fn build(root: &Path) -> PathBuf {
     let p = root.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(std::process::Command::new("rustc")
         .args(["--edition", "2021", "tests/support/tool.rs", "-o"])
@@ -83,7 +83,7 @@ async fn standalone_commands_and_retries() {
     let path = build(root);
     let ctx = Run {
         environment: Default::default(),
-        pin: Some(Pin::fixture(path)),
+        pin: Some(crate::ytdlp::Extractor::Local(Pin::fixture(path))),
         data: root.into(),
         token: CancellationToken::new(),
         job: None,
@@ -92,6 +92,25 @@ async fn standalone_commands_and_retries() {
     // Explicit synthetic profiles avoid any lookup of a host browser.
     let request =
         |s: &str| json!({"mode":"browser","browser":"firefox:fixture","url":s,"language":"auto"});
+    let limit = ctx.metadata(&request("limited-empty")).await.unwrap_err();
+    assert!(limit.1.as_str().unwrap().contains("429"));
+    assert_eq!(
+        ctx.metadata_for(&request("limited-empty"), true)
+            .await
+            .unwrap()
+            .0["title"],
+        "Fixture"
+    );
+    assert!(ctx.metadata(&request("limited-with-track")).await.is_ok());
+    for (kind, expected) in [("chat-only-limit", "429"), ("chat-only-login", "登录验证")] {
+        let req = request(kind);
+        assert_eq!(
+            ctx.metadata_for(&req, true).await.unwrap().0["title"],
+            "Fixture"
+        );
+        let error = ctx.metadata(&req).await.unwrap_err();
+        assert!(error.1.as_str().unwrap().contains(expected), "{error:?}");
+    }
     let m = ctx.metadata(&request("lock")).await.unwrap();
     assert_eq!(m["title"], "Fixture");
     assert!(ctx
@@ -111,7 +130,7 @@ async fn standalone_commands_and_retries() {
     let dir = root.join("subs");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("stale.vtt"), "stale").unwrap();
-    let (lines, lang) = ctx.subtitles(&request("ok"), &m, &dir).await.unwrap();
+    let (lines, lang) = ctx.subtitles(&request("ok"), &m, &dir, None).await.unwrap();
     assert!(!dir.join("stale.vtt").exists());
     assert_eq!(lang, "ja");
     assert_eq!(lines[0]["text"], "字幕");

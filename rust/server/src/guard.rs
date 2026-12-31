@@ -31,6 +31,15 @@ impl Guard {
                 .to_lowercase(),
         }
     }
+    #[cfg(any(desktop_panel, all(feature = "picker", test)))]
+    pub(crate) fn local_ui(&self, h: &HeaderMap) -> bool {
+        let origin = header(h, "origin");
+        matches!(self.bind.as_str(), "127.0.0.1" | "::1" | "localhost")
+            && self.origins.iter().any(|o| o == origin)
+            && origin == format!("http://{}", header(h, "host"))
+            && matches!(header(h, "sec-fetch-site"), "" | "same-origin")
+            && header(h, "content-type").split(';').next() == Some("application/json")
+    }
     fn reject(&self, h: &HeaderMap, method: &str) -> Option<&'static str> {
         let raw = header(h, "host").trim().to_lowercase();
         let host = if let Some(s) = raw.strip_prefix('[') {
@@ -72,6 +81,32 @@ impl Guard {
         } else {
             Some("Request origin is not allowed.")
         }
+    }
+}
+
+#[cfg(all(test, feature = "picker"))]
+#[test]
+fn panel_requires_local_same_origin_json() {
+    let guard = Guard::new("127.0.0.1", 3000);
+    let mut h = HeaderMap::new();
+    h.insert("host", HeaderValue::from_static("127.0.0.1:3000"));
+    h.insert("origin", HeaderValue::from_static("http://127.0.0.1:3000"));
+    h.insert(
+        "content-type",
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    assert!(guard.local_ui(&h));
+    assert!(!Guard::new("0.0.0.0", 3000).local_ui(&h));
+    for (name, value) in [
+        ("host", "localhost:3000"),
+        ("origin", "http://127.0.0.1:4000"),
+        ("origin", ""),
+        ("sec-fetch-site", "cross-site"),
+        ("content-type", "text/plain"),
+    ] {
+        let mut other = h.clone();
+        other.insert(name, HeaderValue::from_static(value));
+        assert!(!guard.local_ui(&other));
     }
 }
 pub async fn guard(State(g): State<Guard>, req: Request, next: Next) -> Response {

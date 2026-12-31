@@ -65,6 +65,39 @@ fn stable(m: &V) -> bool {
             "" | "generic" | "unknown"
         )
 }
+pub(crate) fn youtube_id(url: &reqwest::Url) -> Option<String> {
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let path: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    let id = match url.host_str()? {
+        "youtu.be" if path.len() == 1 => path[0].to_owned(),
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => {
+            match path.as_slice() {
+                ["watch"] => {
+                    let mut ids = url.query_pairs().filter(|(key, _)| key == "v");
+                    let id = ids.next()?.1.into_owned();
+                    if ids.next().is_some() {
+                        return None;
+                    }
+                    id
+                }
+                ["shorts" | "embed" | "live", v] => v.to_string(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    (id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then_some(id)
+}
 pub fn file_id(url: &str) -> Option<String> {
     let raw = url
         .strip_prefix("local-video://")

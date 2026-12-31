@@ -8,6 +8,40 @@ afterEach(() => {
   vi.resetModules();
 });
 
+it("uses the browser that opened the launcher and distinguishes Safari from Chromium", async () => {
+  const { launcherBrowser } = await import("./NasMedia");
+  expect(launcherBrowser("Windows Chrome/123 Safari/537 Edg/123")).toBe("edge");
+  expect(launcherBrowser("Macintosh Firefox/123")).toBe("firefox");
+  expect(launcherBrowser("Macintosh Chrome/123 Safari/537")).toBe("chrome");
+  expect(launcherBrowser("Macintosh Version/19 Safari/607")).toBe("safari");
+});
+
+it("marks only the chosen browser media requests for the launcher, never manual cookies or unrelated URLs", async () => {
+  document.documentElement.dataset.library = "nas";
+  const api = await import("./api");
+  const f = vi.fn().mockResolvedValue({ok:true,json:async()=>({})});
+  vi.stubGlobal("fetch", f);
+  const input={url:"https://youtu.be/a1234567890",mode:"browser" as const,browser:"edge",cookies_path:"unused"};
+  await api.previewCourse(input);
+  await api.startExtractJob(input);
+  await api.extractCourse(input);
+  await api.startDownloadJob("abc", {...input,url:"https://www.bilibili.com/video/BV1234567890?p=2"});
+  await api.downloadVideo("abc",input);
+  for (const [,init] of f.mock.calls) {
+    expect(init.headers["x-cn-local-media"]).toBe("1");
+    expect(JSON.parse(init.body)).toEqual(expect.objectContaining({mode:"browser",browser:"edge"}));
+    expect(init.body).not.toContain("unused");
+  }
+  f.mockClear();
+  for (const url of ["local-video://lesson", "https://youtube.com.example/watch?v=a1234567890", "https://example.com/watch"]) {
+    await api.startExtractJob({...input,url});
+  }
+  await api.startExtractJob({...input,mode:"normal"});
+  await api.startExtractJob({...input,mode:"cookies"});
+  expect(f.mock.calls.map(([,init])=>JSON.parse(init.body).mode)).toEqual(["normal","normal","normal","normal","cookies"]);
+  for (const [,init] of f.mock.calls) expect(init.headers["x-cn-local-media"]).toBeUndefined();
+});
+
 it("keeps a NAS revision when summarizing an item and invalidates stale details", () => {
   const lesson: CourseItem = {
     id: "demo", title: "Example", source_url: "local-video://demo",

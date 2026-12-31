@@ -359,11 +359,21 @@ pub fn bounded_env(environment: &Environment, name: &str, default: usize, max: u
 #[derive(Clone)]
 pub struct Provider {
     pub profile: V,
+    agent: Option<Arc<agent::Exchange>>,
     tasks: V,
     token: CancellationToken,
     environment: Environment,
 }
 impl Provider {
+    pub(super) fn agent(agent: Arc<agent::Exchange>, token: CancellationToken) -> Self {
+        Self {
+            agent: Some(agent),
+            profile: json!({"context_window": 32768}),
+            tasks: V::Null,
+            token,
+            environment: Environment::default(),
+        }
+    }
     pub fn find(
         model: &V,
         id: &str,
@@ -378,6 +388,7 @@ impl Provider {
         })?;
         Some(Self {
             profile: p.clone(),
+            agent: None,
             tasks: model["task_parameters"].clone(),
             token: token.clone(),
             environment: environment.clone(),
@@ -385,6 +396,15 @@ impl Provider {
     }
     pub fn window(&self) -> usize {
         self.profile["context_window"].as_u64().unwrap_or_default() as usize
+    }
+    /// Multiple steps can share the same API settings. Keep their structured
+    /// response contracts distinct without inspecting translated prompt text.
+    pub(super) fn stage(&self, profile: &'static str, agent: &'static str) -> &'static str {
+        if self.agent.is_some() {
+            agent
+        } else {
+            profile
+        }
     }
     pub(super) fn output_limit(&self, task: &str, default: usize) -> u64 {
         let cap = self.profile["max_tokens"].as_u64().unwrap_or(u64::MAX);
@@ -478,6 +498,11 @@ impl Provider {
         max: usize,
         timeout: u64,
     ) -> Result<V> {
+        if let Some(agent) = &self.agent {
+            // The harness supplies a typed result. Never consult an HTTP profile,
+            // including for translation retries and language repairs.
+            return agent.ask(&self.token, task, system, user, max).await;
+        }
         let text = self
             .text(self.body(&system, &user, task, temp, max), timeout, task)
             .await?;
@@ -677,6 +702,7 @@ mod tests {
     #[test]
     fn parameters_and_retry() {
         let p = Provider {
+            agent: None,
             environment: Environment::default(),
             profile: json!({"max_tokens":1200}),
             tasks: json!({"guide":{"temperature":0.0,"max_tokens":2000}}),
@@ -697,6 +723,7 @@ mod tests {
         let token = CancellationToken::new();
         token.cancel();
         let p = Provider {
+            agent: None,
             environment: Environment::default(),
             profile: V::Null,
             tasks: V::Null,

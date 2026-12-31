@@ -61,8 +61,29 @@ final class Courses {
         return values;
     }
 
-    static final String[] TABS={"字幕","时间轴","大纲","导览","笔记"};
+    static final int CAPTIONS=0, TIMELINE=1, OUTLINE=2, GUIDE=3, DETAIL=4, RECAP=5;
+    static final String[] TABS={"字幕","时间轴","大纲","导览","解读","回顾"};
     static final String[] MODES={"双语","原文","译文","关闭"};
+    /** The transcript and on-video captions are different reading surfaces. */
+    enum TranscriptMode {
+        BOTH("双语"), ORIGINAL("原文"), TRANSLATED("译文");
+        final String label;
+        TranscriptMode(String label){this.label=label;}
+        static TranscriptMode load(int saved,boolean bilingual){
+            if(!bilingual)return ORIGINAL;
+            return saved==1?ORIGINAL:saved==2?TRANSLATED:BOTH;
+        }
+        TranscriptMode next(){
+            return this==BOTH?ORIGINAL:this==ORIGINAL?TRANSLATED:BOTH;
+        }
+        String first(Line line){
+            return this==TRANSLATED||line.title.isEmpty()?fallback(line.body,line.title):line.title;
+        }
+        String second(Line line){
+            return this==BOTH&&!line.title.isEmpty()&&!line.title.equals(line.body)?line.body:"";
+        }
+        boolean missing(Line line){return this==TRANSLATED&&line.body.isEmpty();}
+    }
     static final class Line {
         final long start,end;
         final String title,body;
@@ -100,46 +121,81 @@ final class Courses {
                 pages.get(0).add(new Line(start,Math.max(start+200,end),s(v,"text"),translated,0));
             }
             bilingual=pairs;
+            pages.get(CAPTIONS).sort(Comparator.comparingLong(l->l.start));
             if(study!=null){
-                nodes(study.optJSONArray("time_map"),1,0);
-                nodes(study.optJSONArray("outline"),2,0);
-                add(3,"一句话概览",s(study,"one_line"));
-                add(3,"课程背景",s(study,"context_summary"));
+                nodes(study.optJSONArray("time_map"),TIMELINE,0,-1);
+                pages.get(TIMELINE).sort(Comparator.comparingLong(l->l.start));
+                nodes(study.optJSONArray("outline"),OUTLINE,0,-1);
+                guide("一句话概览",s(study,"one_line"));
+                guide("课程背景",s(study,"context_summary"));
                 String[] keys={"prerequisites","beginner_focus","experienced_guidance","thought_prompts","review_suggestions"};
-                String[] labels={"前置知识","入门重点","进阶建议","思考问题","复习建议"};
-                for(int i=0;i<keys.length;i++)for(String v:names(study,keys[i]))add(3,labels[i],v);
-                add(4,"详细笔记",s(study,"detailed_notes"));
-                add(4,"精读原文",s(study,"high_fidelity_text"));
+                String[] labels={"前置知识","初学建议","进阶建议","思考问题","复习建议"};
+                for(int i=0;i<keys.length;i++){
+                    List<String> entries=names(study,keys[i]);
+                    entries.removeIf(t->t.trim().isEmpty());
+                    if(!entries.isEmpty())guide(labels[i],entries.size()==1?entries.get(0):"• "+String.join("\n• ",entries));
+                }
+                pages.set(DETAIL,StudyText.sections(s(study,"detailed_notes"),pages.get(TIMELINE)));
+                pages.set(RECAP,StudyText.sections(s(study,"high_fidelity_text"),pages.get(TIMELINE)));
             }
-            for(int i=0;i<3;i++)pages.get(i).sort(Comparator.comparingLong(l->l.start));
         }
-        void nodes(JSONArray a,int page,int level){
+        private void nodes(JSONArray a,int page,int level,long parentStart){
             if(a==null||level>16)return;
             for(int i=0;i<a.length();i++){
                 JSONObject n=a.optJSONObject(i);
                 if(n==null)continue;
-                pages.get(page).add(new Line(ms(n,"start"),ms(n,"end"),s(n,"title"),s(n,"summary"),level));
-                nodes(n.optJSONArray("children"),page,level+1);
+                long start=n.optDouble("start",-1)>=0?ms(n,"start"):parentStart;
+                pages.get(page).add(new Line(start,ms(n,"end"),s(n,"title"),s(n,"summary"),level));
+                nodes(n.optJSONArray("children"),page,level+1,start);
             }
         }
-        void add(int page,String title,String content){
-            String next=title;
-            for(String p:content.split("\\r?\\n")){
-                String t=p.trim().replace("**","").replace("\u0060","");
-                if(t.isEmpty())continue;
-                if(t.startsWith("#")){next=t.replaceFirst("^#+\\s*","");continue;}
-                pages.get(page).add(new Line(-1,-1,next,t.replaceFirst("^[-*] ","•  "),0));next="";
+        private void guide(String title,String content){
+            if(!content.isEmpty())pages.get(GUIDE).add(new Line(-1,-1,title,content,0));
+        }
+        boolean timed(int tab){
+            List<Line> lines=pages.get(tab);
+            if(tab==OUTLINE){
+                for(Line line:lines)if(line.start>=0)return true;
+                return false;
             }
+            return !lines.isEmpty()&&lines.get(lines.size()-1).start>=0;
+        }
+        int initialTab(int preferred){
+            if(preferred>=0&&preferred<TABS.length&&!pages.get(preferred).isEmpty())return preferred;
+            for(int tab:new int[]{RECAP,DETAIL,TIMELINE,OUTLINE,CAPTIONS})if(timed(tab))return tab;
+            for(int i=0;i<TABS.length;i++)if(!pages.get(i).isEmpty())return i;
+            return CAPTIONS;
         }
         int at(int page,long ms){
             List<Line> lines=pages.get(page);
-            if(page>=3||lines.isEmpty())return -1;
+            if(page==OUTLINE){
+                // Keep display order, including untimed children. A shared start belongs to the parent.
+                int best=-1;
+                for(int i=0;i<lines.size();i++){
+                    Line l=lines.get(i);
+                    if(l.start>=0&&l.start<=ms&&(best<0||l.start>lines.get(best).start))best=i;
+                }
+                return best;
+            }
             int from=0,to=lines.size();
             while(from<to){
                 int mid=(from+to)>>>1;
                 if(lines.get(mid).start<=ms)from=mid+1;else to=mid;
             }
-            return from-1;
+            return from>0&&lines.get(from-1).start>=0?from-1:-1;
+        }
+        long sectionEnd(int tab,int index,long duration){
+            List<Line> lines=pages.get(tab);
+            Line line=lines.get(index);
+            long end=line.end>line.start?line.end:duration;
+            for(int i=index+1;i<lines.size();i++){
+                long next=lines.get(i).start;
+                if(next>line.start){
+                    if(end<=line.start||next<end)end=next;
+                    break;
+                }
+            }
+            return duration>0?Math.min(duration,end):end;
         }
         String subtitle(int mode,long ms){
             int index=at(0,ms);

@@ -184,6 +184,35 @@ async fn sign_in(access: Access, req: Request) -> Response {
         .insert("set-cookie", HeaderValue::from_str(&cookie).unwrap());
     resp
 }
+/// Reserved transport for the launcher. Browser sessions cannot call model
+/// tools or invent per-agent grants, even through the desktop web proxy.
+pub(crate) async fn agent(
+    State(server): State<Service>,
+    headers: HeaderMap,
+    Json(body): Json<V>,
+) -> Response {
+    if headers.contains_key("origin")
+        || header(&headers, "x-cn-agent") != "1"
+        || !header(&headers, "authorization")
+            .strip_prefix("Bearer ")
+            .is_some_and(|s| server.access.as_ref().is_some_and(|a| a.matches(s)))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match server
+        .agent_tool(
+            string(&body["owner"]),
+            body["allow_replace"] == true,
+            string(&body["name"]),
+            body["args"].clone(),
+        )
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => failure(e),
+    }
+}
+
 pub(crate) async fn authorize(State(access): State<Access>, req: Request, next: Next) -> Response {
     let h = req.headers();
     let endpoint = &access.endpoint;
@@ -297,6 +326,31 @@ mod tests {
             200
         );
         let auth = |method, path: &str| call(method, path).bearer_auth(&secret);
+        let endpoint = "/api/nas/agent";
+        let request = json!({"owner": navigator_core::id(),"name":"course_list","args":{}});
+        for forbidden in [
+            call(Method::POST, endpoint)
+                .header("cookie", cookie.split(';').next().unwrap())
+                .header("x-cn-agent", "1"),
+            auth(Method::POST, endpoint),
+            auth(Method::POST, endpoint)
+                .header("x-cn-agent", "1")
+                .header("origin", "https://nas.test:15173"),
+        ] {
+            assert_eq!(forbidden.json(&request).send().await.unwrap().status(), 403);
+        }
+        let listing = auth(Method::POST, endpoint)
+            .header("x-cn-agent", "1")
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<V>()
+            .await
+            .unwrap();
+        assert_eq!(listing["total"], 0);
         use crate::assist::{CLAIM, DESKTOP, VERSION};
         assert_eq!(
             call(Method::POST, CLAIM).send().await.unwrap().status(),

@@ -1,7 +1,7 @@
 name: course-navigator
 services:
   app:
-    image: course-navigator:0.2.5
+    image: course-navigator:0.2.6
     restart: unless-stopped
     stop_grace_period: 30s
     read_only: true
@@ -9,7 +9,7 @@ services:
     security_opt: [no-new-privileges:true]
     pids_limit: 192
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+      - /tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777
     ports:
       - "${NAS_ADDRESS:?LAN IPv4 address}:15173:15173"
     volumes:

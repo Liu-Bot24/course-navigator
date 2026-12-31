@@ -7,6 +7,7 @@
 !rust/core/src/**
 !rust/core/opencc/**
 !rust/server/Cargo.toml
+!rust/server/build.rs
 !rust/server/src/**
 !rust/shared/Cargo.toml
 !rust/shared/src/**

@@ -25,8 +25,10 @@
 ### 视频和转写
 
 - 点「导入视频 → 从电脑上传」可以选择多个视频。上传期间保持网页打开。选择「选择 NAS 视频」会直接引用媒体目录里的文件，原文件应保留在原位。
-- 在线课程的下载和缓存由 NAS 完成。需要登录时可主动导入 Cookie。NAS 无法使用电脑上的浏览器会话。
-- 「字幕来源」默认选「原字幕优先」。找不到原字幕时，NAS 提取音频，交给电脑上的 Whisper 转写。选「电脑转写」可以跳过原字幕，直接识别语音。首次使用会按需下载约 148 MB 的模型，已有模型会直接复用。
+- 从新版启动器打开 NAS 课程库后，「提取登录」默认选「本机浏览器」。打开 YouTube 或哔哩哔哩的视频链接，确认旁边选中了已登录的浏览器，点「获取字幕」或缓存视频。电脑负责获取内容，NAS 保存结果。浏览器 Cookie 留在电脑上。其他网站使用公开访问。
+- 如果浏览器禁止读取登录状态，可以改选另一款已登录的浏览器。网站允许公开访问时，电脑也会尝试匿名获取。直接在浏览器中打开 NAS 地址时，仅支持由 NAS 公开访问或使用「已导入的 Cookie」。手动导入的 Cookie 会保存在 NAS 上。
+- YouTube 在线播放使用网页里的嵌入播放器。网页只向播放器发送站点来源，页面路径和查询参数不会随来源发送。若播放器要求验证登录，请在当前浏览器中登录 YouTube，或在缓存完成后播放 NAS 视频。
+- 「字幕来源」默认选「原字幕优先」。找不到原字幕时，按所选访问方式获取音频，交给电脑上的 Whisper 转写。选「电脑转写」可以跳过原字幕，直接识别语音。首次使用会按需下载约 148 MB 的模型，已有模型会直接复用。
 - 电脑启动器选中「NAS」后会自动连接。通过启动器打开网页时，由打开网页的电脑转写。直接用浏览器访问 NAS 时，由一台在线、已连接的空闲电脑接手。电脑只接收压缩音频和语言信息，回传带时间戳的字幕，无需挂载共享或同步课程库。关掉启动器窗口后，托盘或菜单栏仍可保持连接。退出程序或切回本机就会停止。
 - 电脑未连接或中途退出时，请启动客户端并选择「NAS」，重新打开课程库，点击「获取字幕」。也可以在 NAS 网页里把「字幕来源」改成「ASR 接口」，再点「获取字幕」。已有字幕仍需确认才会替换。
 - 选「ASR 接口」时，NAS 直接把音频发送给选定的转写服务，不要求启动桌面端。可以使用预设服务，也可在模型设置中填写兼容 OpenAI 的局域网或在线服务。地址可为 /v1 或完整的 /audio/transcriptions 路径。无认证的自定义服务可以留空密钥。
@@ -43,15 +45,30 @@
 
 以下示例适用于有 Docker Compose 的 x86-64 Linux NAS。使用已有的 v1 中心库。首次建立中心库时先从桌面端按需同步一门课。服务在找不到有效目录或索引时会拒绝启动。保持中心库目录和外链视频目录彼此独立，二者都应在同一个共享根目录下。
 
-1. 在项目根目录构建网页和镜像。可以在另一台 x86-64 电脑上构建，再用 Docker 的 save 和 load 将镜像送至 NAS。
+1. 在 NAS 上导入或自行构建镜像。两种方式任选其一。
+
+**导入发布镜像**。下载 [0.2.6 Linux x86-64 镜像](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-nas-linux-amd64.tar.gz) 和[对应校验文件](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-nas-linux-amd64.tar.gz.sha256)，放在同一目录后执行以下命令。核对成功后再导入。
+
+```sh
+sha256sum -c Course.Navigator-0.2.6-nas-linux-amd64.tar.gz.sha256 && docker load -i Course.Navigator-0.2.6-nas-linux-amd64.tar.gz
+```
+
+首次部署时下载同版的 [compose.yaml](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/compose.yaml)，从第 2 步开始配置。已有服务请保留原有的 `.env`、目录挂载和私有卷，仅将原配置的 `services.app.image` 更新为 `course-navigator:0.2.6`。确认任务已结束，再运行 `docker compose config` 检查配置，用 `docker compose up -d --no-build` 更新服务。升级无需再次初始化私有卷。
+
+**从源码构建**。在 0.2.6 源码根目录执行以下命令。也可以在另一台 x86-64 电脑上构建，再用 Docker 的 save 和 load 将镜像送至 NAS。
 
 ```sh
 npm ci
 npm run build
-docker build -f deploy/nas/Dockerfile -t course-navigator:0.2.5 .
+docker build -f deploy/nas/Dockerfile -t course-navigator:0.2.6 .
+node scripts/test-nas-media.mjs course-navigator:0.2.6
 ```
 
-2. 在 NAS 的专用目录放置 [compose.yaml](../deploy/nas/compose.yaml) 与 .env。下面各项都要替换成实际值。地址使用固定局域网 IPv4。共享根应是 Docker 实际可见的绝对路径，另外两项与中心库记录中的相对路径一致。
+最后一条命令用临时容器离线检查在线提取器、QuickJS 和 FFmpeg。它保留只读文件系统和临时目录的 `noexec` 限制，不挂载课程库。如果旧镜像提示 `libz.so.1: failed to map segment`，请用新版 Dockerfile 重建镜像，测试通过后再更新容器。
+
+如果 Docker 下载提取器超时，可将 [同版本的 yt-dlp_linux.zip](https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux.zip) 单独放在一个目录中，给上面的 `docker build` 增加 `--build-context yt-dlp-archive=/path/to/directory`。两种方式都会在解压前校验 SHA-256。
+
+2. 首次部署时，在 NAS 的专用目录放置 [compose.yaml](../deploy/nas/compose.yaml) 与 `.env`。下面各项都要替换成实际值。地址使用固定局域网 IPv4。共享根应是 Docker 实际可见的绝对路径，另外两项与中心库记录中的相对路径一致。
 
 ```dotenv
 NAS_ADDRESS=192.0.2.10
@@ -60,12 +77,14 @@ CENTER_REL=Study/Course Navigator
 MEDIA_REL=Study/Lessons
 ```
 
+如果同一条链接在电脑上能打开，在 NAS 容器里却连接超时，请先比较两边的域名解析结果。确认是 DNS 差异后，可以只在 `services.app.dns` 中填写该网络可用的 DNS 服务器地址，再重新创建这个容器。
+
 3. 在 NAS 该目录校验挂载。仅在全新部署时创建私有卷并初始化，最后一个参数换成上一步的地址。
 
 ```sh
 docker compose config
 docker volume create course-navigator-private
-docker run --rm --network none -v course-navigator-private:/private --entrypoint sh course-navigator:0.2.5 /app/init.sh 192.0.2.10
+docker run --rm --network none -v course-navigator-private:/private --entrypoint sh course-navigator:0.2.6 /app/init.sh 192.0.2.10
 docker compose up -d --no-build
 docker compose ps
 ```

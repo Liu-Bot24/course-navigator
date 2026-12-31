@@ -1,5 +1,33 @@
 import type { TranscriptSegment } from "./types";
 
+export type TextDisplayMode = "source" | "target" | "bilingual";
+export type CaptionDisplayMode = TextDisplayMode | "hidden";
+
+export function composeSegmentLines(
+  source: TranscriptSegment | undefined,
+  target: TranscriptSegment | undefined,
+  mode: CaptionDisplayMode,
+): Array<{ kind: "source" | "target"; key: string; text: string }> {
+  if (mode === "hidden") {
+    return [];
+  }
+  if (mode === "source") {
+    return source ? [{ kind: "source", key: "source", text: source.text }] : [];
+  }
+  if (mode === "target") {
+    const segment = target ?? source;
+    return segment ? [{ kind: target ? "target" : "source", key: "target", text: segment.text }] : [];
+  }
+  const lines: Array<{ kind: "source" | "target"; key: string; text: string }> = [];
+  if (target?.text && target.text !== source?.text) {
+    lines.push({ kind: "target", key: "target", text: target.text });
+  }
+  if (source?.text) {
+    lines.push({ kind: "source", key: "source", text: source.text });
+  }
+  return lines;
+}
+
 /** Prefer the translation at the same index. Older partial tracks can also match by start time. */
 export function alignTranscriptTranslations(
   source: TranscriptSegment[],

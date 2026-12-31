@@ -239,6 +239,63 @@ fn defaults(row: &mut V, item: &V) {
         }
     }
 }
+pub const GUIDE: [&str; 5] = [
+    "prerequisites",
+    "thought_prompts",
+    "review_suggestions",
+    "beginner_focus",
+    "experienced_guidance",
+];
+
+// An old introduction can be worth preserving even when it is no longer
+// eligible for reuse in the requested language.
+pub fn has_introduction(s: &V) -> bool {
+    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?s)^(?:.+ (?:已更新标题译文。|正在翻译字幕\.\.\.|已生成字幕译文。|暂时没有可用字幕。)|No transcript is available for .+ yet\.)$").unwrap()
+    });
+    let line = string(&s["one_line"]).trim();
+    !line.is_empty() && !PLACEHOLDER.is_match(line)
+}
+fn populated(value: &V) -> bool {
+    value.as_array().is_some_and(|items| !items.is_empty())
+}
+fn has_guide(s: &V) -> bool {
+    has_introduction(s) || GUIDE.iter().any(|k| populated(&s[*k]))
+}
+pub fn has_learning_content(s: &V) -> bool {
+    has_guide(s)
+        || populated(&s["time_map"])
+        || populated(&s["outline"])
+        || ["detailed_notes", "high_fidelity_text"]
+            .iter()
+            .any(|k| !string(&s[*k]).trim().is_empty())
+}
+
+// A translation by itself is not a completed study map. In particular, the
+// fallback outline displayed during a partial generation still needs a retry.
+pub fn missing_sections(s: &V) -> Vec<&'static str> {
+    let advised = ["beginner_focus", "experienced_guidance"]
+        .iter()
+        .all(|key| {
+            s[*key]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| !string(v).trim().is_empty()))
+        });
+    [
+        ("guide", has_introduction(s) && advised),
+        ("detailed", !string(&s["detailed_notes"]).trim().is_empty()),
+        ("high", !string(&s["high_fidelity_text"]).trim().is_empty()),
+        // Repair prose before outline when a legacy introduction has no time map.
+        (
+            "outline",
+            populated(&s["outline"]) && s["outline_pending"] != true,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, present)| (!present).then_some(name))
+    .collect()
+}
+
 pub(crate) fn summary(v: &V) -> V {
     let mut row = json!({});
     for k in [

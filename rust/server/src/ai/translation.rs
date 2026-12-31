@@ -226,7 +226,7 @@ impl Run<'_> {
         family(string(&self.item["transcript_language"])) == family(self.output())
     }
     pub(super) async fn context(&self, p: &Provider) -> Result<String> {
-        let m = metadata(&self.item["metadata"]);
+        let m = metadata(&self.study_metadata());
         let excerpt = whole(self.lines(), p.window(), &format!("{}\n{m}", self.title()));
         let v = p
             .chat(
@@ -323,7 +323,7 @@ impl Run<'_> {
                 .chat(
                     prompt!("confirm_system", self.target()),
                     dumps(&texts, false),
-                    "subtitle_translation",
+                    p.stage("subtitle_translation", "verify_language"),
                     json!(0),
                     128 + group.len() * 8,
                     60,

@@ -55,8 +55,54 @@ pub fn args(req: &V) -> Result<Vec<String>> {
     }
     Ok(args)
 }
+pub const LIMITED: &str = "视频网站限制了请求频率（HTTP 429），请稍后重试。";
+
+pub fn rate_limited(message: &str) -> bool {
+    static LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:(?:http(?: error)?|status(?: code)?)[: =]+429\b|too many requests\b)",
+        )
+        .unwrap()
+    });
+    LIMIT.is_match(message)
+}
 pub fn login(s: &str) -> bool {
     s.to_ascii_lowercase().contains("sign in to confirm")
+}
+
+/// yt-dlp opens --cookies for both reading and writing. Keep its changes for
+/// this job's caption request, never in the user's imported file.
+pub fn youtube_cookie_input(req: &V) -> Result<Option<(tempfile::TempPath, V)>> {
+    if req["mode"] != "cookies"
+        || req["subtitle_source"] != "subtitles"
+        || reqwest::Url::parse(string(&req["url"]))
+            .ok()
+            .and_then(|u| crate::sources::youtube_id(&u))
+            .is_none()
+    {
+        return Ok(None);
+    }
+    let path = expand(string(&req["cookies_path"]));
+    let prepare = || -> std::io::Result<tempfile::TempPath> {
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(std::io::Error::other("Expected a regular file"));
+        }
+        let mut input = fs::File::open(&path)?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix("cn-yt-")
+            .suffix(".txt")
+            .tempfile()?;
+        #[cfg(windows)]
+        navigator_core::library::restrict_access(temporary.path())?;
+        if std::io::copy(&mut input, temporary.as_file_mut())? == 0 {
+            return Err(std::io::Error::other("Empty cookie file"));
+        }
+        Ok(temporary.into_temp_path())
+    };
+    let tmp = prepare().map_err(|_| bad("无法读取导入的 Cookie 文件，请检查文件是否可用。"))?;
+    let mut scoped = req.clone();
+    scoped["cookies_path"] = json!(tmp.to_path_buf());
+    Ok(Some((tmp, scoped)))
 }
 pub fn denied(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
@@ -72,15 +118,17 @@ pub fn denied(s: &str) -> bool {
             .any(|p| s.contains(p))
 }
 pub fn friendly(message: &str, r: &V) -> String {
-    let b = browser(r);
+    if rate_limited(message) {
+        return LIMITED.into();
+    }
     let s = message.to_ascii_lowercase();
     if denied(message) {
         let reason = if s.contains("failed to decrypt with dpapi") {
-            "Windows 浏览器 Cookie 解密失败（DPAPI/App-Bound）。这通常表示当前浏览器 Cookie 不能被 yt-dlp 直接解密；请改用公开访问，或使用浏览器扩展导出的 cookies.txt。"
+            "Windows 的登录数据保护（DPAPI/App-Bound）阻止了提取器读取。"
         } else {
-            "浏览器正在运行或 Cookie 数据库被锁定，Windows 不允许复制当前 Cookie 数据库。请先关闭对应浏览器后重试，或改用公开访问 / Cookies 文件模式。"
+            "浏览器的 Cookie 数据库正在使用或不可读。"
         };
-        return format!("无法读取浏览器 Cookie 来源 {b}：{reason}原始错误：{message}");
+        return format!("无法读取浏览器 Cookie。{reason}");
     }
     if s.contains("ffmpeg")
         && [
@@ -98,10 +146,12 @@ pub fn friendly(message: &str, r: &V) -> String {
     if !login(message) {
         return message.into();
     }
-    match string(&r["mode"]){
- "browser"=>format!("yt-dlp 已按浏览器 Cookie 来源 {b} 调用，但 YouTube 仍要求登录验证。这通常表示该来源没有读到可用的 YouTube 登录态。请确认桌面浏览器已登录 YouTube；如果使用 Chrome 多用户配置，可以尝试 chrome:Default 或 chrome:Profile 1；也可以改用 Cookies 文件模式。原始错误：{message}"),
- "cookies"=>format!("yt-dlp 已使用 --cookies，但 YouTube 仍要求登录验证。请确认 cookies.txt 来自已登录 YouTube 的浏览器且没有过期。原始错误：{message}"),
- _=>format!("YouTube 要求登录验证。请在 Course Navigator 中把提取登录改为浏览器 Cookie 或 Cookies 文件后重试。原始错误：{message}")}
+    match string(&r["mode"]) {
+        "browser" => "YouTube 要求登录验证。浏览器已登录时，网站仍可能要求对提取请求单独验证。",
+        "cookies" => "已使用导入的 Cookie，YouTube 仍要求登录验证。",
+        _ => "YouTube 要求登录验证。请在「提取登录」中选择浏览器或已导入的 Cookie。",
+    }
+    .into()
 }
 fn cache(dir: &Path, b: &str) -> PathBuf {
     let s = regex::Regex::new("[^A-Za-z0-9_.-]+")
@@ -314,6 +364,38 @@ fn private_cache_rows() {
 mod tests {
     use super::*;
     #[test]
+    fn youtube_cookie_input_isolated_for_the_entire_job() {
+        let d = tempfile::tempdir().unwrap();
+        let original = d.path().join("import.txt");
+        let req = json!({"mode":"cookies","cookies_path":original,
+            "url":"https://www.youtube.com/watch?v=VideoTest01","subtitle_source":"subtitles"});
+        assert!(youtube_cookie_input(&req).is_err());
+        fs::write(&original, "test-only").unwrap();
+        let (owner, first) = youtube_cookie_input(&req).unwrap().unwrap();
+        let p = PathBuf::from(&args(&first).unwrap()[1]);
+        assert_ne!(p, original);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "test-only");
+        fs::write(&p, "new job session").unwrap();
+        let (_owner, second) = youtube_cookie_input(&req).unwrap().unwrap();
+        assert_ne!(first["cookies_path"], second["cookies_path"]);
+        assert_eq!(
+            fs::read_to_string(string(&second["cookies_path"])).unwrap(),
+            "test-only"
+        );
+        drop(owner);
+        assert!(!p.exists());
+        assert_eq!(fs::read_to_string(&original).unwrap(), "test-only");
+        for (key, value) in [
+            ("url", "https://example.test/watch?v=VideoTest01"),
+            ("mode", "browser"),
+            ("subtitle_source", "asr"),
+        ] {
+            let mut other = req.clone();
+            other[key] = json!(value);
+            assert!(youtube_cookie_input(&other).unwrap().is_none());
+        }
+    }
+    #[test]
     fn authentication() {
         assert!(args(&json!({"mode":"normal"})).unwrap().is_empty());
         assert!(args(&json!({"mode":"cookies"})).is_err());
@@ -343,11 +425,25 @@ mod tests {
         assert!(runtime("other").is_err());
     }
     #[test]
+    fn rate_limit_is_not_a_login_failure() {
+        let issue = "HTTP Error 429: Too Many Requests\nSign in to confirm you're not a bot. private-fixture-only";
+        for mode in ["normal", "browser", "cookies"] {
+            let msg = friendly(issue, &json!({"mode":mode}));
+            assert!(
+                msg.contains("429") && !msg.contains("登录") && !msg.contains("private-fixture")
+            );
+        }
+        assert_eq!(friendly("course 4291", &V::Null), "course 4291");
+    }
+    #[test]
     fn messages() {
-        let msg = "Sign in to confirm";
-        assert_eq!(friendly(msg,&json!({})),"YouTube 要求登录验证。请在 Course Navigator 中把提取登录改为浏览器 Cookie 或 Cookies 文件后重试。原始错误：Sign in to confirm");
-        assert!(friendly(msg, &json!({"mode":"browser"})).contains("chrome:Default"));
-        assert!(friendly(msg, &json!({"mode":"cookies"})).contains("--cookies"));
+        let msg = "Sign in to confirm - private-fixture-only";
+        assert!(friendly(msg, &json!({})).contains("提取登录"));
+        assert!(friendly(msg, &json!({"mode":"browser"})).contains("浏览器"));
+        assert!(friendly(msg, &json!({"mode":"cookies"})).contains("导入的 Cookie"));
+        for mode in ["normal", "browser", "cookies"] {
+            assert!(!friendly(msg, &json!({"mode":mode})).contains("private-fixture"));
+        }
         for e in [
             "Could not copy cookie database",
             "Failed to decrypt with DPAPI",

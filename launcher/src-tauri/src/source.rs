@@ -108,6 +108,19 @@ pub fn enabled() -> bool {
 #[derive(Default)]
 pub struct Active(tokio::sync::Mutex<Option<Session>>);
 
+/// Select only the configured library. Never switch an unavailable NAS request
+/// to the local library (or vice versa).
+pub(crate) async fn agent_connection(state: &Active) -> Result<Option<Connection>, String> {
+    let active = state.0.lock().await;
+    if !Source::load(&path())?.nas {
+        return Ok(None);
+    }
+    active
+        .as_ref()
+        .map(|s| Some(s.connection.clone()))
+        .ok_or_else(|| "请先从启动器连接 NAS 中心库。".into())
+}
+
 struct Session {
     connection: Connection,
     worker: Transcriber,
@@ -122,11 +135,19 @@ impl Session {
             browser: None,
         }
     }
+    async fn browser_url(&mut self) -> Result<&str, String> {
+        if self.browser.as_ref().is_none_or(|b| !b.active()) {
+            let local = config::load_config().web_port;
+            let preferred = if local == 15175 { 15176 } else { 15175 };
+            self.browser = Some(self.connection.clone().listen(preferred).await?);
+        }
+        Ok(&self.browser.as_ref().unwrap().url)
+    }
 }
 
 // The tray can outlive its panel. A single outbound connection follows the
 // selected library, independent of opening, hiding or recreating the window.
-pub fn restore(app: tauri::AppHandle) {
+pub fn restore(app: tauri::AppHandle, resume_browser: bool) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<Active>();
         let mut active = state.0.lock().await;
@@ -134,6 +155,11 @@ pub fn restore(app: tauri::AppHandle) {
             if let Ok(source) = Source::load(&path()) {
                 if source.nas {
                     *active = source.connection().ok().map(Session::new);
+                    if let Some(session) = active.as_mut().filter(|_| resume_browser) {
+                        // Restore a previously open tab after an in-place upgrade.
+                        // Do not launch another browser or take desktop focus.
+                        let _ = session.browser_url().await;
+                    }
                 }
             }
         }
@@ -215,13 +241,7 @@ pub async fn connect_nas(app: tauri::AppHandle, open: bool) -> Result<(), String
     let session = session.as_mut().unwrap();
     session.connection.check().await?;
     if open {
-        let browser = &mut session.browser;
-        if browser.as_ref().is_none_or(|b| !b.active()) {
-            let local = config::load_config().web_port;
-            let preferred = if local == 15175 { 15176 } else { 15175 };
-            *browser = Some(session.connection.clone().listen(preferred).await?);
-        }
-        open::that(&browser.as_ref().unwrap().url).map_err(|_| "无法打开浏览器。")?;
+        open::that(session.browser_url().await?).map_err(|_| "无法打开浏览器。")?;
     }
     Ok(())
 }

@@ -3727,6 +3727,39 @@ body.is-resizing-layout {
   white-space: nowrap;
 }
 
+.transcript-copy-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.transcript-copy-title:hover:enabled {
+  color: #2455db;
+}
+
+.transcript-copy-title:focus-visible,
+.ai-tabs .tab:focus-visible {
+  outline: 2px solid #2455db;
+  outline-offset: 2px;
+}
+
+.material-copy-feedback {
+  position: fixed;
+  z-index: 100;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  max-width: calc(100vw - 32px);
+  padding: 9px 16px;
+  border-radius: 8px;
+  color: #fff;
+  background: #111827;
+  box-shadow: 0 4px 16px #10182824;
+  font-size: 14px;
+}
+
 .transcript-tools {
   display: flex;
   flex: 0 0 auto;

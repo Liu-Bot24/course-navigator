@@ -1,8 +1,12 @@
 //! Embeddable local service. Each instance owns its state, scheduler and listener.
+#[cfg(any(feature = "nas", feature = "picker"))]
+mod acquire;
 mod ai;
 #[cfg(any(feature = "nas", feature = "picker"))]
 mod assist;
 mod auth;
+#[cfg(any(desktop_panel, all(feature = "picker", test)))]
+mod desktop_transcript;
 pub mod extractor;
 mod files;
 mod local;
@@ -73,6 +77,8 @@ pub struct Service {
     access: Option<nas::Access>,
     #[cfg(feature = "nas")]
     transcriptions: assist::queue::Queue,
+    #[cfg(feature = "nas")]
+    acquisitions: acquire::hub::Hub,
 }
 // FastAPI does not automatically serve GET handlers for HEAD.
 fn get<H, T>(handler: H) -> axum::routing::MethodRouter<Service>
@@ -122,6 +128,8 @@ impl Service {
             access,
             #[cfg(feature = "nas")]
             transcriptions: Default::default(),
+            #[cfg(feature = "nas")]
+            acquisitions: Default::default(),
             lib: Arc::new(Mutex::new(lib)),
             settings: Arc::new(Mutex::new(settings)),
             jobs: Jobs::default(),
@@ -215,6 +223,12 @@ impl Service {
             )
             .route("/api/items", get(read))
             .route("/api/library-summary", get(read))
+            .route(
+                "/api/agent-jobs",
+                get(|State(s): State<Service>| async move {
+                    ([("cache-control", "no-store")], Json(s.jobs.agent_jobs()))
+                }),
+            )
             .route("/api/library-errors", get(read))
             .route("/api/library-errors/{id}", get(file))
             .route("/api/items/{id}/video", get(file))
@@ -231,7 +245,10 @@ impl Service {
             );
         #[cfg(feature = "nas")]
         let routes = if self.access.is_some() {
-            routes.merge(assist::queue::routes())
+            routes
+                .route("/api/nas/agent", post(nas::agent))
+                .merge(assist::queue::routes())
+                .merge(acquire::hub::routes())
         } else {
             routes
         };
@@ -565,6 +582,9 @@ async fn write(
         "asr-cache" => "AsrCacheSettingsUpdate",
         _ => unreachable!(),
     };
+    #[cfg(desktop_panel)]
+    let can_read_panel =
+        model == "ExtractRequest" && s.nas_media.is_none() && s.guard.local_ui(&headers);
     let lib = s.lib.clone();
     let parsed = blocking(move || {
         let mut raw = decode(&body, &headers)?;
@@ -579,9 +599,17 @@ async fn write(
         }
         let lib = lib.lock().unwrap();
         let mut req = lib.models.validate(model, &raw)?;
+        #[cfg(desktop_panel)]
+        if model == "ExtractRequest" {
+            // Internal capability, never taken from request JSON.
+            req["_read_panel"] = json!(can_read_panel);
+        }
         if lib.media_root().is_some() && matches!(model, "ExtractRequest" | "DownloadRequest") {
             if req["mode"] == "browser" {
-                return Err(bad("NAS 无法读取电脑浏览器，请选择普通模式或导入 Cookie。"));
+                #[cfg(feature = "nas")]
+                acquire::hub::attach(&mut req, &headers)?;
+                #[cfg(not(feature = "nas"))]
+                return Err(bad("请通过本机客户端打开 NAS 课程库。"));
             }
             if req["mode"] == "cookies" {
                 req["cookies_path"] = json!(lib.data.join("cookies/manual.cookies.txt"));

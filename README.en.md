@@ -10,6 +10,34 @@ Course Navigator is a video course workspace that turns subtitles into a navigab
 
 It is built for learners, researchers, and course-heavy teams who need to understand long videos quickly, keep course material organized, and jump back to the right moment during review.
 
+## Downloads and installation
+
+Desktop and NAS releases are at **0.2.6**. Android TV has its own version, **1.1.2**. For a single computer, install the desktop app and use the local library. Each file has a matching `.sha256` checksum on [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.6).
+
+| Device | Download | Getting started |
+| --- | --- | --- |
+| Windows on Intel or AMD | [x64 installer](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-windows-x64-setup.exe) | [Install the desktop app](#windows-local-install). It starts with a local library. |
+| Windows 11 on Arm | [ARM64 installer](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-windows-arm64-setup.exe) | Run the app and local speech recognition natively on Arm. |
+| Mac with Apple silicon | [ARM64 disk image](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-macos-arm64.dmg) | [Homebrew installation](docs/mac-install.en.md) is also available. The app has an ad hoc signature and has not been notarized by Apple. |
+| Android TV running Android 8 or later | [TV 1.1.2 APK](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-TV-1.1.2.apk) | [Connect to an SMB share](android-tv/README.md) for read-only playback and study. |
+| NAS running x86-64 Linux | [Docker image](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-nas-linux-amd64.tar.gz) · [compose.yaml](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/compose.yaml) | [Deploy the web app](docs/nas.md) to edit a shared library from multiple devices. |
+
+The earlier iPhone and iPad client lives on a [separate branch](https://github.com/Liu-Bot24/course-navigator/tree/codex/ipad-ios-app). This release has no iOS installer.
+
+## What's New in 0.2.6
+
+- **Use your own AI agent to build study maps.** Choose a local or NAS library, open **连接 Agent** in the launcher and send the pairing prompt to your agent. Verify the name and code before approving it. A [paired agent using MCP or local commands](#pair-a-local-agent) can find courses with subtitles but no study map and finish them in standard or high-fidelity mode. The agent uses its own model and quota. You can still use the in-app API settings.
+- **Copy a whole study tab.** Click the active Guide, Outline, Interpretation or Detailed tab again for Markdown. Double-click for plain text. Click the transcript heading to copy all original, translated or bilingual lines with timestamps, following the selected view.
+- **Use the computer that opened the NAS library to get subtitles and video.** The desktop app can fetch subtitles and cache videos from YouTube and Bilibili, then save the results on the NAS. Browser cookies stay on the computer in local browser mode. If YouTube restricts extraction, follow the prompt to [open the matching video’s transcript](#subtitle-sources) in the selected browser. No extension is required.
+- **NAS playback and extraction fixes.** This release addresses YouTube embedded player error 153 and allows the extractor to start when the NAS blocks execution in its temporary directory.
+
+### Upgrading from 0.2.0
+
+- **Share courses across computers.** Since 0.2.1, [two-way SMB sync](docs/center-and-tv.md) lets each computer keep its own library and remembers what to sync for each course. Since 0.2.2, the [NAS web app](docs/nas.md) can edit the shared library directly. SMB sync and TV playback both work without the web service.
+- **Transcribe on a connected computer.** Since 0.2.3, the NAS uses Whisper on a connected desktop by default and saves the transcript in the shared library. An ASR API is also available from the subtitle source menu.
+- **Choose how to study.** Versions 0.2.4 and 0.2.5 added advice for beginners and experienced learners, a time-linked outline, explanations of how and when ideas apply, and a chronological recap with the instructor’s examples, demonstrations and reasoning. Longer passages can include subheadings. Upgrading leaves existing materials intact.
+- **Watch and read on TV.** [Android TV 1.1.2](android-tv/README.md) can widen the reading pane and follow playback through interpretations and recaps. Seeking from a subtitle keeps the remote focus on that line. Press OK to replay it or Down to select the next one. Choose original, translated or bilingual text independently of the video captions.
+
 ## Interface Preview
 
 ![Course Navigator video course workspace](docs/images/course-navigator-workspace.jpg)
@@ -32,7 +60,7 @@ When speech recognition is needed, the NAS uses Whisper on a connected computer 
 
 ## Versions and branches
 
-Desktop and NAS development follows **`main`**, currently at **0.2.5** in source. See [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest) for installers. Installers and the Homebrew cask follow published releases and can lag behind the source tree.
+Desktop and NAS development follows **`main`**, currently at **0.2.6** in source. See [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest) for installers. Installers and the Homebrew cask follow published releases and can lag behind the source tree.
 
 | Branch | Purpose |
 | --- | --- |
@@ -44,6 +72,7 @@ Desktop and NAS development follows **`main`**, currently at **0.2.5** in source
 
 | Version | Changes |
 | --- | --- |
+| [0.2.6](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.6) | Pair an agent to build study maps, copy study tabs and timestamped transcripts, and fetch subtitles and videos from a desktop for the NAS. Includes Android TV 1.1.2 and a NAS image. |
 | [0.2.5](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.5) | Study guides include exercises with self-checks and optional timestamps for questions. Outlines use short descriptions. Interpretations explain ideas and conditions, while recaps follow the class in order, including demonstrations and derivations. Existing materials stay intact. |
 | [0.2.4](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.4) | New installations use a local library by default. NAS access is optional. Study material improvements cover advice for both experience levels, transcript-based outline navigation, interpretation, and chronological recaps with optional subheadings for longer passages. |
 | [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | The NAS uses a connected desktop for transcription by default. Users can select an ASR API instead. |
@@ -200,7 +229,24 @@ Find the installer in `launcher/src-tauri/target/aarch64-pc-windows-msvc/release
 
 ## AI Setup
 
-Course Navigator can extract, browse, and manually edit subtitles without an AI model. AI translation, study generation, and ASR correction need at least one model profile.
+Course Navigator can extract, browse, and edit subtitles without an AI model. To build a study map, use a paired agent on your computer or the model profiles configured in the app.
+
+### Pair a local agent
+
+1. Open the local or NAS library in the desktop launcher. For a NAS library, both the launcher and the server need to support agent pairing.
+2. In the launcher, choose **连接 Agent → 复制配对提示词**. Paste the invitation into a trusted AI client running on the same computer under the same OS account. Each invitation accepts one application within ten minutes.
+3. Check the self-reported name and six-character code against the agent’s reply. Choose **批准连接** only if they match. By default the agent can fill gaps. Replacing existing material requires a separate grant and an explicit replacement request. Revoke access from the same panel.
+4. Once a course has subtitles, ask your agent “Find courses with subtitles but no study map. If there’s just one, build its English study map in high-fidelity mode. Otherwise let me choose.” Leave the web generation button untouched.
+
+The agent supplies the model responses for the same workflow, including the introduction, guide, beginner and advanced advice, outline, interpretation, recap, and any necessary translation. Standard mode is the default. The app validates and saves the result to the selected library. The web view shows progress and refreshes on save. A conflicting edit prevents the agent from overwriting the new material.
+
+Authorization follows the source selected in the launcher. It permits listing courses and reading the subtitles, course information, and material needed for generation. The agent may send these to its own provider. Its model and quota apply. These jobs do not call the app’s model API.
+
+The invitation returns a local [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) configuration and a command-line alternative. The AI client needs permission to run local commands. A chat-only client cannot pair on its own. To resume an interrupted conversation, keep the course service running and have the same agent look up its active jobs. A step times out after 30 minutes. Stopping the service interrupts unfinished jobs.
+
+### Use model profiles
+
+AI translation, study generation, and ASR correction started from the web interface use the configured profiles.
 
 In the app settings, create a model profile, choose a provider format, enter the API address, model name, and API key, then assign profiles to the tasks you want:
 
@@ -298,6 +344,12 @@ If a site changes, select **更新视频提取器** (Update video extractor) in 
 The first local ASR job, including automatic fallback, downloads a multilingual model (about 148 MB) from Hugging Face to your user data directory. Stop subtitle extraction to pause the download. The next job resumes it. Once downloaded, local videos can be transcribed offline and audio stays on your computer. To use a mirror, set `COURSE_NAVIGATOR_WHISPER_MODEL_URL` to a direct link to the same `ggml-base.bin`. To use an existing Whisper CLI, set `COURSE_NAVIGATOR_WHISPER_BINARY` to its executable.
 
 Tip: platforms such as Bilibili may require a logged-in session before platform subtitles can be read. If source subtitles fail to load or keep waiting, sign in to the site in Chrome, Safari, Firefox, or another supported browser first, then return to Course Navigator and set video access to `Browser login`; use `Cookies file` if needed.
+
+YouTube can rate-limit downloads (HTTP 429) even when you are signed in. Wait before retrying. Your browser may also protect its login data from other applications.
+
+With the Windows or Mac launcher, select your local browser and prefer original subtitles. If prompted after requesting subtitles, open the same YouTube video in that browser, choose **Show transcript**, clear the transcript search, and keep that tab selected. Course Navigator waits up to 60 seconds for a complete transcript from the matching video. Some browsers do not expose the full transcript.
+
+On macOS 27.3, if no permission prompt appears, go to **System Settings → Privacy & Security → System & App Protection Override**. Click **+** to add Course Navigator, then **Choose Apps** and select the browser you use. Full control of the Mac is unnecessary. When using a NAS library, the computer that opened the library still reads the transcript. No browser extension is required.
 
 Tip: embedded players such as YouTube iframes may inherit subtitle or translation overlays injected by browser extensions, including Immersive Translate or automatic caption translators. If Course Navigator shows two caption layers or double translation, open the video on YouTube, disable that extension's automatic translation or caption enhancement for the site, then refresh the Course Navigator player.
 

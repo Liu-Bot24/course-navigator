@@ -10,6 +10,34 @@ Course Navigator 是一个视频课程学习工作台。你可以粘贴视频链
 
 它适合学习者、研究者和需要处理大量课程内容的团队：快速看懂长视频，统一管理课程资料，并在复习时准确跳回对应片段。
 
+## 下载与安装
+
+桌面端和 NAS 网页版当前为 **0.2.6**，Android TV 独立编号为 **1.1.2**。单机学习只需安装桌面版。所有安装文件和同名的 `.sha256` 校验文件都在 [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.6)。
+
+| 设备 | 下载 | 怎么用 |
+| --- | --- | --- |
+| Windows · Intel 或 AMD | [x64 安装包](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-windows-x64-setup.exe) | [安装桌面版](#windows-本地安装)，默认使用本机库。 |
+| Windows 11 · ARM | [ARM64 安装包](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-windows-arm64-setup.exe) | 在 ARM 电脑上原生运行，支持本地语音转写。 |
+| Mac · Apple 芯片 | [ARM64 磁盘映像](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-macos-arm64.dmg) | 也可通过 [Homebrew 安装](docs/mac-install.md)。公开版采用临时签名，未经 Apple 公证。 |
+| Android TV · Android 8 及以上 | [TV 1.1.2 安装包](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-TV-1.1.2.apk) | [在电视上设置 SMB 连接](android-tv/README.md)，只读播放和复习。 |
+| NAS · Linux x86-64 | [Docker 镜像](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/Course.Navigator-0.2.6-nas-linux-amd64.tar.gz) · [compose.yaml](https://github.com/Liu-Bot24/course-navigator/releases/download/v0.2.6/compose.yaml) | [部署网页版](docs/nas.md)，让多台设备直接使用同一个中心库。 |
+
+iPhone 和 iPad 的早期客户端保存在[独立分支](https://github.com/Liu-Bot24/course-navigator/tree/codex/ipad-ios-app)，本次没有发布 iOS 安装包。
+
+## 0.2.6 更新内容
+
+- **让自己的 AI 助手生成学习地图。** 在启动器选择本机库或 NAS 库，点「连接 Agent」，把配对提示词交给助手，再核对名称和验证码并批准。通过 [MCP 或本机命令](#连接本机-agent) 接入后，可以让助手找出已有字幕、还没生成学习地图的课程，按标准或高保真模式完成。助手使用自己的模型和额度。你也可以继续使用应用内配置的 API。
+- **整栏复制学习材料。** 再次单击当前的「导览」「大纲」「解读」或「回顾」标签，复制整栏 Markdown。双击复制纯文本。点击「字幕列表」，按当前选中的原文、译文或双语复制全部字幕，保留时间戳。
+- **用打开课程库的电脑获取字幕和视频。** 从启动器打开 NAS 库后，可由电脑为 YouTube、哔哩哔哩获取字幕或缓存视频，结果存入 NAS。选择「本机浏览器」时，浏览器的 Cookie 留在电脑上。YouTube 提取受限时，可按提示在所选浏览器中展开[对应视频的文字稿](#字幕来源)，无需安装扩展。
+- **修复 NAS 播放与提取问题。** 修复 YouTube 嵌入播放报错 153，以及 NAS 临时目录禁止执行文件时提取工具无法启动的问题。
+
+### 从 0.2.0 升级，还可以这样用
+
+- **在几台电脑间共享课程。** 0.2.1 起支持 [SMB 双向同步](docs/center-and-tv.md)。可以保留各自的本机库，逐课选择同步内容，程序会记住选择。0.2.2 起也可[直接打开 NAS 网页版](docs/nas.md)，修改直接存入中心库。只做同步或用电视阅读时，无需部署网页服务。
+- **把转写交给电脑。** 0.2.3 起，NAS 默认使用已连接电脑上的 Whisper，识别结果写回中心库。也可在「字幕来源」选择「ASR 接口」。
+- **按学习目的阅读。** 0.2.4 和 0.2.5 改进了学习地图。导览给出初学和进阶建议，大纲按时间跳转，解读讲原理和适用条件，回顾按课堂顺序保留讲师的例子、操作和推导。长段可用小标题分隔，已有材料不会因升级自动重写。
+- **在电视上边看边读。** [Android TV 1.1.2](android-tv/README.md) 可以放大资料栏，让解读和回顾随播放进度翻页。用遥控器选中字幕跳转后，焦点留在原句，按确定复听，按下键选下一句。资料栏的原文、译文或双语可独立切换。
+
 ## 界面预览
 
 ![Course Navigator 视频课程工作台](docs/images/course-navigator-workspace.jpg)
@@ -32,7 +60,7 @@ NAS 需要识别语音时，默认使用已连接电脑的 Whisper。也可以�
 
 ## 版本与分支
 
-桌面端和 NAS 服务都从 **`main`** 开发，当前源码版本为 **0.2.5**。下载安装包请看 [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest)。安装包与 Homebrew Cask 跟随正式发布，版本可能落后于源码。
+桌面端和 NAS 服务都从 **`main`** 开发，当前源码版本为 **0.2.6**。下载安装包请看 [GitHub Releases](https://github.com/Liu-Bot24/course-navigator/releases/latest)。安装包与 Homebrew Cask 跟随正式发布，版本可能落后于源码。
 
 | 分支 | 用途 |
 | --- | --- |
@@ -44,6 +72,7 @@ NAS 需要识别语音时，默认使用已连接电脑的 Whisper。也可以�
 
 | 版本 | 主要变化 |
 | --- | --- |
+| [0.2.6](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.6) | 可配对本机 Agent 生成学习地图，整栏复制学习资料和带时间的字幕。NAS 可以使用发起任务的电脑获取字幕和视频。同步发布 Android TV 1.1.2 与 NAS 镜像。 |
 | [0.2.5](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.5) | 导览增加可核对的练习和思考题时间，保留初学与进阶建议。大纲用短句定位，解读侧重原理与适用条件，回顾按讲课顺序保留示范、推导与细节。已有材料保持不变。 |
 | [0.2.4](https://github.com/Liu-Bot24/course-navigator/releases/tag/v0.2.4) | 新安装默认使用本机，NAS 可按需开启。完善导览的初学与进阶建议、按字幕定位的大纲、解读和课堂回顾。较长的回顾可按讲解阶段显示小标题。 |
 | [0.2.3](https://github.com/Liu-Bot24/course-navigator/commit/96e1251643a7a40c54fa06e8a62db50331816143) | NAS 默认使用已连接电脑的本地算力转写，用户可手动选择 ASR 接口。 |
@@ -200,7 +229,24 @@ npm run launcher:build:windows:arm64
 
 ## AI 配置
 
-不配置 AI 模型时，Course Navigator 仍可提取、浏览和手动编辑字幕。AI 翻译、课程分析和 ASR 校正需要至少一个模型档案。
+不配置模型时，仍可提取、浏览和编辑字幕。生成学习地图有两种方式。可以把任务交给已配对的本机 Agent，使用它的模型和额度，也可以通过课程页面的按钮使用已配置的 API。
+
+### 连接本机 Agent
+
+1. 在桌面启动器选择本机库或 NAS 中心库并打开课程库。使用 NAS 时，启动器和 NAS 服务都需要支持 Agent 连接。
+2. 在启动器右上角点 **连接 Agent → 复制配对提示词**，把完整提示词发给同一台电脑、同一系统用户下的 AI 助手。每份邀请只能申请一次，10 分钟内有效。
+3. 回到启动器，核对申请名称和 Agent 返回的六位码，确认一致再点 **批准连接**。名称由申请方自报。默认只补缺失的内容。已连接的 Agent 可以在这里撤销。
+4. 正常打开一节课并获取字幕，随后可以直接对 Agent 说「找出已有字幕、还没有学习地图的课程。如果只有一节，就用高保真模式生成中文学习地图。若有多节，先让我选。」不需要点击网页上的生成按钮。
+
+Agent 根据课程导航给出的步骤生成简介、导览、初学和进阶建议、大纲、解读及回顾，必要时翻译标题和字幕。默认使用标准模式。结果通过校验后保存在当前库，网页会显示进度并更新材料。任务过程中修改了字幕或已有材料，程序会停止写入，以免覆盖修改。只有在配对时允许重做，并且任务明确指定要替换的栏目时，才可以替换已有内容。
+
+连接随启动器选中的课程来源切换。授权允许查看目录和读取任务所需的字幕、课程信息及材料。请只批准可信的 Agent，并确认其模型服务可以处理这些内容。课程导航不会为这些步骤调用应用内的模型 API。费用和数据处理取决于 Agent 自己使用的模型。
+
+客户端需要支持本机命令，推荐使用 [MCP 标准输入输出连接](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)。申请成功后，Course Navigator 会返回本机可执行路径和 MCP 参数。无法动态加载 MCP 的客户端可以通过同一程序的命令行入口完成任务。仅能收发聊天消息、不能调用本机工具的客户端无法自行配对。短暂中断后，保持课程服务运行，让同一个 Agent 查找进行中的任务并继续。单个步骤等候 30 分钟后会取消，关闭课程服务也会中断任务。
+
+### 使用应用内的 API
+
+从网页发起的 AI 翻译、学习地图和 ASR 校正仍使用模型档案。
 
 在应用设置中新建模型档案，选择服务格式，填写 API 地址、模型名称和 API Key，再分配给需要的任务：
 
@@ -298,6 +344,12 @@ Course Navigator 支持三种提取模式：
 首次使用本地 ASR（包括自动回退）会从 Hugging Face 下载约 148 MB 的多语言模型，保存在用户数据目录。下载时可以停止字幕提取，下次使用时会续传。下载完成后可离线转写本地视频，音频留在本机。需要换下载地址时，把 `COURSE_NAVIGATOR_WHISPER_MODEL_URL` 设为同一份 `ggml-base.bin` 的直链。已有旧版 Whisper 的用户仍可用 `COURSE_NAVIGATOR_WHISPER_BINARY` 指定命令行程序。
 
 提示：哔哩哔哩等平台读取平台原字幕时可能需要登录状态。如果原字幕获取失败或一直没有结果，请先在 Chrome、Safari、Firefox 等浏览器中登录对应网站，再回到 Course Navigator，把视频访问模式切到 `浏览器登录状态`；必要时也可以改用 `Cookies 文件`。
+
+YouTube 在已登录时也可能限制提取频率（HTTP 429），遇到限流请稍后再试。浏览器也可能限制其他应用读取登录状态。
+
+在 Windows 或 Mac 客户端中选「本机浏览器」和「原字幕优先」，点击「获取字幕」。如果提示等待文字稿，请在所选浏览器中打开同一视频，展开 YouTube 的「内容转文字」，清空文字稿搜索框并保持标签页选中。客户端最多等待 60 秒，只读取匹配视频的文字稿。部分浏览器无法提供完整正文。
+
+在 macOS 27.3 上，如果没有出现授权提示，请打开「系统设置 → 隐私与安全性 → 系统与 App 保护覆盖」，点「＋」添加 Course Navigator，再点「选取 App」添加所用浏览器。无需授予整台 Mac 的控制权限。使用 NAS 库时，读取工作仍由打开课程库的电脑完成。无需安装浏览器扩展。
 
 提示：YouTube 等平台的嵌入播放器（iframe）可能会继承浏览器扩展注入的字幕或翻译层，例如沉浸式翻译、自动字幕翻译插件。如果在 Course Navigator 中看到两层字幕或双重翻译，请回到 YouTube 官网页面，在对应扩展中关闭该站点的自动翻译或字幕增强后，再刷新 Course Navigator 播放器。
 

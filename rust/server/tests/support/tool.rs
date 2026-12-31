@@ -113,10 +113,124 @@ fn main() {
         fs::write(last, "WEBVTT\n\n00:00.000 --> 00:01.000\n語音").unwrap();
         return;
     }
+    if value("--load-info-json") == Some("-") {
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        assert!(input.contains("test-signed-link"));
+        assert!(!input.contains("private-fixture-only"));
+        assert!(!args.iter().any(|s| s.contains("test-signed-link")));
+        let imported = input.contains("TestMedia07");
+        if imported {
+            assert_eq!(value("--sub-langs"), Some("ja-orig"));
+            assert_eq!(
+                fs::read_to_string(value("--cookies").unwrap()).unwrap(),
+                "current-task-only"
+            );
+        } else {
+            assert_eq!(value("--sub-langs"), Some("en"));
+        }
+        assert_eq!(value("--cookies-from-browser"), None);
+        let dest = value("--output")
+            .unwrap()
+            .replace(
+                "%(id)s",
+                if imported {
+                    "TestMedia07"
+                } else {
+                    "TestMedia05"
+                },
+            )
+            .replace("%(ext)s", if imported { "ja-orig.vtt" } else { "en.vtt" });
+        fs::write(
+            dest,
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nReused caption",
+        )
+        .unwrap();
+        return;
+    }
     assert_eq!(args[args.len() - 2], "--");
     assert!(args.iter().any(|s| s == "--no-playlist"));
     let browser = value("--cookies-from-browser");
     let output = value("--output");
+    if last.ends_with("watch?v=TestMedia07") {
+        assert_eq!(
+            value("--extractor-args"),
+            Some("youtube:skip=translated_subs")
+        );
+        assert!(output.is_none() && browser.is_none());
+        let jar = value("--cookies").unwrap();
+        assert_eq!(fs::read_to_string(jar).unwrap(), "original-test-input");
+        fs::write(jar, "current-task-only").unwrap();
+        println!(
+            r#"{{"id":"TestMedia07","title":"Imported","extractor":"youtube","duration":3,"automatic_captions":{{"ja-orig":[{{"url":"https://www.youtube.com/api/timedtext?v=TestMedia07&kind=asr&expire=test-signed-link","ext":"vtt"}}],"en":[{{"url":"https://www.youtube.com/api/timedtext?v=TestMedia07&tlang=en","ext":"vtt"}}]}}}}"#
+        );
+        return;
+    }
+    if last == "chat-only-login" || last == "chat-only-limit" {
+        if last == "chat-only-limit" {
+            eprintln!("WARNING: HTTP Error 429: Too Many Requests");
+        }
+        eprintln!("WARNING: Sign in to confirm you're not a bot");
+        println!(
+            r#"{{"id":"lesson","title":"Fixture","extractor":"youtube","formats":[],"subtitles":{{"live_chat":[{{"ext":"json","url":"https://example.test/chat"}}]}},"automatic_captions":{{}}}}"#
+        );
+        return;
+    }
+    if last == "limited-empty"
+        || last == "limited-with-track"
+        || (last.ends_with("watch?v=TestMedia04") || last.ends_with("watch?v=TestMedia06"))
+            && browser.is_none()
+    {
+        if !args.iter().any(|arg| arg == "--no-warnings") {
+            eprintln!("WARNING: HTTP Error 429: Too Many Requests. Sign in to confirm. private-fixture-only");
+        }
+        if last.ends_with("watch?v=TestMedia06") {
+            println!(
+                r#"{{"id":"TestMedia06","title":"Title from preview","extractor":"youtube","formats":[],"subtitles":{{}},"automatic_captions":{{}}}}"#
+            );
+        } else if last == "limited-with-track" {
+            println!(
+                r#"{{"id":"lesson","title":"Fixture","subtitles":{{"en":[{{"url":"https://example.test/en"}}]}}}}"#
+            );
+        } else {
+            println!(
+                r#"{{"id":"lesson","title":"Fixture","formats":[],"subtitles":{{}},"automatic_captions":{{}}}}"#
+            );
+        }
+        return;
+    }
+    if last.ends_with("watch?v=TestMedia05") {
+        if browser.is_some() {
+            fail("Could not copy cookie database");
+        }
+        if output.is_some() {
+            fail("unexpected second watch page request");
+        }
+        println!(
+            r#"{{"id":"TestMedia05","title":"Fixture","extractor":"youtube","language":"en","automatic_captions":{{"en":[{{"url":"https://www.youtube.com/api/timedtext?v=TestMedia05&expire=test-signed-link","ext":"vtt","other":"private-fixture-only"}}]}},"http_headers":{{"Cookie":"private-fixture-only"}}}}"#
+        );
+        return;
+    }
+    if last.starts_with("https://www.youtube.com/watch?v=TestMedia") {
+        assert!(args.iter().any(|s| s == "--ignore-config"));
+        assert!(args.iter().any(|s| s == "--no-cache-dir"));
+        assert!(value("--cookies").is_none());
+        if browser != Some("firefox") {
+            fail("Sign in to confirm - private-fixture-only")
+        }
+        if last.ends_with("02") || last.ends_with("04") || last.ends_with("06") {
+            fail("Could not copy cookie database - private-fixture-only")
+        }
+        if last.ends_with("03") {
+            sleep(Duration::from_secs(15))
+        }
+        if output.is_none() {
+            println!(
+                r#"{{"id":"TestMedia01","title":"Fixture","extractor":"youtube","language":"ja","subtitles":{{"ja":[]}},"url":"https://example.org/secret?private-fixture-only","manifest_url":"https://example.org/private-fixture-only","http_headers":{{"Cookie":"private-fixture-only"}}}}"#
+            );
+            return;
+        }
+    }
     if let Some(b) = browser {
         if last == "profile-lock" && b == "chrome:Default" {
             fail("Could not copy cookie database")

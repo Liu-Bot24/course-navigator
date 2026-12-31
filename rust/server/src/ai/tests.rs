@@ -20,6 +20,7 @@ fn task<'s>(s: &'s Service, base: &str) -> Run<'s> {
     let model = json!({"profiles":[profile("learn"),profile("main"),profile("translate")],"learning_model_id":"learn","global_model_id":"main","translation_model_id":"translate"});
     Run {
         service: s,
+        agent: None,
         req: json!({"section":"all","output_language":"zh-CN","detail_level":"faithful"}),
         model,
         ctx: None,

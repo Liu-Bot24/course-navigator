@@ -202,6 +202,12 @@ struct Record {
     // A local video's visibility depends on disk, never on the JSON stamp.
     send_verbatim: bool,
     summary: V,
+    // A reference issued to an agent only names this exact validated record.
+    // A reload, edit, service restart or library change invalidates it.
+    study_ref: String,
+    missing_sections: Vec<&'static str>,
+    learning_started: bool,
+    subtitle_count: usize,
     sort: SortKey,
     upgrade: bool,
 }
@@ -339,6 +345,10 @@ impl Library {
                 stamp,
                 revision,
                 summary,
+                study_ref: crate::id(),
+                missing_sections: missing_sections(&item["study"]),
+                learning_started: has_learning_content(&item["study"]),
+                subtitle_count: item["transcript"].as_array().map_or(0, Vec::len),
                 sort: sort_key(item),
                 header,
                 payload,
@@ -475,6 +485,42 @@ impl Library {
         });
         Ok(ids)
     }
+    /// Inspect cached facts, not the source media or hundreds of parsed transcripts.
+    pub fn study_catalog(&mut self) -> Result<Vec<V>> {
+        Ok(self.scan()?.into_iter().map(|id| {
+            let record = &self.records[&id];
+            let s = &record.summary;
+            let state = if record.subtitle_count == 0 {
+                "needs_subtitles"
+            } else if !record.learning_started {
+                "ready"
+            } else if record.missing_sections.is_empty() {
+                "complete"
+            } else {
+                "partial"
+            };
+            json!({"id":id, "course_ref":record.study_ref, "title":s["title"],
+                "translated_title":s["translated_title"], "collection":s["collection_title"],
+                "group":s["collection_group_title"], "created_at":s["created_at"],
+                "subtitle_count":record.subtitle_count, "state":state, "missing":record.missing_sections})
+        }).collect())
+    }
+
+    pub fn study_course(&mut self, reference: &str) -> Result<Arc<V>> {
+        let stale = || conflict("课程库或课程已更改，请重新用 course_list 选择课程。");
+        let id = self
+            .records
+            .iter()
+            .find(|(_, r)| r.study_ref == reference)
+            .map(|(key, _)| key.clone())
+            .ok_or_else(stale)?;
+        let item = self.get(&id)?;
+        if self.records[&id].study_ref != reference {
+            return Err(stale());
+        }
+        Ok(item)
+    }
+
     pub fn summaries(&mut self) -> Result<V> {
         let ids = self.scan()?;
         Ok(V::Array(

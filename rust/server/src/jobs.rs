@@ -151,6 +151,7 @@ type Work = Box<
 >;
 struct Job {
     kind: Kind,
+    agent: bool,
     progress: Progress,
     instance: String,
     source: Option<String>,
@@ -188,7 +189,11 @@ impl State {
                     job.kind.pool() == Kind::Study
                         && j.kind.pool() == Kind::Study
                         && j.progress.item_id == job.progress.item_id
-                }) && active.filter(|j| j.kind.pool() == job.kind.pool()).count()
+                    // A conversation may wait for the user or another tool. Keep
+                    // the existing API workers available for other courses.
+                }) && active
+                    .filter(|j| j.agent == job.agent && j.kind.pool() == job.kind.pool())
+                    .count()
                     < if job.kind.pool() == Kind::Study { 2 } else { 1 }
             }) else {
                 break;
@@ -278,7 +283,59 @@ impl Jobs {
         F: FnOnce(Context) -> Fut + Send + 'static,
         Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
     {
-        self.submit_with_source(kind, item, instance, None, work)
+        self.submit_with_source(kind, item, instance, None, false, work)
+    }
+
+    pub(crate) fn submit_agent<F, Fut>(
+        &self,
+        item: &str,
+        instance: &str,
+        work: F,
+    ) -> Result<Progress>
+    where
+        F: FnOnce(Context) -> Fut + Send + 'static,
+        Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
+    {
+        self.submit_with_source(Kind::Study, item, instance, None, true, work)
+    }
+
+    /// Lightweight observation for already-open web tabs. No model inputs,
+    /// course contents, permissions or per-agent profile identifiers.
+    pub(crate) fn agent_jobs(&self) -> serde_json::Value {
+        let state = self.inner.lock().unwrap();
+        let active: Vec<_> = state
+            .running
+            .iter()
+            .chain(&state.pending)
+            .filter_map(|k| state.jobs.get(k))
+            .filter(|j| j.agent && !j.token.is_cancelled() && j.progress.status != "succeeded")
+            .map(|j| &j.progress)
+            .collect();
+        let mut saved = std::collections::BTreeMap::new();
+        for (_, key) in &state.done {
+            if let Some(j) = state
+                .jobs
+                .get(key)
+                .filter(|j| j.agent && j.progress.status == "succeeded")
+            {
+                saved.insert(&j.progress.item_id, key);
+            }
+        }
+        serde_json::json!({"active":active,"saved":saved})
+    }
+
+    pub(crate) fn active_learning(&self) -> Vec<(Progress, bool)> {
+        let state = self.inner.lock().unwrap();
+        state
+            .running
+            .iter()
+            .chain(&state.pending)
+            .filter_map(|id| {
+                let j = &state.jobs[id];
+                (j.kind.pool() == Kind::Study && !j.token.is_cancelled())
+                    .then(|| (j.progress.clone(), j.agent))
+            })
+            .collect()
     }
 
     pub(crate) fn submit_extract<F, Fut>(
@@ -292,7 +349,7 @@ impl Jobs {
         F: FnOnce(Context) -> Fut + Send + 'static,
         Fut: Future<Output = std::result::Result<(), String>> + Send + 'static,
     {
-        self.submit_with_source(Kind::Extract, item, instance, Some(source), work)
+        self.submit_with_source(Kind::Extract, item, instance, Some(source), false, work)
     }
 
     fn submit_with_source<F, Fut>(
@@ -301,6 +358,7 @@ impl Jobs {
         item: &str,
         instance: &str,
         source: Option<&str>,
+        agent: bool,
         work: F,
     ) -> Result<Progress>
     where
@@ -311,6 +369,19 @@ impl Jobs {
         state.prune();
         if state.closed {
             return Err(Error(503, json!("服务正在退出，请稍后重试。")));
+        }
+        if kind.pool() == Kind::Study
+            && state.running.iter().chain(&state.pending).any(|id| {
+                let j = &state.jobs[id];
+                (agent || j.agent)
+                    && j.kind.pool() == Kind::Study
+                    && j.progress.item_id == item
+                    && !j.token.is_cancelled()
+            })
+        {
+            return Err(navigator_core::conflict(
+                "这门课已有任务在处理，请先查看进度。",
+            ));
         }
         let limit = 64;
         if state.pending.len() + state.running.len() >= limit {
@@ -332,6 +403,7 @@ impl Jobs {
             key.clone(),
             Job {
                 kind,
+                agent,
                 progress: progress.clone(),
                 instance: instance.into(),
                 source: source.map(str::to_owned),
